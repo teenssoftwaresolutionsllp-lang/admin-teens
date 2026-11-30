@@ -26,7 +26,7 @@ export default async function EmployeePoliciesPage() {
       description,
       effective_date,
       document_name,
-      cloudinary_public_id,
+      s3_key,
       status
     `)
     .eq("status", "Active")
@@ -103,7 +103,7 @@ export default async function EmployeePoliciesPage() {
                 )}
               </div>
 
-              {policy.cloudinary_public_id && (
+              {policy.s3_key && (
                 <div className="mt-5 flex flex-wrap gap-3 border-t border-slate-100 pt-4">
                   <a
                     href={`/api/policies/${policy.id}/document`}

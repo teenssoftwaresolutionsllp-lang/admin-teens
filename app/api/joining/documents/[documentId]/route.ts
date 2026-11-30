@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase-server";
-import { cloudinary } from "@/lib/cloudinary-client";
+import { getS3Object } from "@/lib/s3";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -75,7 +75,7 @@ export async function GET(
     const { data: record, error } = await auth.admin
       .from("joining_documents")
       .select(
-        "id, candidate_id, document_type, storage_path, version, file_name, mime_type"
+        "id, candidate_id, document_type, storage_path, s3_key, version, file_name, mime_type"
       )
       .eq("id", documentId)
       .in("document_type", allowedDocuments)
@@ -124,36 +124,24 @@ export async function GET(
     const contentType =
       record.mime_type || mimeTypes[extension] || "application/octet-stream";
 
-    const signedUrl = cloudinary.utils.private_download_url(
-      record.storage_path,
-      extension,
-      {
-        resource_type: "raw",
-        type: "authenticated",
-        expires_at: Math.floor(Date.now() / 1000) + 60,
-      }
-    );
-
-    const response = await fetch(signedUrl, {
-      cache: "no-store",
-      signal: AbortSignal.timeout(20000),
-    });
-
-    if (!response.ok || !response.body) {
-      const responseText = await response.text().catch(() => "");
-
-      console.error("[Joining Document] Cloudinary download failed:", {
-        status: response.status,
-        response: responseText.slice(0, 500),
-        documentId,
-        documentType: record.document_type,
-      });
-
+      if (!record.s3_key) {
       return NextResponse.json(
-        { error: "Unable to retrieve the document." },
-        { status: 502 }
+        {
+          error: "This document has not yet been migrated to AWS S3.",
+        },
+        { status: 404 }
       );
     }
+
+    const s3Object = await getS3Object(record.s3_key);
+
+    if (!s3Object.Body) {
+      throw new Error("S3 returned an empty document.");
+    }
+
+    const fileBytes = await s3Object.Body.transformToByteArray();
+    const responseBody = new ArrayBuffer(fileBytes.byteLength);
+    new Uint8Array(responseBody).set(fileBytes);
 
     const safeFileName = fileName.replace(/["\r\n]/g, "_");
     const encodedFileName = encodeURIComponent(safeFileName);
@@ -161,7 +149,7 @@ export async function GET(
     // PDFs can be previewed in the browser. Word files download.
     const disposition = extension === "pdf" ? "inline" : "attachment";
 
-    return new Response(response.body, {
+    return new Response(responseBody, {
       status: 200,
       headers: {
         "Content-Type": contentType,

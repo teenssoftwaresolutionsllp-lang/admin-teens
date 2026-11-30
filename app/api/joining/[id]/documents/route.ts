@@ -1,11 +1,7 @@
 import { NextResponse } from "next/server";
-import type {
-  UploadApiErrorResponse,
-  UploadApiResponse,
-} from "cloudinary";
-
+import { randomUUID } from "node:crypto";
+import { uploadToS3, deleteS3Object } from "@/lib/s3";
 import { createClient, createAdminClient } from "@/lib/supabase-server";
-import { cloudinary } from "@/lib/cloudinary-client";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -65,41 +61,16 @@ async function authorizeHr() {
   return { admin, user };
 }
 
-function uploadPrivateDocument(
+async function uploadPrivateDocument(
   buffer: Buffer,
-  publicId: string,
+  s3Key: string,
   mimeType: string
-): Promise<{ public_id: string }> {
-  return new Promise((resolve, reject) => {
-    cloudinary.uploader.upload_stream(
-      {
-        resource_type: "raw",
-        type: "authenticated",
-        access_mode: "authenticated",
-        public_id: publicId,
-        overwrite: false,
-        tags: ["joining-candidate-document"],
-        context: {
-          mime_type: mimeType,
-        },
-      },
-      (
-        error: UploadApiErrorResponse | undefined,
-        result: UploadApiResponse | undefined
-      ) => {
-        if (error) {
-          reject(error);
-          return;
-        }
-
-        if (!result?.public_id) {
-          reject(new Error("Cloudinary did not return an asset ID."));
-          return;
-        }
-
-        resolve({ public_id: result.public_id });
-      }
-    ).end(buffer);
+): Promise<{ key: string }> {
+  return uploadToS3({
+    key: s3Key,
+    body: buffer,
+    contentType: mimeType,
+    contentLength: buffer.length,
   });
 }
 
@@ -107,7 +78,7 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  let uploadedPublicId: string | null = null;
+  let uploadedS3Key: string | null = null;
   let documentSaved = false;
 
   try {
@@ -213,19 +184,19 @@ export async function POST(
       .replace(/[^a-zA-Z0-9._-]/g, "_")
       .slice(-150);
 
-    const publicId =
-      `teens-hr/joining-candidate-documents/${candidateId}/` +
-      `${documentType}-v${version}-${Date.now()}${extension}`;
+    const s3Key =
+      `joining-candidate-documents/${candidateId}/` +
+      `${documentType}-v${version}-${randomUUID()}-${safeFileName}`;
 
     const buffer = Buffer.from(await file.arrayBuffer());
 
     const uploaded = await uploadPrivateDocument(
       buffer,
-      publicId,
+      s3Key,
       file.type
     );
 
-    uploadedPublicId = uploaded.public_id;
+    uploadedS3Key = uploaded.key;
 
     const { data: document, error: insertError } = await admin
       .from("joining_documents")
@@ -233,13 +204,14 @@ export async function POST(
         candidate_id: candidateId,
         document_type: documentType,
         version,
-        storage_path: uploaded.public_id,
+        storage_path: uploaded.key,
+        s3_key: uploaded.key,
         file_name: safeFileName,
         mime_type: file.type,
         created_by: user.id,
       })
       .select(
-        "id, candidate_id, document_type, version, storage_path, file_name, mime_type, created_at, generated_at"
+        "id, candidate_id, document_type, version, storage_path, s3_key, file_name, mime_type, created_at, generated_at"
       )
       .single();
 
@@ -248,7 +220,7 @@ export async function POST(
     }
 
     documentSaved = true;
-    uploadedPublicId = null;
+    uploadedS3Key = null;
 
     return NextResponse.json(
       {
@@ -264,15 +236,12 @@ export async function POST(
   } catch (error) {
     console.error("[Joining Documents] Upload failed:", error);
 
-    if (uploadedPublicId && !documentSaved) {
+   if (uploadedS3Key && !documentSaved) {
       try {
-        await cloudinary.uploader.destroy(uploadedPublicId, {
-          resource_type: "raw",
-          type: "authenticated",
-        });
+        await deleteS3Object(uploadedS3Key);
       } catch (cleanupError) {
         console.error(
-          "[Joining Documents] Cloudinary cleanup failed:",
+          "[Joining Documents] S3 cleanup failed:",
           cleanupError
         );
       }

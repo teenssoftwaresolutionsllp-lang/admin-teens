@@ -3,7 +3,7 @@ import {
   createClient,
   createAdminClient,
 } from "@/lib/supabase-server";
-import { cloudinary } from "@/lib/cloudinary-client";
+import { getS3Object } from "@/lib/s3";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -51,6 +51,7 @@ export async function GET(
         id,
         employee_id,
         document_url,
+        s3_key,
         document_name,
         cloudinary_public_id,
         cloudinary_resource_type,
@@ -99,6 +100,7 @@ export async function GET(
     }
 
     let fileUrl = document.document_url;
+    let s3Key: string | null = document.s3_key ?? null;
     let fileName =
       document.document_name || "employee-document";
 
@@ -138,20 +140,12 @@ export async function GET(
         );
       }
 
-      fileUrl = cloudinary.utils.private_download_url(
-        onboardingDocument.storage_path,
-        extension.slice(1),
-        {
-          resource_type: "raw",
-          type: "authenticated",
-          expires_at: Math.floor(Date.now() / 1000) + 60,
-        }
-      );
+      s3Key = onboardingDocument.storage_path;
     }
 
     // Existing joining document.
     else if (document.source_joining_document_id) {
-      const { data: joiningDocument, error: joiningError } =
+     const { data: joiningDocument, error: joiningError } =
         await admin
           .from("joining_documents")
           .select(`
@@ -186,41 +180,54 @@ export async function GET(
         );
       }
 
-      fileUrl = cloudinary.utils.private_download_url(
-        joiningDocument.storage_path,
-        extension.slice(1),
-        {
-          resource_type: "raw",
-          type: "authenticated",
-          expires_at: Math.floor(Date.now() / 1000) + 60,
-        }
-      );
+    s3Key = joiningDocument.storage_path;
     }
 
-    if (!fileUrl) {
-      return NextResponse.json(
-        { error: "Document URL not found" },
-        { status: 404 }
-      );
-    }
+   let fileBody: BodyInit;
 
-    const response = await fetch(fileUrl, {
-      cache: "no-store",
-      signal: AbortSignal.timeout(20000),
+    if (s3Key) {
+      const s3Response = await getS3Object(s3Key);
+
+      if (!s3Response.Body) {
+        console.error("S3 document fetch returned an empty body:", {
+          documentId: id,
+        });
+
+        return NextResponse.json(
+          { error: "Failed to fetch document" },
+          { status: 502 }
+        );
+      }
+
+      const fileBuffer = await s3Response.Body.transformToByteArray();
+      fileBody = new Uint8Array(fileBuffer);
+    } else {
+  if (!fileUrl) {
+    return NextResponse.json(
+      { error: "Document URL not found" },
+      { status: 404 }
+    );
+  }
+
+  const response = await fetch(fileUrl, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(20000),
+  });
+
+  if (!response.ok || !response.body) {
+    console.error("Document fetch failed:", {
+      status: response.status,
+      documentId: id,
     });
 
-    if (!response.ok || !response.body) {
-      console.error("Document fetch failed:", {
-        status: response.status,
-        documentId: id,
-      });
+    return NextResponse.json(
+      { error: "Failed to fetch document" },
+      { status: 502 }
+    );
+  }
 
-      return NextResponse.json(
-        { error: "Failed to fetch document" },
-        { status: 502 }
-      );
-    }
-
+  fileBody = response.body;
+}
     const extension = getExtension(fileName);
     const contentType =
       MIME_TYPES[extension] || "application/octet-stream";
@@ -231,7 +238,7 @@ export async function GET(
 
     const safeFileName = fileName.replace(/["\r\n]/g, "_");
 
-    return new Response(response.body, {
+    return new Response(fileBody, {
       status: 200,
       headers: {
         "Content-Type": contentType,

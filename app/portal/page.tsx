@@ -98,18 +98,25 @@ const upcomingEventIds = (eventRows ?? []).map((event) => event.id);
 
 let eventMedia: CompanyEventMedia[] = [];
 
+
 if (upcomingEventIds.length > 0) {
   const { data: mediaRows, error: mediaError } = await admin
     .from("company_event_media")
-    .select("id, event_id, image_url, alt_text, sort_order")
+    .select("id, event_id, image_url, s3_key, alt_text, sort_order")
     .in("event_id", upcomingEventIds)
     .order("sort_order", { ascending: true });
 
   if (mediaError) {
     console.error("Unable to load event photos:", mediaError.message);
   } else {
-    eventMedia = (mediaRows ?? []) as (CompanyEventMedia & {
+    eventMedia = (mediaRows ?? []).map((photo) => ({
+      ...photo,
+      image_url: photo.s3_key
+        ? `/api/company-events/media/${photo.id}`
+        : photo.image_url,
+    })) as (CompanyEventMedia & {
       event_id: string;
+      s3_key: string | null;
     })[];
   }
 }

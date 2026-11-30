@@ -1,17 +1,12 @@
 
 import { NextResponse } from "next/server";
-import type {
-  UploadApiErrorResponse,
-  UploadApiResponse,
-} from "cloudinary";
 import { Resend } from "resend";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-
+import { uploadToS3, deleteS3Object } from "@/lib/s3";
 import { createClient, createAdminClient } from "@/lib/supabase-server";
 import { generateOfferLetterPdf } from "@/lib/joining/offer-letter";
-import { cloudinary } from "@/lib/cloudinary-client";
 import {
   calculateMasterPayrollRow,
   type MasterPayrollEmployee,
@@ -28,7 +23,7 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 type UploadedPrivatePdf = {
-  public_id: string;
+  key: string;
 };
 
 type StatutoryApplicability = {
@@ -204,42 +199,15 @@ async function authorizeHr() {
   };
 }
 
-function uploadPrivatePdf(
+async function uploadPrivatePdf(
   buffer: Buffer,
-  publicId: string
+  s3Key: string
 ): Promise<UploadedPrivatePdf> {
-  return new Promise((resolve, reject) => {
-    cloudinary.uploader
-      .upload_stream(
-        {
-          resource_type: "raw",
-          type: "authenticated",
-          access_mode: "authenticated",
-          public_id: publicId,
-          overwrite: false,
-          format: "pdf",
-          tags: ["joining-offer"],
-        },
-        (
-          error: UploadApiErrorResponse | undefined,
-          result: UploadApiResponse | undefined
-        ) => {
-          if (error) {
-            reject(error);
-            return;
-          }
-
-          if (!result?.public_id) {
-            reject(
-              new Error("Cloudinary did not return an asset ID.")
-            );
-            return;
-          }
-
-          resolve({ public_id: result.public_id });
-        }
-      )
-      .end(buffer);
+  return uploadToS3({
+    key: s3Key,
+    body: buffer,
+    contentType: "application/pdf",
+    contentLength: buffer.length,
   });
 }
 
@@ -927,7 +895,7 @@ export async function POST(
   _request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  let uploadedPublicId: string | null = null;
+  let uploadedS3Key: string | null = null;
   let documentSaved = false;
 
   try {
@@ -1187,12 +1155,12 @@ export async function POST(
       salaryBreakdown,
     });
 
-    // 10. Upload privately to Cloudinary.
-    const publicId =
-      `teens-hr/joining-offers/${candidate.id}/offer-v${version}`;
+    // 10. Upload privately to AWS S3.
+    const s3Key =
+      `joining-offers/${candidate.id}/offer-v${version}-${randomBytes(8).toString("hex")}.pdf`;
 
-    const uploaded = await uploadPrivatePdf(pdf, publicId);
-    uploadedPublicId = uploaded.public_id;
+    const uploaded = await uploadPrivatePdf(pdf, s3Key);
+    uploadedS3Key = uploaded.key;
 
     // 11. Prepare this revision.
     // This revokes older unused offer-response links.
@@ -1250,7 +1218,7 @@ export async function POST(
         candidate_id: candidate.id,
         document_type: "offer_letter",
         version,
-        storage_path: uploaded.public_id,
+        storage_path: uploaded.key,
         created_by: auth.user.id,
         offer_snapshot: offerSnapshot,
       })
@@ -1264,7 +1232,7 @@ export async function POST(
     documentSaved = true;
 
     // The private PDF is now associated with a saved document record.
-    uploadedPublicId = null;
+    uploadedS3Key = null;
 
     // 14. Create separate, secure accept and decline tokens.
     // They remain inactive until Resend accepts the email and the
@@ -1644,15 +1612,12 @@ export async function POST(
     );
 
     // Clean up only if the document was not saved to Supabase.
-    if (uploadedPublicId && !documentSaved) {
+    if (uploadedS3Key && !documentSaved) {
       try {
-        await cloudinary.uploader.destroy(uploadedPublicId, {
-          resource_type: "raw",
-          type: "authenticated",
-        });
+        await deleteS3Object(uploadedS3Key);
       } catch (cleanupError) {
         console.error(
-          "[Joining Offer] Cloudinary cleanup failed:",
+          "[Joining Offer] S3 cleanup failed:",
           cleanupError
         );
       }

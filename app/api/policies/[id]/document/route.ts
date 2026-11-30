@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { cloudinary } from "@/lib/cloudinary-client";
+import { getS3Object } from "@/lib/s3";
 import {
   createAdminClient,
   createClient,
@@ -67,7 +67,7 @@ export async function GET(
     const { data: policy, error } = await admin
       .from("policies")
       .select(
-        "id, status, cloudinary_public_id, cloudinary_resource_type, document_name, document_content_type"
+        "id, status, s3_key, document_name, document_content_type"
       )
       .eq("id", id)
       .maybeSingle();
@@ -94,22 +94,16 @@ export async function GET(
       );
     }
 
-    if (
-      !policy.cloudinary_public_id ||
-      !policy.document_name
-    ) {
+   if (!policy.s3_key || !policy.document_name) {
       return NextResponse.json(
-        { error: "No document is attached to this policy." },
+        { error: "No AWS S3 document is attached to this policy." },
         { status: 404 }
       );
     }
 
-    if (
-      policy.cloudinary_resource_type !== "raw" ||
-      !policy.cloudinary_public_id.startsWith("policies/")
-    ) {
+    if (!policy.s3_key.startsWith("policies/")) {
       return NextResponse.json(
-        { error: "Invalid document reference." },
+        { error: "Invalid S3 document reference." },
         { status: 400 }
       );
     }
@@ -134,32 +128,21 @@ export async function GET(
       );
     }
 
-    const signedUrl = cloudinary.utils.private_download_url(
-      policy.cloudinary_public_id,
-      extension,
-      {
-        resource_type: "raw",
-        type: "authenticated",
-        expires_at: Math.floor(Date.now() / 1000) + 60,
-      }
-    );
+    const s3Object = await getS3Object(policy.s3_key);
 
-    const cloudinaryResponse = await fetch(signedUrl, {
-      cache: "no-store",
-      signal: AbortSignal.timeout(20000),
-    });
-
-    if (!cloudinaryResponse.ok || !cloudinaryResponse.body) {
-      console.error(
-        "[Policy Document] Cloudinary retrieval failed:",
-        cloudinaryResponse.status
-      );
+    if (!s3Object.Body) {
+      console.error("[Policy Document] S3 object has no response body.");
 
       return NextResponse.json(
         { error: "Unable to retrieve the policy document." },
         { status: 502 }
       );
     }
+
+    const fileBytes = await s3Object.Body.transformToByteArray();
+
+    const responseBody = new ArrayBuffer(fileBytes.byteLength);
+    new Uint8Array(responseBody).set(fileBytes);
 
     const safeName = policy.document_name.replace(
       /["\r\n]/g,
@@ -170,7 +153,7 @@ export async function GET(
     const disposition =
       extension === "pdf" ? "inline" : "attachment";
 
-    return new Response(cloudinaryResponse.body, {
+    return new Response(responseBody, {
       status: 200,
       headers: {
         "Content-Type": contentType,

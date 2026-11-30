@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
-import { cloudinary } from "@/lib/cloudinary-client";
+import { uploadToS3 } from "@/lib/s3";
 import {
   createAdminClient,
   createClient,
@@ -93,37 +93,16 @@ function detectDocumentType(
   return false;
 }
 
-function uploadToCloudinary(
+async function uploadPolicyDocumentToS3(
   buffer: Buffer,
-  publicId: string,
+  key: string,
   mimeType: string
-): Promise<{ public_id: string }> {
-  return new Promise((resolve, reject) => {
-    const upload = cloudinary.uploader.upload_stream(
-      {
-        public_id: publicId,
-        resource_type: "raw",
-        type: "authenticated",
-        access_mode: "authenticated",
-        overwrite: false,
-        unique_filename: false,
-        use_filename: false,
-        tags: ["company-policy-private"],
-        context: {
-          mime_type: mimeType,
-        },
-      },
-      (error, result) => {
-        if (error || !result) {
-          reject(error || new Error("Cloudinary upload failed."));
-          return;
-        }
-
-        resolve({ public_id: result.public_id });
-      }
-    );
-
-    upload.end(buffer);
+): Promise<{ key: string }> {
+  return uploadToS3({
+    key,
+    body: buffer,
+    contentType: mimeType,
+    contentLength: buffer.length,
   });
 }
 
@@ -188,20 +167,19 @@ export async function POST(request: Request) {
       );
     }
 
-    const publicId =
-      `policies/${auth.user.id}/${randomUUID()}`;
+    const s3Key =
+      `policies/${auth.user.id}/${randomUUID()}.${extension}`;
 
-    const uploaded = await uploadToCloudinary(
+    const uploaded = await uploadPolicyDocumentToS3(
       buffer,
-      publicId,
+      s3Key,
       expectedMime
     );
 
     return NextResponse.json(
       {
         document: {
-          cloudinary_public_id: uploaded.public_id,
-          cloudinary_resource_type: "raw",
+          s3_key: uploaded.key,
           document_name: originalName,
           document_content_type: expectedMime,
           document_url: null,

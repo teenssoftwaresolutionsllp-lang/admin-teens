@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
-import { v2 as cloudinary } from "cloudinary";
+import { randomUUID } from "node:crypto";
 import { createClient, createAdminClient } from "@/lib/supabase-server";
 import { revalidatePath } from "next/cache";
+import { uploadToS3, deleteS3Object } from "@/lib/s3";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -14,15 +15,8 @@ const ALLOWED_TYPES = [
   "image/png",
 ];
 
-cloudinary.config({
-  cloud_name: process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME,
-  api_key: process.env.CLOUDINARY_API_KEY,
-  api_secret: process.env.CLOUDINARY_API_SECRET,
-});
-
 export async function POST(request: Request) {
-  let uploadedPublicId: string | null = null;
-  let uploadedResourceType: "raw" | "image" | null = null;
+  let uploadedS3Key: string | null = null;
 
   try {
     // 1. Authenticate user
@@ -144,48 +138,35 @@ export async function POST(request: Request) {
       );
     }
 
-    // 5. Prepare Cloudinary upload
-    const resourceType: "raw" | "image" = isPdf ? "raw" : "image";
+    // 5. Prepare S3 upload
+    const contentType = isPdf
+      ? "application/pdf"
+      : isJpeg
+        ? "image/jpeg"
+        : "image/png";
 
-    uploadedResourceType = resourceType;
+    const fileBuffer = Buffer.from(await file.arrayBuffer());
 
-    const fileBuffer = Buffer.from(
-      await file.arrayBuffer()
-    );
+    const safeFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
 
-    const base64Data = fileBuffer.toString("base64");
+    const s3Key = `holiday-calendars/${calendarId}/${randomUUID()}-${safeFileName}`;
 
-    const dataURI = `data:${isPdf ? "application/pdf" : file.type || (isJpeg ? "image/jpeg" : "image/png")};base64,${base64Data}`;
+    // 6. Upload to private S3 bucket
+    const uploadResult = await uploadToS3({
+      key: s3Key,
+      body: fileBuffer,
+      contentType,
+      contentLength: fileBuffer.length,
+    });
 
-    // 6. Upload to Cloudinary
-    const uploadResult = await new Promise<{ public_id: string }>(
-      (resolve, reject) => {
-        cloudinary.uploader.upload(
-          dataURI,
-          {
-            folder: "teens-hr/holiday-calendars",
-            resource_type: resourceType,
-          },
-          (error, result) => {
-            if (error) {
-              reject(error);
-            } else if (!result) {
-              reject(new Error("Cloudinary returned no upload result."));
-            } else {
-              resolve(result);
-            }
-          }
-        );
-      }
-    );
+    uploadedS3Key = uploadResult.key;
 
-    uploadedPublicId = uploadResult.public_id;
 
     // 7. Save document metadata
     const { data: updatedCalendar, error: updateError } = await admin
       .from("holiday_calendars")
       .update({
-        document_public_id: uploadResult.public_id,
+        document_s3_key: uploadResult.key,
         document_file_name: file.name,
         document_uploaded_by: user.id,
         document_uploaded_at: new Date().toISOString(),
@@ -206,16 +187,14 @@ export async function POST(request: Request) {
       .maybeSingle();
 
     if (updateError || !updatedCalendar) {
-      // Remove newly uploaded file if the database update failed.
-      await cloudinary.uploader.destroy(
-        uploadResult.public_id,
-        {
-          resource_type: resourceType,
-          invalidate: true,
-        }
-      );
+      // Remove newly uploaded S3 file if the database update failed.
+      try {
+        await deleteS3Object(uploadResult.key);
+      } catch (cleanupError) {
+        console.error("Holiday calendar S3 cleanup error:", cleanupError);
+      }
 
-      uploadedPublicId = null;
+      uploadedS3Key = null;
 
       if (updateError) {
         console.error("Holiday calendar update error:", updateError);
@@ -230,7 +209,7 @@ export async function POST(request: Request) {
       );
     }
 
-    uploadedPublicId = null;
+    uploadedS3Key = null;
 
     revalidatePath("/dashboard/projects");
 
@@ -239,26 +218,23 @@ export async function POST(request: Request) {
       message: "Holiday document uploaded successfully.",
       calendar: updatedCalendar,
     });
-  } catch (error) {
-    console.error("Holiday document upload error:", error);
+  }catch (error) {
+  console.error("Holiday document upload error:", error);
 
-    if (uploadedPublicId && uploadedResourceType) {
-      try {
-        await cloudinary.uploader.destroy(uploadedPublicId, {
-          resource_type: uploadedResourceType,
-          invalidate: true,
-        });
-      } catch (cleanupError) {
-        console.error(
-          "Holiday document cleanup error:",
-          cleanupError
-        );
-      }
+  if (uploadedS3Key) {
+    try {
+      await deleteS3Object(uploadedS3Key);
+    } catch (cleanupError) {
+      console.error(
+        "Holiday document S3 cleanup error:",
+        cleanupError
+      );
     }
-
-    return NextResponse.json(
-      { error: "Failed to upload holiday document." },
-      { status: 500 }
-    );
   }
+
+  return NextResponse.json(
+    { error: "Failed to upload holiday document." },
+    { status: 500 }
+  );
+}
 }

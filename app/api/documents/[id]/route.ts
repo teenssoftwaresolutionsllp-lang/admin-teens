@@ -1,12 +1,6 @@
 import { NextResponse } from 'next/server';
-import { v2 as cloudinary } from 'cloudinary';
+import { deleteS3Object } from '@/lib/s3';
 import { createClient } from '@/lib/supabase-server';
-
-cloudinary.config({
-  cloud_name: process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME,
-  api_key: process.env.CLOUDINARY_API_KEY,
-  api_secret: process.env.CLOUDINARY_API_SECRET,
-});
 
 export async function DELETE(
   request: Request,
@@ -55,17 +49,13 @@ export async function DELETE(
       );
     }
 
-    // Delete Cloudinary file
-    // Joining documents share their original private Cloudinary asset.
-    if (document.cloudinary_public_id &&!document.source_joining_document_id) 
-    {
+    // Delete S3 file.
+    // Joining documents may share their original source asset.
+    if (document.s3_key && !document.source_joining_document_id) {
       try {
-        await cloudinary.uploader.destroy(
-          document.cloudinary_public_id,
-          {resource_type:document.cloudinary_resource_type || 'image'}
-        );
-      } catch (cloudinaryError) {
-        console.error('Cloudinary delete error:',cloudinaryError);
+        await deleteS3Object(document.s3_key);
+      } catch (s3Error) {
+        console.error('S3 delete error:', s3Error);
       }
     }
 

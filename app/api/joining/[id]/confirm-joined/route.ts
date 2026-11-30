@@ -1507,7 +1507,7 @@ export async function POST(
       for (const sourceDocument of onboardingDocuments ?? []) {
         if (!sourceDocument.storage_path) {
           throw new Error(
-            `Onboarding document ${sourceDocument.id} has no Cloudinary storage path.`
+            `Onboarding document ${sourceDocument.id} has no storage path.`
           );
         }
 
@@ -1562,9 +1562,8 @@ export async function POST(
             employee_id: employee.id,
             document_type: readableType,
             document_name: sourceDocument.original_file_name,
-
             // Internal placeholder. The authenticated viewer resolves
-            // the original private Cloudinary file using the source ID.
+            // the original private S3 file using the source ID.
             document_url:
               `onboarding-document://${sourceDocument.id}`,
 

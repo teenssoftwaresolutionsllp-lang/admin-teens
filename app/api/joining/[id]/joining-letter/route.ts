@@ -1,57 +1,29 @@
 import { NextResponse } from "next/server";
-import type {
-  UploadApiErrorResponse,
-  UploadApiResponse,
-} from "cloudinary";
+import { randomUUID } from "node:crypto";
+import { uploadToS3, deleteS3Object } from "@/lib/s3";
 import { Resend } from "resend";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import { createClient, createAdminClient } from "@/lib/supabase-server";
 import { generateJoiningLetterPdf } from "@/lib/joining/joining-letter";
-import { cloudinary } from "@/lib/cloudinary-client";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 type UploadedPrivatePdf = {
-  public_id: string;
+  key: string;
 };
 
-function uploadPrivatePdf(
+async function uploadPrivatePdf(
   buffer: Buffer,
-  publicId: string
+  s3Key: string
 ): Promise<UploadedPrivatePdf> {
-  return new Promise((resolve, reject) => {
-    cloudinary.uploader
-      .upload_stream(
-        {
-          resource_type: "raw",
-          type: "authenticated",
-          access_mode: "authenticated",
-          public_id: publicId,
-          overwrite: false,
-          format: "pdf",
-          tags: ["joining-letter"],
-        },
-        (
-          error: UploadApiErrorResponse | undefined,
-          result: UploadApiResponse | undefined
-        ) => {
-          if (error) {
-            reject(error);
-            return;
-          }
-
-          if (!result?.public_id) {
-            reject(new Error("Cloudinary did not return an asset ID."));
-            return;
-          }
-
-          resolve({ public_id: result.public_id });
-        }
-      )
-      .end(buffer);
+  return uploadToS3({
+    key: s3Key,
+    body: buffer,
+    contentType: "application/pdf",
+    contentLength: buffer.length,
   });
 }
 
@@ -129,7 +101,7 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  let uploadedPublicId: string | null = null;
+  let uploadedS3Key: string | null = null;
   let documentSaved = false;
   let sendClaimed = false;
   let emailAttempted = false;
@@ -403,12 +375,12 @@ export async function POST(
       probationPeriodMonths,
     });
 
-    // 12. Upload the PDF privately to Cloudinary.
-    const publicId =
-      `teens-hr/joining-letters/${candidate.id}/joining-letter-v${version}`;
+    // 12. Upload the PDF privately to AWS S3.
+    const s3Key =
+      `joining-letters/${candidate.id}/joining-letter-v${version}-${randomUUID()}.pdf`;
 
-    const uploaded = await uploadPrivatePdf(pdf, publicId);
-    uploadedPublicId = uploaded.public_id;
+    const uploaded = await uploadPrivatePdf(pdf, s3Key);
+    uploadedS3Key = uploaded.key;
 
     // 13. Save the document before sending the email.
     const { data: documentRecord, error: insertError } = await auth.admin
@@ -417,7 +389,7 @@ export async function POST(
         candidate_id: candidate.id,
         document_type: "joining_letter",
         version,
-        storage_path: uploaded.public_id,
+        storage_path: uploaded.key,
         created_by: auth.user.id,
       })
       .select("id, candidate_id, document_type, version, generated_at")
@@ -430,7 +402,7 @@ export async function POST(
     documentSaved = true;
 
     // Keep the PDF if its database record exists.
-    uploadedPublicId = null;
+    uploadedS3Key = null;
 
     // 14. Read the company logo.
     const logoBuffer = await readFile(
@@ -706,15 +678,12 @@ export async function POST(
     }
 
     // Clean up an uploaded PDF only when its database record was not saved.
-    if (uploadedPublicId && !documentSaved) {
+    if (uploadedS3Key && !documentSaved) {
       try {
-        await cloudinary.uploader.destroy(uploadedPublicId, {
-          resource_type: "raw",
-          type: "authenticated",
-        });
+        await deleteS3Object(uploadedS3Key);
       } catch (cleanupError) {
         console.error(
-          "[Joining Letter] Cloudinary cleanup failed:",
+          "[Joining Letter] S3 cleanup failed:",
           cleanupError
         );
       }

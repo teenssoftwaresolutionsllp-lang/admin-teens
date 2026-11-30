@@ -4,6 +4,7 @@ import {
   createClient,
   createAdminClient,
 } from "@/lib/supabase-server";
+import { deleteS3Object } from "@/lib/s3";
 
 export const dynamic = "force-dynamic";
 
@@ -151,6 +152,7 @@ export async function GET() {
       event_id: string;
       image_url: string;
       cloudinary_public_id: string | null;
+      s3_key: string | null;
       alt_text: string | null;
       sort_order: number | null;
       created_at: string;
@@ -162,15 +164,16 @@ export async function GET() {
       const { data: mediaRows, error: mediaError } =
         await admin
           .from("company_event_media")
-          .select(`
-            id,
-            event_id,
-            image_url,
-            cloudinary_public_id,
-            alt_text,
-            sort_order,
-            created_at
-          `)
+         .select(`
+              id,
+              event_id,
+              image_url,
+              cloudinary_public_id,
+              s3_key,
+              alt_text,
+              sort_order,
+              created_at
+`)
           .in("event_id", eventIds)
           .order("sort_order", { ascending: true });
 
@@ -194,13 +197,18 @@ export async function GET() {
 
     // Attach photos to their matching events.
 
-    const events = (eventRows || []).map((event) => ({
-      ...event,
+   const events = (eventRows || []).map((event) => ({
+  ...event,
 
-      media: eventMedia.filter(
-        (photo) => photo.event_id === event.id
-      ),
-    }));
+  media: eventMedia
+    .filter((photo) => photo.event_id === event.id)
+    .map((photo) => ({
+      ...photo,
+      image_url: photo.s3_key
+        ? `/api/company-events/media/${photo.id}`
+        : photo.image_url,
+    })),
+}));
 
     return NextResponse.json(
       {

@@ -4,9 +4,10 @@ import {
   createClient,
 } from "@/lib/supabase-server";
 import {
-  uploadImageToCloudinary,
-  deleteFromCloudinary,
-} from "@/lib/cloudinary";
+  uploadToS3,
+  deleteS3Object,
+} from "@/lib/s3";
+import { randomUUID } from "node:crypto";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -29,7 +30,7 @@ function json(data: Record<string, unknown>, status = 200) {
 }
 
 export async function POST(request: Request) {
-  let uploadedPublicId: string | null = null;
+  let uploadedKey: string | null = null;
 
   try {
     // =========================================
@@ -159,36 +160,57 @@ export async function POST(request: Request) {
     }
 
     // =========================================
-    // UPLOAD IMAGE TO CLOUDINARY
+    // UPLOAD IMAGE TO PRIVATE AWS S3
     // =========================================
 
-    const uploaded = await uploadImageToCloudinary(
-      file,
-      "company-events"
-    );
+    const mediaId = randomUUID();
 
-    uploadedPublicId = uploaded.public_id;
+    const extension =
+      file.type === "image/jpeg"
+        ? "jpg"
+        : file.type === "image/png"
+          ? "png"
+          : "webp";
+
+    const s3Key = `company-events/${eventId}/${mediaId}.${extension}`;
+
+    const buffer = Buffer.from(await file.arrayBuffer());
+
+    await uploadToS3({
+      key: s3Key,
+      body: buffer,
+      contentType: file.type,
+      contentLength: file.size,
+    });
+
+    uploadedKey = s3Key;
 
     // =========================================
     // SAVE IMAGE RECORD
     // =========================================
 
+    const imageUrl = `/api/company-events/media/${mediaId}`;
+
     const { data: media, error: mediaError } = await admin
       .from("company_event_media")
       .insert({
+        id: mediaId,
         event_id: eventId,
-        image_url: uploaded.url,
-        cloudinary_public_id: uploaded.public_id,
+        image_url: imageUrl,
+        s3_key: s3Key,
+        cloudinary_public_id: "",
         alt_text: cleanAltText,
       })
       .select(
-        "id, event_id, image_url, cloudinary_public_id, alt_text, sort_order, created_at"
+        "id, event_id, image_url, cloudinary_public_id, s3_key, alt_text, sort_order, created_at"
       )
       .single();
 
     if (mediaError) {
-      await deleteFromCloudinary(uploaded.public_id).catch(() => null);
-      uploadedPublicId = null;
+      await deleteS3Object(s3Key).catch(() => null);
+      uploadedKey = null;
+
+      console.error("Event image database insert failed:", mediaError);
 
       return json(
         { error: "Image uploaded but could not be saved to the event." },
@@ -196,7 +218,7 @@ export async function POST(request: Request) {
       );
     }
 
-    uploadedPublicId = null;
+    uploadedKey = null;
 
     return json(
       {
@@ -206,8 +228,8 @@ export async function POST(request: Request) {
       201
     );
   } catch (error) {
-    if (uploadedPublicId) {
-      await deleteFromCloudinary(uploadedPublicId).catch(() => null);
+    if (uploadedKey) {
+      await deleteS3Object(uploadedKey).catch(() => null);
     }
 
     console.error("Company event image upload error:", error);

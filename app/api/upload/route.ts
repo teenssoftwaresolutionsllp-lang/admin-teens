@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { v2 as cloudinary } from 'cloudinary';
+import { randomUUID } from 'node:crypto';
+import { uploadToS3, deleteS3Object } from '@/lib/s3';
 import { createClient, createAdminClient } from '@/lib/supabase-server';
 import { revalidatePath } from 'next/cache';
 import { getPath } from 'pdf-parse/worker';
@@ -26,15 +27,6 @@ const TESSERACT_WORKER_PATH = path.join(
   'index.js'
 );
 
-// ======================================================
-// CLOUDINARY
-// ======================================================
-
-cloudinary.config({
-  cloud_name: process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME,
-  api_key: process.env.CLOUDINARY_API_KEY,
-  api_secret: process.env.CLOUDINARY_API_SECRET,
-});
 
 // ======================================================
 // CONSTANTS
@@ -879,15 +871,12 @@ async function extractTextFromPDF(buffer: Buffer): Promise<string> {
 // POST
 // ======================================================
 
-type CloudinaryUploadResult = {
-  secure_url: string;
-  public_id: string;
-  resource_type?: string;
-  [key: string]: unknown;
+type S3UploadResult = {
+  key: string;
 };
 
 export async function POST(request: Request) {
-  let uploadResult: CloudinaryUploadResult | null = null;
+  let uploadResult: S3UploadResult | null = null;
 
   try {
     // ==================================================
@@ -1165,11 +1154,12 @@ export async function POST(request: Request) {
     let requiresApproval = verificationRequired;
 
     let existingDocument: {
-      id?: string;
-      cloudinary_public_id?: string | null;
-      cloudinary_resource_type?: string | null;
-      [key: string]: unknown;
-    } | null = null;
+    id?: string;
+    s3_key?: string | null;
+    cloudinary_public_id?: string | null;
+    cloudinary_resource_type?: string | null;
+    [key: string]: unknown;
+  } | null = null;
 
     // ==================================================
     // FIND EXISTING DOCUMENT
@@ -1390,42 +1380,19 @@ export async function POST(request: Request) {
     }
 
     // ==================================================
-    // CLOUDINARY RESOURCE TYPE
+    // AWS S3 UPLOAD
     // ==================================================
 
-    const cloudinaryResourceType =
-      file.type === 'application/pdf' ? 'raw' : 'image';
+    const safeFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
 
-    // ==================================================
-    // CLOUDINARY DATA URI
-    // ==================================================
+    const s3Key = `employee-documents/${employee_id}/${randomUUID()}-${safeFileName}`;
 
-    const base64Data = fileBuffer.toString('base64');
-
-    const dataURI = `data:${file.type};base64,${base64Data}`;
-
-    // ==================================================
-    // CLOUDINARY UPLOAD
-    // ==================================================
-
-    uploadResult = await new Promise<CloudinaryUploadResult>(
-      (resolve, reject) => {
-        cloudinary.uploader.upload(
-          dataURI,
-          {
-            folder: 'teens-hr/documents',
-            resource_type: cloudinaryResourceType,
-          },
-          (error, result) => {
-            if (error) {
-              reject(error);
-            } else {
-              resolve(result as CloudinaryUploadResult);
-            }
-          }
-        );
-      }
-    );
+    uploadResult = await uploadToS3({
+      key: s3Key,
+      body: fileBuffer,
+      contentType: file.type,
+      contentLength: fileBuffer.length,
+    });
 
     // ==================================================
     // IDENTITY DATABASE FIELDS
@@ -1450,17 +1417,18 @@ export async function POST(request: Request) {
     // ======================================================
 
     if (requiresApproval) {
+      const pendingDocumentId = randomUUID();
       const pendingDocumentFields: Record<string, unknown> = {
-        employee_id,
-        document_type,
-        document_name: document_name.trim(),
-        document_url: uploadResult.secure_url,
-        cloudinary_public_id: uploadResult.public_id,
-        cloudinary_resource_type: uploadResult.resource_type,
-        verification_status: 'pending',
-        previous_document_id: existingDocument?.id ?? null,
-        ...identityFields,
-      };
+          id: pendingDocumentId,
+          employee_id,
+          document_type,
+          document_name: document_name.trim(),
+          document_url: `/api/documents/${pendingDocumentId}/view`,
+          s3_key: uploadResult.key,
+          verification_status: 'pending',
+          previous_document_id: existingDocument?.id ?? null,
+          ...identityFields,
+};
 
       if (isBankPassbook) {
         pendingDocumentFields.bank_name = bankName;
@@ -1484,18 +1452,15 @@ export async function POST(request: Request) {
         );
 
         try {
-          await cloudinary.uploader.destroy(
-            uploadResult.public_id,
-            {
-              resource_type: uploadResult.resource_type,
+          if (uploadResult?.key) {
+              await deleteS3Object(uploadResult.key);
             }
-          );
-        } catch (cleanupError) {
-          console.error(
-            'Pending document cleanup failed:',
-            cleanupError
-          );
-        }
+          } catch (cleanupError) {
+            console.error(
+              'Pending document S3 cleanup failed:',
+              cleanupError
+            );
+          }
 
         uploadResult = null;
 
@@ -1604,14 +1569,13 @@ export async function POST(request: Request) {
               .eq('id', pendingDocument.id)
               .eq('employee_id', employee_id);
 
-            try {
-              await cloudinary.uploader.destroy(
-                uploadResult.public_id,
-                { resource_type: uploadResult.resource_type }
-              );
+           try {
+              if (uploadResult?.key) {
+                await deleteS3Object(uploadResult.key);
+              }
             } catch (cleanupError) {
               console.error(
-                'Cloudinary cleanup failed:',
+                'S3 cleanup failed:',
                 cleanupError
               );
             }
@@ -1670,16 +1634,15 @@ export async function POST(request: Request) {
             .eq('employee_id', employee_id);
 
           try {
-            await cloudinary.uploader.destroy(
-              uploadResult.public_id,
-              { resource_type: uploadResult.resource_type }
-            );
-          } catch (cleanupError) {
-            console.error(
-              'Cloudinary cleanup failed:',
-              cleanupError
-            );
-          }
+            if (uploadResult?.key) {
+                await deleteS3Object(uploadResult.key);
+              }
+            } catch (cleanupError) {
+              console.error(
+                'S3 cleanup failed:',
+                cleanupError
+              );
+            }
 
           uploadResult = null;
 
@@ -1783,10 +1746,8 @@ export async function POST(request: Request) {
         .from('employee_documents')
         .update({
           document_name: document_name.trim(),
-          document_url: uploadResult.secure_url,
-          cloudinary_public_id: uploadResult.public_id,
-          cloudinary_resource_type: uploadResult.resource_type,
-
+          document_url: `/api/documents/${existingDocument.id}/view`,
+          s3_key: uploadResult.key,
           // Professional Certification is directly saved.
           // This is not an HR approval request.
           ...(isProfessionalCertification
@@ -1808,18 +1769,15 @@ export async function POST(request: Request) {
         );
 
         try {
-          await cloudinary.uploader.destroy(
-            uploadResult.public_id,
-            {
-              resource_type: uploadResult.resource_type,
+            if (uploadResult?.key) {
+              await deleteS3Object(uploadResult.key);
             }
-          );
-        } catch (cleanupError) {
-          console.error(
-            'Cloudinary cleanup error:',
-            cleanupError
-          );
-        }
+          } catch (cleanupError) {
+            console.error(
+              'S3 cleanup error:',
+              cleanupError
+            );
+          }
 
         uploadResult = null;
 
@@ -1833,25 +1791,19 @@ export async function POST(request: Request) {
       }
 
       // ==================================================
-      // DELETE OLD CLOUDINARY FILE
+      // DELETE OLD S3 FILE
       // ==================================================
 
-      if (existingDocument.cloudinary_public_id) {
+      if (existingDocument.s3_key) {
         try {
-          await cloudinary.uploader.destroy(
-            existingDocument.cloudinary_public_id,
-            {
-              resource_type:
-                existingDocument.cloudinary_resource_type || 'raw',
-            }
-          );
-        } catch (cloudinaryError) {
-          console.error(
-            'Error deleting old Cloudinary file:',
-            cloudinaryError
-          );
+            await deleteS3Object(existingDocument.s3_key);
+          } catch (s3Error) {
+            console.error(
+              'Error deleting old S3 file:',
+              s3Error
+            );
+          }
         }
-      }
 
       // ==================================================
       // HR INFORMATIONAL NOTIFICATION
@@ -1874,8 +1826,8 @@ export async function POST(request: Request) {
         message: isProfessionalCertification
           ? 'Professional Certification replaced successfully.'
           : `${document_type} replaced successfully`,
-        url: uploadResult.secure_url,
-        public_id: uploadResult.public_id,
+        url: `/api/documents/${existingDocument.id}/view`,
+        s3_key: uploadResult.key,
         document: updatedDocument,
         replaced: true,
         verificationStatus: isProfessionalCertification
@@ -1910,7 +1862,7 @@ export async function POST(request: Request) {
     // ==================================================
     // INSERT NEW DOCUMENT
     // ==================================================
-
+    const newDocumentId = randomUUID();
     const {
       data: documentRecord,
       error: insertError,
@@ -1920,9 +1872,9 @@ export async function POST(request: Request) {
         employee_id,
         document_type,
         document_name: document_name.trim(),
-        document_url: uploadResult.secure_url,
-        cloudinary_public_id: uploadResult.public_id,
-        cloudinary_resource_type: uploadResult.resource_type,
+        id: newDocumentId,
+        document_url: `/api/documents/${newDocumentId}/view`,
+        s3_key: uploadResult.key,
         ...identityFields,
 
         ...(verificationRequired
@@ -1962,18 +1914,15 @@ export async function POST(request: Request) {
       );
 
       try {
-        await cloudinary.uploader.destroy(
-          uploadResult.public_id,
-          {
-            resource_type: uploadResult.resource_type,
+            if (uploadResult?.key) {
+              await deleteS3Object(uploadResult.key);
+            }
+          } catch (cleanupError) {
+            console.error(
+              'S3 cleanup error:',
+              cleanupError
+            );
           }
-        );
-      } catch (cleanupError) {
-        console.error(
-          'Cloudinary cleanup error:',
-          cleanupError
-        );
-      }
 
       uploadResult = null;
 
@@ -2007,8 +1956,8 @@ export async function POST(request: Request) {
       message: isProfessionalCertification
         ? 'Professional Certification uploaded successfully.'
         : `${document_type} uploaded successfully`,
-      url: uploadResult.secure_url,
-      public_id: uploadResult.public_id,
+      url: `/api/documents/${documentRecord.id}/view`,
+      s3_key: uploadResult.key,
       document: documentRecord,
       replaced: false,
       verificationStatus: isProfessionalCertification
@@ -2043,20 +1992,15 @@ export async function POST(request: Request) {
     console.error('Upload error:', error);
 
     // ==================================================
-    // FINAL CLOUDINARY CLEANUP
+    // FINAL S3 CLEANUP
     // ==================================================
 
-    if (uploadResult?.public_id) {
+    if (uploadResult?.key) {
       try {
-        await cloudinary.uploader.destroy(
-          uploadResult.public_id,
-          {
-            resource_type: uploadResult.resource_type || 'raw',
-          }
-        );
+        await deleteS3Object(uploadResult.key);
       } catch (cleanupError) {
         console.error(
-          'Final Cloudinary cleanup error:',
+          'Final S3 cleanup error:',
           cleanupError
         );
       }

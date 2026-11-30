@@ -3,7 +3,10 @@ import {
   createHash,
   randomUUID,
 } from "node:crypto";
-import { cloudinary } from "@/lib/cloudinary-client";
+import {
+  uploadToS3,
+  deleteS3Object,
+} from "@/lib/s3";
 import { createAdminClient } from "@/lib/supabase-server";
 import {
   ONBOARDING_SESSION_COOKIE,
@@ -116,50 +119,27 @@ function detectMimeType(buffer: Buffer): string | null {
   return null;
 }
 
-function uploadToCloudinary(
+async function uploadCandidateDocumentToS3(
   buffer: Buffer,
-  publicId: string,
+  key: string,
   mimeType: string
-): Promise<{ public_id: string }> {
-  return new Promise((resolve, reject) => {
-    const upload = cloudinary.uploader.upload_stream(
-      {
-        public_id: publicId,
-        resource_type: "raw",
-        type: "authenticated",
-        access_mode: "authenticated",
-        overwrite: false,
-        unique_filename: false,
-        use_filename: false,
-        tags: ["candidate-onboarding-private"],
-        context: {
-          mime_type: mimeType,
-        },
-      },
-      (error, result) => {
-        if (error || !result) {
-          reject(error || new Error("Cloudinary upload failed"));
-          return;
-        }
-
-        resolve({ public_id: result.public_id });
-      }
-    );
-
-    upload.end(buffer);
+) {
+  await uploadToS3({
+    key,
+    body: buffer,
+    contentType: mimeType,
+    contentLength: buffer.length,
   });
+
+  return { key };
 }
 
-async function deleteCloudinaryAsset(publicId: string) {
+async function deleteCandidateDocumentFromS3(key: string) {
   try {
-    await cloudinary.uploader.destroy(publicId, {
-      resource_type: "raw",
-      type: "authenticated",
-      invalidate: true,
-    });
+    await deleteS3Object(key);
   } catch (error) {
     console.error(
-      "[Candidate Onboarding] Cloudinary cleanup failed:",
+      "[Candidate Onboarding] S3 cleanup failed:",
       error
     );
   }
@@ -359,7 +339,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  let uploadedPublicId: string | null = null;
+  let uploadedKey: string | null = null;
 
   try {
     // 1. Verify the signed candidate session.
@@ -533,27 +513,27 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 6. Generate a private Cloudinary storage path.
-    const safeName = safeFileName(file.name);
-    const uniqueId = randomUUID();
+     // 6. Generate a private S3 storage path.
+        const safeName = safeFileName(file.name);
+        const uniqueId = randomUUID();
 
-    const storagePath =
-      `teens-hr/candidate-onboarding/` +
-      `${session.candidateId}/${session.submissionId}/` +
-      `${
-        employmentRecordId
-          ? `${employmentRecordId}/`
-          : ""
-      }${documentType}-${uniqueId}-${safeName}`;
+        const storagePath =
+          `teens-hr/candidate-onboarding/` +
+          `${session.candidateId}/${session.submissionId}/` +
+          `${
+            employmentRecordId
+              ? `${employmentRecordId}/`
+              : ""
+          }${documentType}-${uniqueId}-${safeName}`;
 
-    // 7. Upload as an authenticated private raw asset.
-    const uploadResult = await uploadToCloudinary(
-      buffer,
-      storagePath,
-      mimeType
-    );
+    // 7. Upload the document to private S3.
+        await uploadCandidateDocumentToS3(
+         buffer,
+          storagePath,
+          mimeType
+        );
 
-    uploadedPublicId = uploadResult.public_id;
+uploadedKey = storagePath;
 
     // 8. Atomically register metadata and assign version number.
     const { data: registered, error: registerError } =
@@ -579,8 +559,8 @@ export async function POST(request: NextRequest) {
         registerError
       );
 
-      await deleteCloudinaryAsset(uploadedPublicId);
-      uploadedPublicId = null;
+      await deleteCandidateDocumentFromS3(uploadedKey);
+      uploadedKey = null;
 
       return fail(
         "The document could not be saved. Please try uploading it again.",
@@ -589,7 +569,7 @@ export async function POST(request: NextRequest) {
     }
 
     // 9. Return metadata only.
-    // Never return Cloudinary URLs or private storage paths.
+    // // Never return S3 URLs or private storage paths.
     return NextResponse.json(
       {
         success: true,
@@ -617,9 +597,9 @@ export async function POST(request: NextRequest) {
       error
     );
 
-    if (uploadedPublicId) {
-      await deleteCloudinaryAsset(uploadedPublicId);
-    }
+    if (uploadedKey) {
+  await deleteCandidateDocumentFromS3(uploadedKey);
+}
 
     return fail(
       "Unable to upload the document. Please try again.",

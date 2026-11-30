@@ -1,21 +1,15 @@
 import { NextResponse } from "next/server";
-import { v2 as cloudinary } from "cloudinary";
 import { PDFParse } from "pdf-parse";
 import { getPath } from "pdf-parse/worker";
 import { createWorker, PSM } from "tesseract.js";
 import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { getS3Object } from "@/lib/s3";
 import path from "path";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
 PDFParse.setWorker(getPath());
-
-cloudinary.config({
-  cloud_name: process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME,
-  api_key: process.env.CLOUDINARY_API_KEY,
-  api_secret: process.env.CLOUDINARY_API_SECRET,
-});
 
 const TESSERACT_WORKER_PATH = path.join(
   process.cwd(),
@@ -308,7 +302,7 @@ export async function POST(request: Request) {
     const { data: calendar, error: calendarError } = await admin
       .from("holiday_calendars")
       .select(
-        "id, calendar_year, document_public_id, document_file_name, document_status"
+        "id, calendar_year, document_s3_key, document_file_name, document_status"
       )
       .eq("id", calendarId)
       .maybeSingle();
@@ -327,16 +321,21 @@ export async function POST(request: Request) {
       );
     }
 
-    if (
-      !calendar.document_public_id ||
-      !calendar.document_file_name
-    ) {
-      return NextResponse.json(
-        { error: "Upload a holiday document before extracting." },
-        { status: 400 }
-      );
-    }
+  if (!calendar.document_file_name) {
+  return NextResponse.json(
+    { error: "Upload a holiday document before extracting." },
+    { status: 400 }
+  );
+}
 
+if (!calendar.document_s3_key) {
+  return NextResponse.json(
+    {
+      error: "This document has not yet been migrated to AWS S3.",
+    },
+    { status: 404 }
+  );
+}
     if (!calendar.calendar_year) {
       return NextResponse.json(
         { error: "Calendar year is missing." },
@@ -348,45 +347,24 @@ export async function POST(request: Request) {
       .toLowerCase()
       .endsWith(".pdf");
 
-    const resourceType = isPdf ? "raw" : "image";
 
-    // 4. Retrieve the Cloudinary file
-    const resource = await cloudinary.api.resource(
-      calendar.document_public_id,
-      { resource_type: resourceType }
+  // 4. Retrieve the document from private AWS S3
+  const s3Object = await getS3Object(calendar.document_s3_key);
+
+  if (!s3Object.Body) {
+    throw new Error("S3 returned an empty document.");
+  }
+
+  const fileBytes = await s3Object.Body.transformToByteArray();
+
+  if (fileBytes.byteLength > MAX_DOWNLOAD_SIZE) {
+    return NextResponse.json(
+      { error: "The uploaded document exceeds the 5 MB limit." },
+      { status: 413 }
     );
+  }
 
-    if (!resource.secure_url) {
-      throw new Error("Cloudinary did not return a secure file URL.");
-    }
-
-    const fileResponse = await fetch(resource.secure_url);
-
-    if (!fileResponse.ok) {
-      throw new Error("Could not download the uploaded document.");
-    }
-
-    const contentLength = Number(
-      fileResponse.headers.get("content-length") || 0
-    );
-
-    if (contentLength > MAX_DOWNLOAD_SIZE) {
-      return NextResponse.json(
-        { error: "The uploaded document exceeds the 5 MB limit." },
-        { status: 413 }
-      );
-    }
-
-    const arrayBuffer = await fileResponse.arrayBuffer();
-
-    if (arrayBuffer.byteLength > MAX_DOWNLOAD_SIZE) {
-      return NextResponse.json(
-        { error: "The uploaded document exceeds the 5 MB limit." },
-        { status: 413 }
-      );
-    }
-
-    const buffer = Buffer.from(arrayBuffer);
+  const buffer = Buffer.from(fileBytes);
 
     // 5. Extract text
     const extractedText = isPdf

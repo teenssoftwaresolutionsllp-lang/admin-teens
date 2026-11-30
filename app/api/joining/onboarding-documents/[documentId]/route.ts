@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase-server";
-import { cloudinary } from "@/lib/cloudinary-client";
+import { getS3Object } from "@/lib/s3";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -138,31 +138,22 @@ export async function GET(
       );
     }
 
-    const signedUrl = cloudinary.utils.private_download_url(
-      document.storage_path,
-      extension,
-      {
-        resource_type: "raw",
-        type: "authenticated",
-        expires_at: Math.floor(Date.now() / 1000) + 60,
-      }
-    );
+   const s3Object = await getS3Object(document.storage_path);
 
-    const response = await fetch(signedUrl, {
-      cache: "no-store",
-      signal: AbortSignal.timeout(20000),
-    });
-
-    if (!response.ok || !response.body) {
+    if (!s3Object.Body) {
       return NextResponse.json(
         { error: "Unable to retrieve document" },
         { status: 502 }
       );
     }
 
+    const fileBytes = await s3Object.Body.transformToByteArray();
+    const responseBody = new ArrayBuffer(fileBytes.byteLength);
+    new Uint8Array(responseBody).set(fileBytes);
+
     const fileName = document.original_file_name.replace(/["\r\n]/g, "_");
 
-    return new Response(response.body, {
+    return new Response(responseBody, {
       status: 200,
       headers: {
         "Content-Type": document.mime_type,

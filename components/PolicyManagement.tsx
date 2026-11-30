@@ -27,6 +27,7 @@ interface Policy {
   effective_date: string | null;
   status: "Active" | "Inactive" | "Draft";
   document_url?: string | null;
+  s3_key?: string | null;
   cloudinary_public_id?: string | null;
   cloudinary_resource_type?: string | null;
   document_name?: string | null;
@@ -38,8 +39,7 @@ interface PolicyManagementProps {
 }
 
 interface UploadedDocument {
-  cloudinary_public_id: string;
-  cloudinary_resource_type: string;
+  s3_key: string;
   document_name: string;
   document_content_type: string;
   document_url: null;
@@ -181,10 +181,7 @@ export default function PolicyManagement({
       const existingDocument =
         editingPolicy && !uploadedDocument
           ? {
-              cloudinary_public_id:
-                editingPolicy.cloudinary_public_id || null,
-              cloudinary_resource_type:
-                editingPolicy.cloudinary_resource_type || "raw",
+              s3_key: editingPolicy.s3_key || null,
               document_name:
                 editingPolicy.document_name || null,
               document_content_type:

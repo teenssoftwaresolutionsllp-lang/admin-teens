@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { createAdminClient } from "@/lib/supabase-server";
-import { cloudinary } from "@/lib/cloudinary-client";
+import { getS3Object } from "@/lib/s3";
 import {
   ONBOARDING_SESSION_COOKIE,
   verifyOnboardingSession,
@@ -202,47 +202,31 @@ export async function GET() {
       );
     }
 
-    // 7. Generate a short-lived private Cloudinary download URL.
-    const signedUrl = cloudinary.utils.private_download_url(
-      offer.storage_path,
-      "pdf",
-      {
-        resource_type: "raw",
-        type: "authenticated",
-        expires_at: Math.floor(Date.now() / 1000) + 60,
+    // 7. Retrieve the original PDF from private S3.
+      const s3Response = await getS3Object(offer.storage_path);
+
+      if (!s3Response.Body) {
+        console.error(
+          "[Accepted Offer] S3 download returned an empty body:",
+          {
+            candidateId: candidate.id,
+            documentId: offer.id,
+          }
+        );
+
+        return NextResponse.json(
+          { error: "Unable to retrieve the original offer PDF." },
+          { status: 502 }
+        );
       }
-    );
 
-    const fileResponse = await fetch(signedUrl, {
-      cache: "no-store",
-      signal: AbortSignal.timeout(20000),
-    });
-
-    if (!fileResponse.ok || !fileResponse.body) {
-      const responseText = await fileResponse
-        .text()
-        .catch(() => "");
-
-      console.error(
-        "[Accepted Offer] Cloudinary download failed:",
-        {
-          status: fileResponse.status,
-          response: responseText.slice(0, 500),
-          candidateId: candidate.id,
-          documentId: offer.id,
-        }
-      );
-
-      return NextResponse.json(
-        { error: "Unable to retrieve the original offer PDF." },
-        { status: 502 }
-      );
-    }
+      const fileBuffer = await s3Response.Body.transformToByteArray();
+      const fileBody = new Uint8Array(fileBuffer);
 
     // 8. Stream the original PDF directly to the candidate.
     const safeFileName = fileName.replace(/["\r\n]/g, "_");
 
-    return new Response(fileResponse.body, {
+    return new Response(fileBody, {
       status: 200,
       headers: {
         "Content-Type": "application/pdf",

@@ -69,9 +69,9 @@ async function authorizePolicyManager() {
 }
 
 function getDocumentFields(body: Record<string, unknown>) {
-  const publicId =
-    typeof body.cloudinary_public_id === "string"
-      ? body.cloudinary_public_id.trim()
+  const s3Key =
+    typeof body.s3_key === "string"
+      ? body.s3_key.trim()
       : null;
 
   const name =
@@ -84,17 +84,8 @@ function getDocumentFields(body: Record<string, unknown>) {
       ? body.document_content_type.trim()
       : null;
 
-  const resourceType =
-    typeof body.cloudinary_resource_type === "string"
-      ? body.cloudinary_resource_type.trim()
-      : "raw";
-
-  if (publicId && !publicId.startsWith("policies/")) {
+  if (s3Key && !s3Key.startsWith("policies/")) {
     throw new Error("Invalid policy document reference.");
-  }
-
-  if (resourceType !== "raw") {
-    throw new Error("Invalid policy document resource type.");
   }
 
   if (name && name.length > 255) {
@@ -112,8 +103,7 @@ function getDocumentFields(body: Record<string, unknown>) {
   }
 
   return {
-    cloudinary_public_id: publicId,
-    cloudinary_resource_type: resourceType,
+    s3_key: s3Key,
     document_name: name,
     document_content_type: contentType,
     document_url: null,
