@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { createClient } from "@/lib/supabase-browser";
+
 
 
 type RevertRequest = {
@@ -281,23 +281,28 @@ export default function ResignationForm({ employeeId }: Props) {
     setSubmitting(true);
 
     try {
-      const supabase = createClient();
+      const uploadFormData = new FormData();
+      uploadFormData.append("employee_id", employeeId);
+      uploadFormData.append("purpose", "resignation");
+      uploadFormData.append("file", file);
 
-      const documentPath =
-        `${employeeId}/${crypto.randomUUID()}.${extension}`;
+      const uploadResponse = await fetch(
+        "/api/employee-exit-documents/upload",
+        {
+          method: "POST",
+          body: uploadFormData,
+        }
+      );
 
-      const { error: uploadError } = await supabase.storage
-        .from("employee-exit-documents")
-        .upload(documentPath, file, {
-          contentType: file.type,
-          upsert: false,
-        });
+      const uploadData = await uploadResponse.json();
 
-      if (uploadError) {
+      if (!uploadResponse.ok) {
         throw new Error(
-          `Resignation letter upload failed: ${uploadError.message}. Check the storage bucket permissions.`
+          uploadData.error || "Resignation letter upload failed."
         );
       }
+
+      const documentPath = uploadData.path;
 
       // Recheck the date immediately before submitting the request.
       const submissionDate = getLocalDateString();

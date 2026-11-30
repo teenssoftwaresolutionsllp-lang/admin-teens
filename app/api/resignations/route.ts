@@ -1,6 +1,7 @@
 
 import { NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { getS3Object } from "@/lib/s3";
 
 type ResignationBody = {
   employee_id?: unknown;
@@ -227,11 +228,15 @@ export async function POST(request: Request) {
       );
     }
 
-    // 5. Ensure the document path belongs to this employee.
-    const expectedPrefix = `${employee.id}/`;
+   // 5. Validate the document path belongs to this employee.
+    const s3Prefix = `employee-exit-documents/${employee.id}/`;
+    const legacyPrefix = `${employee.id}/`;
+
+    const isS3Document = document_url.startsWith(s3Prefix);
+    const isLegacyDocument = document_url.startsWith(legacyPrefix);
 
     if (
-      !document_url.startsWith(expectedPrefix) ||
+      (!isS3Document && !isLegacyDocument) ||
       document_url.includes("..") ||
       document_url.startsWith("/") ||
       document_url.includes("\\") ||
@@ -244,18 +249,32 @@ export async function POST(request: Request) {
       );
     }
 
-    // 6. Verify that the uploaded document exists in the expected bucket.
-    const { data: file, error: fileError } = await admin.storage
-      .from("employee-exit-documents")
-      .download(document_url);
+      // 6. Verify the document exists in S3 or legacy Supabase Storage.
+      let documentExists = false;
 
-    if (fileError || !file) {
-      console.error("Resignation document verification failed:", fileError);
-      return NextResponse.json(
-        { error: "Supporting document was not found. Please upload it again." },
-        { status: 400 }
-      );
-    }
+      if (isS3Document) {
+        try {
+          const file = await getS3Object(document_url);
+          documentExists = Boolean(file);
+        } catch (error) {
+          console.error("S3 resignation document verification failed:", error);
+        }
+      } else {
+        const { data: file, error: fileError } = await admin.storage
+          .from("employee-exit-documents")
+          .download(document_url);
+
+        documentExists = !fileError && Boolean(file);
+      }
+
+      if (!documentExists) {
+        return NextResponse.json(
+          {
+            error: "Supporting document was not found. Please upload it again.",
+          },
+          { status: 400 }
+        );
+      }
 
     // 7. Prevent duplicate pending requests.
     const { data: existingRequest, error: existingError } = await admin

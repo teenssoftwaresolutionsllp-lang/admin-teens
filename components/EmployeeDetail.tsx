@@ -83,7 +83,7 @@ export default function EmployeeDetail({ employee, documents, educationRecords,p
     return "*".repeat(str.length - visibleCount) + str.slice(-visibleCount);
   };
 
-  const renderSensitiveField = (label: string,value: string | null | undefined,fieldKey: string) => 
+  const renderSensitiveField = (label: string,value: string | null | undefined,fieldKey: string) =>
     {
       const canReveal = role === "hr" || role === "ceo";
       const isRevealed = Boolean(revealedFields[fieldKey]);
@@ -149,7 +149,7 @@ export default function EmployeeDetail({ employee, documents, educationRecords,p
     return new Date(dateStr).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
   };
 
-  const calculatePlannedLastWorkingDate = (date: string,days: number) => 
+  const calculatePlannedLastWorkingDate = (date: string,days: number) =>
   {
     if (!date || !Number.isInteger(days) || days < 1) return "";
 
@@ -450,19 +450,31 @@ const getEmployeeStatusLabel = () => {
     try {
       setIsLoading(true);
 
-      const supabase = createClient();
+      const uploadFormData = new FormData();
+      uploadFormData.append("employee_id", employee.id);
+      uploadFormData.append(
+        "purpose",
+        isResignation ? "resignation" : "termination"
+      );
+      uploadFormData.append("file", exitDocument);
 
-      const fileExtension = exitDocument.name.split(".").pop() || "file";
-      const fileName = `${crypto.randomUUID()}.${fileExtension}`;
-      const filePath = `${employee.id}/${fileName}`;
+      const uploadResponse = await fetch(
+        "/api/employee-exit-documents/upload",
+        {
+          method: "POST",
+          body: uploadFormData,
+        }
+      );
 
-      const { error: uploadError } = await supabase.storage
-        .from("employee-exit-documents")
-        .upload(filePath, exitDocument);
+      const uploadResult = await uploadResponse.json();
 
-      if (uploadError) {
-        throw new Error(uploadError.message);
+      if (!uploadResponse.ok) {
+        throw new Error(
+          uploadResult.error || "Exit document upload failed."
+        );
       }
+
+      const filePath = uploadResult.path;
 
       let response: Response;
 
@@ -773,16 +785,36 @@ const getEmployeeStatusLabel = () => {
             </div>
           </div>
         </div>
-        {(role === "ceo" || role === "hr") && !["resigned", "laid_off", "terminated", "inactive"].includes( employee.status?.toLowerCase() || "") &&
-         (
-            <Link
-              href={`/dashboard/employees/${employee.id}/edit`}
-              className="flex items-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm hover:shadow transition-all"
-            >
-              <Edit className="w-4 h-4" />
-              <span>Edit Profile</span>
-            </Link>
-          )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          {(role === "ceo" || role === "hr") &&
+            employee.exit_document_url &&
+            employee.exit_document_name && (
+              <a
+                href={`/api/employees/${employee.id}/exit-document`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center gap-2 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-sm transition-all"
+              >
+                <FileText className="w-4 h-4" />
+                <span>View Exit Document</span>
+              </a>
+            )}
+
+          {(role === "ceo" || role === "hr") &&
+            !["resigned", "laid_off", "terminated", "inactive"].includes(
+              employee.status?.toLowerCase() || ""
+            ) && (
+              <Link
+                href={`/dashboard/employees/${employee.id}/edit`}
+                className="flex items-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm hover:shadow transition-all"
+              >
+                <Edit className="w-4 h-4" />
+                <span>Edit Profile</span>
+              </Link>
+            )}
+        </div>
+
       </div>
 
       {/* Tabs Layout */}
@@ -1070,7 +1102,7 @@ const getEmployeeStatusLabel = () => {
               </div>
 
 
-              
+
 
 
               {/* ================= EMERGENCY CONTACTS ================= */}
