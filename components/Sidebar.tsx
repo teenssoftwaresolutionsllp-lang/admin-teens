@@ -229,12 +229,12 @@ export default function Sidebar({
       ],
     },
 
-    {
-      name: "Add Employee",
-      href: "/dashboard/employees/add",
-      icon: UserPlus,
-      roles: ["hr"],
-    },
+    // {
+    //   name: "Add Employee",
+    //   href: "/dashboard/employees/add",
+    //   icon: UserPlus,
+    //   roles: ["hr"],
+    // },
 
     {
       name: "Approval Hub",
