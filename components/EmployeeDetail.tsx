@@ -2015,6 +2015,121 @@ const getEmployeeStatusLabel = () => {
                   </div>
                 </>
               )}
+              {(exitAction === "laid_off" || exitAction === "terminated") && (
+                <div className="mt-5 rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+                  <div>
+                    <h4 className="text-lg font-bold text-slate-900">
+                      {exitAction === "laid_off" ? "Lay Off Employee" : "Terminate Employee"}
+                    </h4>
+                    <p className="mt-1 text-sm text-slate-500">
+                      Enter the exit details and upload the supporting document.
+                    </p>
+                  </div>
+
+                  {/* Exit Date */}
+                  <div>
+                    <label className="mb-2 block text-sm font-medium text-slate-700">
+                      {exitAction === "laid_off" ? "Lay Off Date *" : "Termination Date *"}
+                    </label>
+                    <input
+                      type="date"
+                      value={exitDate}
+                      onChange={(e) => setExitDate(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                      required
+                    />
+                  </div>
+
+                  {/* Reason */}
+                  <div>
+                    <label className="mb-2 block text-sm font-medium text-slate-700">
+                      Reason *
+                    </label>
+                    <textarea
+                      value={exitReason}
+                      onChange={(e) => setExitReason(e.target.value)}
+                      placeholder="Enter the reason for employee exit"
+                      rows={3}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                      required
+                    />
+                  </div>
+
+                  {/* Supporting Document */}
+                  <div>
+                    <label className="mb-2 block text-sm font-medium text-slate-700">
+                      Supporting Document *
+                    </label>
+                    <input
+                      type="file"
+                      accept=".pdf,.jpg,.jpeg,.png,.doc,.docx"
+                      onChange={(e) => setExitDocument(e.target.files?.[0] || null)}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                      required
+                    />
+                    {exitDocument && (
+                      <p className="mt-2 text-sm text-emerald-700">
+                        Selected: {exitDocument.name}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Temporary Login */}
+                  <div>
+                    <label className="mb-2 block text-sm font-medium text-slate-700">
+                      Login Access After Exit (0–45 days) *
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={45}
+                      value={exitLoginDays}
+                      onChange={(e) => setExitLoginDays(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                      required
+                    />
+                    <p className="mt-1 text-xs text-slate-500">
+                      The employee&aposs temporary login access will expire according to this
+                      period after the exit date.
+                    </p>
+                  </div>
+
+                  {/* Actions */}
+                  <div className="flex justify-end gap-3 pt-2">
+                    <button
+                      type="button"
+                      disabled={isLoading}
+                      onClick={() => {
+                        setExitAction(null);
+                        setExitReason("");
+                        setExitDate("");
+                        setExitDocument(null);
+                      }}
+                      className="rounded-lg border border-slate-300 px-5 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isLoading}
+                      onClick={handleConfirmExit}
+                      className={`rounded-lg px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50 ${
+                        exitAction === "laid_off"
+                          ? "bg-amber-600 hover:bg-amber-700"
+                          : "bg-red-600 hover:bg-red-700"
+                      }`}
+                    >
+                      {isLoading
+                        ? "Processing..."
+                        : exitAction === "laid_off"
+                          ? "Confirm Lay Off"
+                          : "Confirm Termination"}
+                    </button>
+                  </div>
+                </div>
+              )}
+
             </div>
           )}
         </div>

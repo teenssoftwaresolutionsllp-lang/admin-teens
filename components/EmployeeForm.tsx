@@ -84,35 +84,35 @@ export default function EmployeeForm({ employee, departments, projects, generate
   const [error, setError] = useState<string []>([]);
   const [skillInput, setSkillInput] = useState("");
   const handleAddSkill = () => {
-  const skill = skillInput.trim();
+    const skill = skillInput.trim();
 
-  if (!skill) return;
+    if (!skill) return;
 
-  const currentSkills = Array.isArray(formData.technical_skills)
-    ? formData.technical_skills
-    : [];
+    const currentSkills = Array.isArray(formData.technical_skills)
+      ? formData.technical_skills
+      : [];
 
-  const alreadyExists = currentSkills.some(
-    (item: string) => item.toLowerCase() === skill.toLowerCase()
-  );
+    const alreadyExists = currentSkills.some(
+      (item: string) => item.toLowerCase() === skill.toLowerCase()
+    );
 
-  if (alreadyExists) {
-    toast.error("Skill already added");
-    return;
-  }
+    if (alreadyExists) {
+      toast.error("Skill already added");
+      return;
+    }
 
-  setFormData((prev) => ({
-    ...prev,
-    technical_skills: [
-      ...(Array.isArray(prev.technical_skills)
-        ? prev.technical_skills
-        : []),
-      skill,
-    ],
-  }));
+    setFormData((prev) => ({
+      ...prev,
+      technical_skills: [
+        ...(Array.isArray(prev.technical_skills)
+          ? prev.technical_skills
+          : []),
+        skill,
+      ],
+    }));
 
-  setSkillInput("");
-};
+    setSkillInput("");
+  };
   const [companySearch, setCompanySearch] = useState(
     employee?.company_name || ""
   );
@@ -174,6 +174,7 @@ const [formData, setFormData] = useState<
     pan_number: employee?.pan_number || "",
     aadhar_number: employee?.aadhar_number || "",
     passport_number : employee?.passport_number||"",
+    driving_license_number: employee?.driving_license_number || "",
 
     // Address Information
     permanent_address: employee?.permanent_address || "",
@@ -373,6 +374,7 @@ educational_details: {
       pan_number: employee.pan_number ?? "",
       aadhar_number: employee.aadhar_number ?? "",
       passport_number: employee.passport_number ?? "",
+      driving_license_number: employee.driving_license_number ?? "",
 
       // Permanent Address
       permanent_address: employee.permanent_address ?? "",
@@ -1653,6 +1655,22 @@ const handleSubmit = async (e: React.FormEvent) => {
               />
             </div>
 
+            {/* Driving License */}
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                Driving License Number
+              </label>
+
+              <input
+                type="text"
+                name="driving_license_number"
+                value={formData.driving_license_number || ""}
+                onChange={handleChange}
+                placeholder="Enter Driving License number"
+                maxLength={30}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 uppercase focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
+              />
+            </div>
           </div>
         </div>
         {/* Tab 5 : ADDRESS & EMERGENCY */}
@@ -2304,7 +2322,7 @@ const handleSubmit = async (e: React.FormEvent) => {
         Education Details
       </h3>
       <p className="mt-1 text-xs text-slate-500">
-        Add the employee's educational qualifications.
+        Add the employee&aposs educational qualifications.
       </p>
     </div>
 

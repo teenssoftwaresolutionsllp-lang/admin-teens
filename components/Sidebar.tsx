@@ -1,4 +1,3 @@
-
 "use client";
 
 import Image from "next/image";
@@ -228,14 +227,6 @@ export default function Sidebar({
         // },
       ],
     },
-
-    {
-      name: "Add Employee",
-      href: "/dashboard/employees/add",
-      icon: UserPlus,
-      roles: ["hr"],
-    },
-
     {
       name: "Approval Hub",
       icon: CheckSquare,

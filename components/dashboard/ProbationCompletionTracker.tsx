@@ -6,7 +6,6 @@ import Image from "next/image";
 import Link from "next/link";
 import { Employee } from "@/lib/types";
 import {
-  Star,
   ArrowRight,
   ChevronDown,
   CalendarDays,
@@ -161,9 +160,9 @@ export default function ProbationCompletionTracker({
         {/* Header and filters */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
+            {/* <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
               <Star className="h-4 w-4 fill-blue-600 text-blue-600" />
-            </div>
+            </div> */}
             <div>
               <h2 className="text-sm sm:text-base font-bold text-slate-900">
                 Probation Completion Tracker
