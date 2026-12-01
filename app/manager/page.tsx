@@ -29,6 +29,7 @@ import {
   ClipboardList,
   BriefcaseBusiness,
   House,
+  GitCompareArrows
 } from "lucide-react";
 
 function getInitials(
@@ -159,6 +160,11 @@ const sidebarItems = [
     href: "/manager/calendar",
     icon: CalendarDays,
   },
+ {
+  label: "Attendance & Timesheet",
+  href: "/manager/attendance-timesheet",
+  icon: GitCompareArrows,
+},
 ];
 
 export default async function ManagerPage() {
