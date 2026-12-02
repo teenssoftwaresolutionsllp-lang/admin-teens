@@ -268,6 +268,7 @@ export async function POST(request: NextRequest) {
       .from("attendance_regularizations")
       .insert({
         employee_id: employee.id,
+        submitted_by: manager.id,
         attendance_date: attendanceDate,
         proposed_check_in: proposedCheckIn,
         proposed_check_out: proposedCheckOut,
@@ -277,6 +278,7 @@ export async function POST(request: NextRequest) {
       .select(`
         id,
         employee_id,
+        submitted_by,
         attendance_date,
         proposed_check_in,
         proposed_check_out,

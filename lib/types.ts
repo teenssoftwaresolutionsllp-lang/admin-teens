@@ -372,6 +372,8 @@ export interface AttendanceRegularization {
   reviewed_at?: string | null;
   created_at: string;
   employee?: Employee;
+  submitted_by?: string | null;
+  submitted_by_employee?: Employee | null;
 }
 
 export type WfhRequestStatus = "pending" | "approved" | "rejected";

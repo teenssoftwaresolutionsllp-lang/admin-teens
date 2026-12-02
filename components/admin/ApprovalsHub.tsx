@@ -63,7 +63,7 @@ export default function ApprovalsHub({
   const requestedLeaveType = (searchParams.get("leaveType") ?? "all").toUpperCase();
   const requestedTab = searchParams.get("tab");
   const [leaveTypeFilter, setLeaveTypeFilter] = useState(requestedLeaveType);
-  const [activeTab, setActiveTab] = useState <"profile" | "leaves" | "attendance" | "documents" | "resignations" | "revert_resignations" | "wfh"> (selectedLeaveId || requestedTab === "leaves" || requestedLeaveType !== "ALL"? "leaves": "profile");
+  const [activeTab, setActiveTab] = useState <"profile" | "leaves" | "attendance" | "attendance_history" | "documents" | "resignations" | "revert_resignations" | "wfh"> (selectedLeaveId || requestedTab === "leaves" || requestedLeaveType !== "ALL"? "leaves": "profile");
   const [profileRequests, setProfileRequests] = useState<ProfileChangeRequest[]>(initialProfileRequests);
   const [profileStatusFilter, setProfileStatusFilter] = useState("all");
   const [profileEmployeeSearch, setProfileEmployeeSearch] = useState("");
@@ -83,6 +83,11 @@ export default function ApprovalsHub({
   const [resignationFromDate, setResignationFromDate] = useState("");
   const [resignationToDate, setResignationToDate] = useState("");
   const [regularizations, setRegularizations] = useState<AttendanceRegularization[]>(initialRegularizations);
+  const [attendanceHistoryStatusFilter, setAttendanceHistoryStatusFilter] = useState("all");
+  const [attendanceHistoryEmployeeSearch, setAttendanceHistoryEmployeeSearch] = useState("");
+  const [attendanceHistoryManagerSearch, setAttendanceHistoryManagerSearch] = useState("");
+  const [attendanceHistoryFromDate, setAttendanceHistoryFromDate] = useState("");
+  const [attendanceHistoryToDate, setAttendanceHistoryToDate] = useState("");
   const [resignationRequests, setResignationRequests] = useState<ResignationRequest[]>(initialResignationRequests);
   const [noticePeriodValue, setNoticePeriodValue] = useState("30");
   const [noticePeriodUnit, setNoticePeriodUnit] = useState<"days" | "months">("days");
@@ -908,6 +913,43 @@ export default function ApprovalsHub({
     (request) => String(request.status ?? "").toLowerCase() === "pending"
   );
 
+  const filteredAttendanceHistory = regularizations.filter((request) => {
+    const status = String(request.status ?? "").toLowerCase();
+    if (status !== "approved" && status !== "rejected") return false;
+
+    const statusMatches =
+      attendanceHistoryStatusFilter === "all" ||
+      status === attendanceHistoryStatusFilter;
+
+    const employee = request.employee;
+    const employeeName =
+      `${employee?.first_name ?? ""} ${employee?.last_name ?? ""}`.trim().toLowerCase();
+    const employeeId = String(employee?.employee_id ?? "").toLowerCase();
+    const employeeSearch = attendanceHistoryEmployeeSearch.trim().toLowerCase();
+    const employeeMatches =
+      !employeeSearch ||
+      employeeName.includes(employeeSearch) ||
+      employeeId.includes(employeeSearch);
+
+    const manager = request.submitted_by_employee;
+    const managerName =
+      `${manager?.first_name ?? ""} ${manager?.last_name ?? ""}`.trim().toLowerCase();
+    const managerId = String(manager?.employee_id ?? "").toLowerCase();
+    const managerSearch = attendanceHistoryManagerSearch.trim().toLowerCase();
+    const managerMatches =
+      !managerSearch ||
+      managerName.includes(managerSearch) ||
+      managerId.includes(managerSearch);
+
+    const attendanceDate = String(request.attendance_date ?? "").slice(0, 10);
+    const fromMatches =
+      !attendanceHistoryFromDate || attendanceDate >= attendanceHistoryFromDate;
+    const toMatches =
+      !attendanceHistoryToDate || attendanceDate <= attendanceHistoryToDate;
+
+    return statusMatches && employeeMatches && managerMatches && fromMatches && toMatches;
+  });
+
   const filteredResignationRequests = resignationRequests.filter((request) => {
     const status = String(request.status ?? "").toLowerCase();
     const statusMatches = isHistoryView
@@ -1066,7 +1108,7 @@ export default function ApprovalsHub({
       )}
 
       {/* Shared filters: the same area adapts to the selected request tab */}
-      {activeTab !== "attendance" && activeTab !== "documents" && activeTab !== "wfh" &&(
+      {activeTab !== "attendance" && activeTab !== "attendance_history" && activeTab !== "documents" && activeTab !== "wfh" &&(
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-slate-800">
@@ -1294,6 +1336,50 @@ export default function ApprovalsHub({
         </div>
       )}
 
+      {isHistoryView && activeTab === "attendance_history" && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-slate-800">
+              Filter Attendance Regularization History
+            </h3>
+            <span className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700">
+              {filteredAttendanceHistory.length} of {regularizations.filter((item) => ["approved", "rejected"].includes(String(item.status ?? "").toLowerCase())).length} records
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-600">Status</label>
+              <select value={attendanceHistoryStatusFilter} onChange={(event) => setAttendanceHistoryStatusFilter(event.target.value)} className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-indigo-500">
+                <option value="all">All history</option>
+                <option value="approved">Approved</option>
+                <option value="rejected">Rejected</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-600">Employee</label>
+              <input value={attendanceHistoryEmployeeSearch} onChange={(event) => setAttendanceHistoryEmployeeSearch(event.target.value)} placeholder="Search employee name or ID" className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-500" />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-600">Reporting Manager</label>
+              <input value={attendanceHistoryManagerSearch} onChange={(event) => setAttendanceHistoryManagerSearch(event.target.value)} placeholder="Search manager name or ID" className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-500" />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-600">From attendance date</label>
+              <input type="date" value={attendanceHistoryFromDate} max={attendanceHistoryToDate || undefined} onChange={(event) => setAttendanceHistoryFromDate(event.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-500" />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-600">To attendance date</label>
+              <input type="date" value={attendanceHistoryToDate} min={attendanceHistoryFromDate || undefined} onChange={(event) => setAttendanceHistoryToDate(event.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-500" />
+            </div>
+            <div className="flex items-end">
+              <button type="button" onClick={() => { setAttendanceHistoryStatusFilter("all"); setAttendanceHistoryEmployeeSearch(""); setAttendanceHistoryManagerSearch(""); setAttendanceHistoryFromDate(""); setAttendanceHistoryToDate(""); }} className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+                Clear filters
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Tabs */}
       <div className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm">
         <div className="flex overflow-x-auto border-b border-slate-200/80 bg-slate-50/60">
@@ -1353,6 +1439,21 @@ export default function ApprovalsHub({
           </button>
 
           )}
+          {isHistoryView && (
+            <button
+              type="button"
+              onClick={() => setActiveTab("attendance_history")}
+              className={`flex items-center gap-2.5 whitespace-nowrap border-b-2 px-6 py-4 text-xs font-bold transition-all ${
+                activeTab === "attendance_history"
+                  ? "border-indigo-600 bg-white text-indigo-600"
+                  : "border-transparent text-slate-500 hover:bg-slate-100/50 hover:text-slate-900"
+              }`}
+            >
+              <Clock className="h-4 w-4" />
+              <span>Attendance Regularization History</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setActiveTab("resignations")}
@@ -1974,6 +2075,7 @@ export default function ApprovalsHub({
                   <thead className="border-b border-slate-200/80 bg-slate-50/80 text-[11px] font-bold uppercase tracking-wider text-slate-700">
                     <tr>
                       <th className="px-4 py-3.5">Employee</th>
+                      <th className="px-4 py-3.5">Reporting Manager</th>
                       <th className="px-4 py-3.5">Date</th>
                       <th className="px-4 py-3.5">Proposed Timings</th>
                       <th className="px-4 py-3.5">Explanation / Reason</th>
@@ -1981,42 +2083,49 @@ export default function ApprovalsHub({
                       <th className="px-4 py-3.5 text-right">Actions</th>
                     </tr>
                   </thead>
+
                   <tbody className="divide-y divide-slate-100">
                     {filteredRegularizations.map((regularization) => {
                       const emp = regularization.employee;
+                      const manager = regularization.submitted_by_employee;
                       const isPending = regularization.status === "pending";
+
+                      const managerName = manager
+                        ? `${manager.first_name || ""} ${manager.last_name || ""}`.trim()
+                        : "";
 
                       return (
                         <tr
                           key={regularization.id}
                           className="transition-colors hover:bg-slate-50/80"
                         >
+                          {/* Employee */}
                           <td className="px-4 py-3.5">
                             <div className="flex items-center gap-3">
                               <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-indigo-600 text-xs font-bold text-white">
                                 {emp?.profile_photo_url ? (
                                   <Image
-                                  src={emp.profile_photo_url}
-                                  alt={`${emp.first_name ?? ""} ${emp.last_name ?? ""}`}
-                                  width={36}
-                                  height={36}
-                                  className="h-full w-full object-cover"
-                                />
+                                    src={emp.profile_photo_url}
+                                    alt={`${emp.first_name ?? ""} ${emp.last_name ?? ""}`}
+                                    width={36}
+                                    height={36}
+                                    className="h-full w-full object-cover"
+                                  />
                                 ) : (
                                   <>
-                                    {emp?.first_name?.charAt(0)?.toUpperCase() ||
-                                      "U"}
-                                    {emp?.last_name?.charAt(0)?.toUpperCase() ||
-                                      ""}
+                                    {emp?.first_name?.charAt(0)?.toUpperCase() || "U"}
+                                    {emp?.last_name?.charAt(0)?.toUpperCase() || ""}
                                   </>
                                 )}
                               </div>
+
                               <div>
                                 <div className="font-bold text-slate-900">
                                   {emp
-                                    ? `${emp.first_name} ${emp.last_name}`
+                                    ? `${emp.first_name || ""} ${emp.last_name || ""}`.trim()
                                     : "Unknown Employee"}
                                 </div>
+
                                 {emp?.employee_id && (
                                   <div className="mt-0.5 font-mono text-[10px] font-medium text-slate-400">
                                     {emp.employee_id}
@@ -2025,16 +2134,37 @@ export default function ApprovalsHub({
                               </div>
                             </div>
                           </td>
+
+                          {/* Reporting Manager */}
+                          <td className="px-4 py-3.5">
+                            <div className="font-semibold text-slate-800">
+                              {managerName || "Not available"}
+                            </div>
+
+                            {manager?.employee_id && (
+                              <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                                {manager.employee_id}
+                              </div>
+                            )}
+                          </td>
+
+                          {/* Attendance Date */}
                           <td className="px-4 py-3.5 font-mono font-semibold text-slate-800">
                             {regularization.attendance_date}
                           </td>
-                          <td className="px-4 py-3.5 font-mono font-medium text-indigo-700">
+
+                          {/* Proposed Timings */}
+                          <td className="px-4 py-3.5 font-mono font-medium text-indigo-700 whitespace-nowrap">
                             {regularization.proposed_check_in} -{" "}
                             {regularization.proposed_check_out}
                           </td>
+
+                          {/* Explanation / Reason */}
                           <td className="max-w-sm px-4 py-3.5 text-slate-600">
                             {regularization.reason}
                           </td>
+
+                          {/* Status */}
                           <td className="px-4 py-3.5">
                             <span
                               className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
@@ -2048,19 +2178,23 @@ export default function ApprovalsHub({
                               {regularization.status}
                             </span>
                           </td>
+
+                          {/* Actions */}
                           <td className="px-4 py-3.5 text-right">
                             {!isHistoryView && isPending ? (
                               <div className="flex items-center justify-end gap-2">
                                 <button
                                   type="button"
-                                  onClick={() => openAttendanceRejectionDialog(regularization.id)}
+                                  onClick={() =>
+                                    openAttendanceRejectionDialog(regularization.id)
+                                  }
                                   disabled={actionLoading === regularization.id}
                                   title="Reject"
                                   className="rounded-lg border border-rose-200 p-1.5 text-rose-600 hover:bg-rose-50 disabled:opacity-50"
                                 >
                                   <XCircle className="h-4 w-4" />
                                 </button>
-                                 
+
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -2085,6 +2219,98 @@ export default function ApprovalsHub({
                                 Processed
                               </span>
                             )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Attendance Regularization History */}
+        {activeTab === "attendance_history" && isHistoryView && (
+          <div className="p-6">
+            {filteredAttendanceHistory.length === 0 ? (
+              <p className="py-12 text-center text-xs font-medium text-slate-400">
+                No approved or rejected attendance regularization records found.
+              </p>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-slate-100">
+                <table className="w-full text-left text-xs text-slate-600">
+                  <thead className="border-b border-slate-200/80 bg-slate-50/80 text-[11px] font-bold uppercase tracking-wider text-slate-700">
+                    <tr>
+                      <th className="px-4 py-3.5">Employee</th>
+                      <th className="px-4 py-3.5">Reporting Manager</th>
+                      <th className="px-4 py-3.5">Attendance Date</th>
+                      <th className="px-4 py-3.5">Proposed Timings</th>
+                      <th className="px-4 py-3.5">Reason</th>
+                      <th className="px-4 py-3.5">Decision</th>
+                      <th className="px-4 py-3.5">Review Date</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredAttendanceHistory.map((request) => {
+                      const employee = request.employee;
+                      const manager = request.submitted_by_employee;
+                      const managerName = manager
+                        ? `${manager.first_name ?? ""} ${manager.last_name ?? ""}`.trim()
+                        : "Not available";
+                      return (
+                        <tr key={request.id} className="transition-colors hover:bg-slate-50/80">
+                          <td className="px-4 py-3.5">
+                            <div className="font-bold text-slate-900">
+                              {employee
+                                ? `${employee.first_name ?? ""} ${employee.last_name ?? ""}`.trim()
+                                : "Unknown Employee"}
+                            </div>
+                            {employee?.employee_id && (
+                              <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                                {employee.employee_id}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <div className="font-semibold text-slate-800">{managerName}</div>
+                            {manager?.employee_id && (
+                              <div className="mt-0.5 font-mono text-[10px] text-slate-400">{manager.employee_id}</div>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3.5 font-mono font-semibold text-slate-800">
+                            {request.attendance_date}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3.5 font-mono font-medium text-indigo-700">
+                            {request.proposed_check_in} - {request.proposed_check_out}
+                          </td>
+                          <td className="max-w-sm px-4 py-3.5 text-slate-600">
+                            <div>{request.reason || "—"}</div>
+                            {request.status === "rejected" && request.rejection_reason && (
+                              <div className="mt-1 text-[11px] text-rose-600">
+                                Rejection: {request.rejection_reason}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                              request.status === "approved"
+                                ? "border-emerald-200 bg-emerald-100 text-emerald-800"
+                                : "border-red-200 bg-red-100 text-red-800"
+                            }`}>
+                              {request.status}
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3.5 text-slate-500">
+                            {request.reviewed_at
+                              ? new Date(request.reviewed_at).toLocaleString("en-IN", {
+                                  day: "2-digit",
+                                  month: "short",
+                                  year: "numeric",
+                                  hour: "2-digit",
+                                  minute: "2-digit",
+                                })
+                              : "—"}
                           </td>
                         </tr>
                       );

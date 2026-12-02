@@ -62,6 +62,32 @@ function formatTime(value?: string | null) {
   });
 }
 
+function formatDuration(
+  checkIn?: string | null,
+  checkOut?: string | null
+) {
+  if (!checkIn || !checkOut) return "—";
+
+  const start = new Date(checkIn).getTime();
+  const end = new Date(checkOut).getTime();
+
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) {
+    return "—";
+  }
+
+  const totalSeconds = Math.floor((end - start) / 1000);
+
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+
+  return [
+    String(hours).padStart(2, "0"),
+    String(minutes).padStart(2, "0"),
+    String(seconds).padStart(2, "0"),
+  ].join(":");
+}
+
 export default function AttendanceManager({
   logs: initialLogs,
   employees,
@@ -905,7 +931,9 @@ const globalEnabled =
                 <th className="px-4 py-3.5">Check-In</th>
                 <th className="px-4 py-3.5">Check-Out</th>
                 <th className="px-4 py-3.5">Total Worked</th>
-                <th className="px-4 py-3.5">Status</th>
+                <th className="px-4 py-3.5">System Attendance</th>
+                <th className="px-4 py-3.5">Reporting Manager Attendance</th>
+                <th className="px-4 py-3.5">Final Attendance Status</th>
               </tr>
             </thead>
 
@@ -958,10 +986,14 @@ const globalEnabled =
 
                     <td className="px-4 py-3.5">
                       <span className="block font-semibold text-slate-800">
-                        {emp.company_name || "Not Assigned"}
+                        {emp.client_type === "outsource"
+                          ? emp.company_name || "Not Assigned"
+                          : "In-House"}
                       </span>
                       <span className="text-[10px] text-slate-400">
-                        {project?.client_country || "—"}
+                        {emp.client_type === "outsource"
+                          ? project?.client_country || "—"
+                          : "Internal"}
                       </span>
                     </td>
 
@@ -984,7 +1016,7 @@ const globalEnabled =
                     </td>
 
                     <td className="px-4 py-3.5 font-mono font-medium">
-                      {log?.total_hours ? `${log.total_hours} hrs` : "—"}
+                      {formatDuration(log?.check_in_time, log?.check_out_time)}
                     </td>
 
                     <td className="px-4 py-3.5">
