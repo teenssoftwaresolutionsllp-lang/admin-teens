@@ -2,7 +2,7 @@
 
 import { useState , useEffect, useRef} from "react";
 import { toast } from "react-hot-toast"
-import { useRouter } from "next/navigation";
+import { useAppRouter } from "@/components/NavigationLoadingProvider";
 import { Department, Employee, UserRole, EmployeeDocument, Project, } from "@/lib/types";
 import { User, Briefcase, Loader2, KeyRound, File, CreditCard, FileText, MapPin, Copy, LaptopMinimal } from "lucide-react";
 import companiesData from "@/data/companies.json";
@@ -59,7 +59,7 @@ interface EmployeeFormProps {
 
 
 export default function EmployeeForm({ employee, departments, projects, generatedEmployeeId, mode, role,candidate = null, }: EmployeeFormProps) {
-  const router = useRouter();
+  const router = useAppRouter();
   const [activeTab, setActiveTab] = useState(0);
   const [isEmailEditing, setIsEmailEditing] = useState(false);
   const [emailWarning, setEmailWarning] = useState("");

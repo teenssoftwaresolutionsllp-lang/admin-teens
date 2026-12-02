@@ -2,7 +2,8 @@
 
 import { useEmployeeDashboardFilter } from "@/components/dashboard/EmployeeFilterProvider";
 import { useMemo, useState } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
+import { useAppRouter } from "@/components/NavigationLoadingProvider";
 import {
   Users,
   UserPlus,
@@ -91,7 +92,7 @@ export default function DashboardKpiCards({
   selectedAttendanceDate,
   todayDate,
 }: Props) {
-  const router = useRouter();
+  const router = useAppRouter();
   const { applyDashboardFilter } = useEmployeeDashboardFilter();
   const handleActiveEmployeesClick = () => {
     applyDashboardFilter({

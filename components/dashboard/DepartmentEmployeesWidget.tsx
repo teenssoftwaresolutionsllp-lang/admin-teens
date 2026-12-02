@@ -2,7 +2,7 @@
 
 import { useEmployeeDashboardFilter } from "@/components/dashboard/EmployeeFilterProvider";
 import { useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useAppRouter } from "@/components/NavigationLoadingProvider";
 import { Employee } from "@/lib/types";
 import Link from "next/link";
 import { PieChart, ArrowRight, Building2 } from "lucide-react";
@@ -78,7 +78,7 @@ function getDonutSegmentPath(
 export default function DepartmentEmployeesWidget({
   employees,
 }: DepartmentEmployeesWidgetProps) {
-  const router = useRouter();
+  const router = useAppRouter();
   const { applyDashboardFilter } = useEmployeeDashboardFilter();
   const [selectedDepartment, setSelectedDepartment] = useState<string | null>(null);
 
