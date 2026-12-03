@@ -4,7 +4,6 @@ import {
   AlertCircle,
   CalendarDays,
   CheckCircle2,
-  Clock3,
   FileText,
   GitCompareArrows,
   Plus,
@@ -679,20 +678,12 @@ export default function AttendanceTimesheet() {
   }, [attendance, timesheets, selectedDate, search]);
 
   const presentCount = filteredAttendance.filter((item) =>
-    ["present", "wfh", "half day"].includes(
-      item.status.toLowerCase()
-    )
+    ["Present", "WFH"].includes(getDailyStatus(item))
   ).length;
 
-  const totalAttendanceHours = filteredAttendance.reduce(
-    (sum, item) => sum + item.hours,
-    0
-  );
-
-  const totalTimesheetHours = filteredTimesheets.reduce(
-    (sum, item) => sum + item.hours,
-    0
-  );
+  const absentCount = filteredAttendance.filter(
+    (item) => getDailyStatus(item) === "Absent"
+  ).length;
 
   const mismatchCount = reconciliation.filter(
     (item) => item.result !== "Matched"
@@ -886,955 +877,979 @@ export default function AttendanceTimesheet() {
   }
 
   return (
-    <div className="space-y-6">
-      {/* Page heading */}
+    <div className="h-full min-h-0 max-h-[calc(100vh-2rem)] overflow-y-auto overflow-x-hidden manager-scrollbar pr-2">
+      <div className="space-y-6 pb-6">
+        {/* Page heading */}
 
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold text-gray-900">
-            Attendance & Timesheet
-          </h1>
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h1 className="text-2xl font-semibold text-gray-900">
+              Attendance & Timesheet
+            </h1>
 
-          <p className="mt-1 text-sm text-gray-500">
-            Manage your assigned team attendance, timesheets,
-            reconciliation, and HR regularization tickets.
-          </p>
-        </div>
+            <p className="mt-1 text-sm text-gray-500">
+              Manage your assigned team attendance, timesheets,
+              reconciliation, and HR regularization tickets.
+            </p>
+          </div>
 
-        <button
-          type="button"
-          onClick={refresh}
-          disabled={
-            loadingAttendance ||
-            loadingTimesheets ||
-            loadingTickets
-          }
-          className="inline-flex items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
-        >
-          <RefreshCw
-            size={16}
-            className={
+          <button
+            type="button"
+            onClick={refresh}
+            disabled={
               loadingAttendance ||
               loadingTimesheets ||
               loadingTickets
-                ? "animate-spin"
-                : ""
             }
-          />
-          Refresh
-        </button>
-      </div>
-
-      {ticketSuccess && (
-        <div className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700">
-          {ticketSuccess}
-
-          <button
-            type="button"
-            className="ml-3 font-semibold underline"
-            onClick={() => setTicketSuccess("")}
+            className="inline-flex items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
           >
-            Dismiss
+            <RefreshCw
+              size={16}
+              className={
+                loadingAttendance ||
+                loadingTimesheets ||
+                loadingTickets
+                  ? "animate-spin"
+                  : ""
+              }
+            />
+            Refresh
           </button>
         </div>
-      )}
 
-      {/* Summary cards */}
+        {ticketSuccess && (
+          <div className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700">
+            {ticketSuccess}
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
-        <StatCard
-          title="Assigned Team"
-          value={loadingAttendance ? "..." : String(attendance.length)}
-          description="Employees returned by manager attendance API"
-          icon={<Users size={20} />}
-        />
+            <button
+              type="button"
+              className="ml-3 font-semibold underline"
+              onClick={() => setTicketSuccess("")}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
 
-        <StatCard
-          title="Present Employees"
-          value={loadingAttendance ? "..." : String(presentCount)}
-          description="Present / WFH / half day"
-          icon={<CheckCircle2 size={20} />}
-        />
+        {/* Summary cards */}
 
-        <StatCard
-          title="Attendance Hours"
-          value={`${totalAttendanceHours.toFixed(1)} hrs`}
-          description="Recorded team hours"
-          icon={<Clock3 size={20} />}
-        />
-
-        <StatCard
-          title="Timesheet Hours"
-          value={`${totalTimesheetHours.toFixed(1)} hrs`}
-          description="Submitted daily hours"
-          icon={<FileText size={20} />}
-        />
-
-        <StatCard
-          title="Mismatches"
-          value={String(mismatchCount)}
-          description="Missing or different records"
-          icon={<GitCompareArrows size={20} />}
-        />
-      </div>
-
-      {/* Search, date and Daily Attendance button */}
-
-      <div className="flex flex-col gap-3 rounded-xl border border-gray-200 bg-white p-4 md:flex-row md:items-center md:justify-between">
-        <div className="relative w-full md:max-w-sm">
-          <Search
-            size={18}
-            className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <StatCard
+            title="Assigned Team"
+            value={loadingAttendance ? "..." : String(attendance.length)}
+            description="Employees returned by manager attendance API"
+            icon={<Users size={20} />}
           />
 
-          <input
-            value={searchTerm}
-            onChange={(event) => setSearchTerm(event.target.value)}
-            placeholder="Search employee, project or task..."
-            className="w-full rounded-lg border border-gray-300 py-2 pl-10 pr-3 text-sm outline-none focus:border-blue-500"
+          <StatCard
+            title="Present Employees"
+            value={loadingAttendance ? "..." : String(presentCount)}
+            description="Present / WFH employees"
+            icon={<CheckCircle2 size={20} />}
+          />
+
+          <StatCard
+            title="Absent"
+            value={loadingAttendance ? "..." : String(absentCount)}
+            description="Employees absent on selected date"
+            icon={<AlertCircle size={20} />}
+          />
+
+          <StatCard
+            title="Mismatches"
+            value={String(mismatchCount)}
+            description="Missing or different records"
+            icon={<GitCompareArrows size={20} />}
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <CalendarDays size={18} className="text-gray-500" />
+        {/* Search, date and Daily Attendance button */}
 
-          <input
-            type="date"
-            value={selectedDate}
-            onChange={(event) => changeDate(event.target.value)}
-            className="rounded-lg border border-gray-300 px-3 py-2 text-sm"
-          />
-
-          <button
-            type="button"
-            onClick={() => {
-              setDailyReportError("");
-              setShowDailyAttendanceModal(true);
-            }}
-            className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700"
-          >
-            <CalendarDays size={16} />
-            Daily Attendance
-          </button>
-        </div>
-      </div>
-
-      {/* Navigation tabs */}
-
-      <div className="overflow-x-auto border-b border-gray-200">
-        <div className="flex min-w-max gap-6">
-          {tabs.map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-2 border-b-2 px-1 pb-3 text-sm font-medium ${
-                  active
-                    ? "border-blue-600 text-blue-600"
-                    : "border-transparent text-gray-500 hover:text-gray-800"
-                }`}
-              >
-                <Icon size={17} />
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Team Attendance */}
-
-      {activeTab === "attendance" && (
-        <section className="overflow-hidden rounded-xl border border-gray-200 bg-white">
-          <SectionHeader
-            title="Assigned Team Attendance"
-            description={`Attendance and team status for ${formatDate(selectedDate)}.`}
-          />
-
-          {loadingAttendance ? (
-            <LoadingState label="Loading team attendance..." />
-          ) : attendanceError ? (
-            <ErrorState message={attendanceError} />
-          ) : filteredAttendance.length === 0 ? (
-            <EmptyState
-              title="No team members or attendance returned"
-              description="Check that the manager attendance API returns all assigned employees, including employees who have not checked in."
+        <div className="flex flex-col gap-3 rounded-xl border border-gray-200 bg-white p-4 md:flex-row md:items-center md:justify-between">
+          <div className="relative w-full md:max-w-sm">
+            <Search
+              size={18}
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
             />
-          ) : (
-            <div className="max-h-[500px] overflow-auto">
-              <table className="w-full min-w-[950px] text-left text-sm">
-                <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600">
-                  <tr>
-                    {[
-                      "Employee",
-                      "Employee ID",
-                      "Date",
-                      "Clock In",
-                      "Clock Out",
-                      "Hours",
-                      "Work Mode",
-                      "Status",
-                    ].map((label) => (
-                      <th key={label} className="px-5 py-3 font-medium">
-                        {label}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
 
-                <tbody className="divide-y divide-gray-100">
-                  {filteredAttendance.map((item) => (
-                    <tr key={item.id} className="hover:bg-gray-50">
-                      <td className="px-5 py-3 font-medium text-gray-900">
-                        {item.employee}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {item.employeeId}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {formatDate(item.date)}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {item.checkIn}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {item.checkOut}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {item.hours.toFixed(2)} hrs
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {item.workMode || "-"}
-                      </td>
-                      <td className="px-5 py-3">
-                        <div className="flex flex-col items-start gap-1">
-                          <StatusBadge status={item.status} />
+            <input
+              value={searchTerm}
+              onChange={(event) => setSearchTerm(event.target.value)}
+              placeholder="Search employee, project or task..."
+              className="w-full rounded-lg border border-gray-300 py-2 pl-10 pr-3 text-sm outline-none focus:border-blue-500"
+            />
+          </div>
 
-                          {item.isLate && (
-                            <span className="text-xs text-amber-600">
-                              Late check-in
-                            </span>
-                          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <CalendarDays size={18} className="text-gray-500" />
 
-                          {item.isRegularized && (
-                            <span className="text-xs text-blue-600">
-                              Regularized
-                            </span>
-                          )}
-                        </div>
-                      </td>
+            <input
+              type="date"
+              value={selectedDate}
+              onChange={(event) => changeDate(event.target.value)}
+              className="rounded-lg border border-gray-300 px-3 py-2 text-sm"
+            />
+
+            <button
+              type="button"
+              onClick={() => {
+                setDailyReportError("");
+                setShowDailyAttendanceModal(true);
+              }}
+              className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700"
+            >
+              <CalendarDays size={16} />
+              Daily Attendance
+            </button>
+          </div>
+        </div>
+
+        {/* Navigation tabs */}
+
+        <div className="overflow-x-auto manager-scrollbar border-b border-gray-200">
+          <div className="flex min-w-max gap-6">
+            {tabs.map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`inline-flex items-center gap-2 border-b-2 px-1 pb-3 text-sm font-medium ${
+                    active
+                      ? "border-blue-600 text-blue-600"
+                      : "border-transparent text-gray-500 hover:text-gray-800"
+                  }`}
+                >
+                  <Icon size={17} />
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Team Attendance */}
+
+        {activeTab === "attendance" && (
+          <section className="overflow-hidden rounded-xl border border-gray-200 bg-white">
+            <SectionHeader
+              title="Assigned Team Attendance"
+              description={`Attendance and team status for ${formatDate(selectedDate)}.`}
+            />
+
+            {loadingAttendance ? (
+              <LoadingState label="Loading team attendance..." />
+            ) : attendanceError ? (
+              <ErrorState message={attendanceError} />
+            ) : filteredAttendance.length === 0 ? (
+              <EmptyState
+                title="No team members or attendance returned"
+                description="Check that the manager attendance API returns all assigned employees, including employees who have not checked in."
+              />
+            ) : (
+              <div className="max-h-[500px] overflow-auto manager-scrollbar">
+                <table className="w-full min-w-[950px] text-left text-sm">
+                  <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600">
+                    <tr>
+                      {[
+                        "Employee",
+                        "Employee ID",
+                        "Date",
+                        "Clock In",
+                        "Clock Out",
+                        "Hours",
+                        "Work Mode",
+                        "Status",
+                      ].map((label) => (
+                        <th key={label} className="px-5 py-3 font-medium">
+                          {label}
+                        </th>
+                      ))}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+                  </thead>
 
-          <FooterCount
-            count={filteredAttendance.length}
-            label="team members"
-          />
-        </section>
-      )}
-
-      {/* Team Timesheets */}
-
-      {activeTab === "timesheets" && (
-        <section className="overflow-hidden rounded-xl border border-gray-200 bg-white">
-          <SectionHeader
-            title="Employee Timesheets"
-            description={`Submitted timesheet entries for ${formatDate(selectedDate)}. Week starts ${formatDate(getWeekStart(selectedDate))}.`}
-          />
-
-          {loadingTimesheets ? (
-            <LoadingState label="Loading team timesheets..." />
-          ) : timesheetError ? (
-            <ErrorState message={timesheetError} />
-          ) : filteredTimesheets.length === 0 ? (
-            <EmptyState
-              title="No submitted timesheets found"
-              description="No submitted timesheet entries were returned for your assigned team on this date."
-            />
-          ) : (
-            <div className="max-h-[500px] overflow-auto">
-              <table className="w-full min-w-[950px] text-left text-sm">
-                <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600">
-                  <tr>
-                    {[
-                      "Employee",
-                      "Employee ID",
-                      "Date",
-                      "Project",
-                      "Task",
-                      "Hours",
-                      "Billable",
-                      "Status",
-                      "Action",
-                    ].map((label) => (
-                      <th key={label} className="px-5 py-3 font-medium">
-                        {label}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-
-                <tbody className="divide-y divide-gray-100">
-                  {filteredTimesheets.map((item) => (
-                    <tr key={item.id} className="hover:bg-gray-50">
-                      <td className="px-5 py-3 font-medium text-gray-900">
-                        {item.employee}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {item.employeeId}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {formatDate(item.date)}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {item.project || "-"}
-                      </td>
-                      <td className="max-w-[220px] truncate px-5 py-3 text-gray-600">
-                        {item.task || "-"}
-                      </td>
-                      <td className="px-5 py-3 font-medium">
-                        {item.hours.toFixed(1)} hrs
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {item.billable ? "Yes" : "No"}
-                      </td>
-                      <td className="px-5 py-3">
-                        <StatusBadge status={item.status} />
-                      </td>
-                      <td className="px-5 py-3">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedTimesheet(item)}
-                          className="font-medium text-blue-600 hover:text-blue-800"
-                        >
-                          View details
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          <FooterCount
-            count={filteredTimesheets.length}
-            label="timesheet entries"
-          />
-        </section>
-      )}
-
-      {/* Reconciliation */}
-
-      {activeTab === "reconciliation" && (
-        <section className="overflow-hidden rounded-xl border border-gray-200 bg-white">
-          <SectionHeader
-            title="Attendance & Timesheet Reconciliation"
-            description="Compare actual attendance hours with employee-submitted timesheet hours."
-          />
-
-          {loadingAttendance || loadingTimesheets ? (
-            <LoadingState label="Comparing attendance and timesheets..." />
-          ) : attendanceError || timesheetError ? (
-            <ErrorState
-              message={[attendanceError, timesheetError]
-                .filter(Boolean)
-                .join(" ")}
-            />
-          ) : reconciliation.length === 0 ? (
-            <EmptyState
-              title="No assigned team records available"
-              description="The attendance API must return all employees assigned to this reporting manager."
-            />
-          ) : (
-            <div className="max-h-[500px] overflow-auto">
-              <table className="w-full min-w-[1000px] text-left text-sm">
-                <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600">
-                  <tr>
-                    {[
-                      "Employee",
-                      "Employee ID",
-                      "Attendance",
-                      "Attendance Hours",
-                      "Timesheet Hours",
-                      "Difference",
-                      "Result",
-                      "Action",
-                    ].map((label) => (
-                      <th key={label} className="px-5 py-3 font-medium">
-                        {label}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-
-                <tbody className="divide-y divide-gray-100">
-                  {reconciliation.map((item) => {
-                    const existingTicket = tickets.some(
-                      (ticket) =>
-                        ticket.employeeUuid === item.employeeUuid &&
-                        ticket.date === selectedDate &&
-                        !["rejected", "resolved"].includes(
-                          ticket.status.toLowerCase()
-                        )
-                    );
-
-                    return (
-                      <tr
-                        key={item.employeeUuid}
-                        className="hover:bg-gray-50"
-                      >
+                  <tbody className="divide-y divide-gray-100">
+                    {filteredAttendance.map((item) => (
+                      <tr key={item.id} className="hover:bg-gray-50">
                         <td className="px-5 py-3 font-medium text-gray-900">
                           {item.employee}
                         </td>
                         <td className="px-5 py-3 text-gray-600">
                           {item.employeeId}
                         </td>
-                        <td className="px-5 py-3">
-                          <StatusBadge status={item.attendanceStatus} />
+                        <td className="px-5 py-3 text-gray-600">
+                          {formatDate(item.date)}
                         </td>
                         <td className="px-5 py-3 text-gray-600">
-                          {item.attendanceAvailable
-                            ? `${item.attendanceHours.toFixed(2)} hrs`
-                            : "Not available"}
+                          {item.checkIn}
                         </td>
                         <td className="px-5 py-3 text-gray-600">
-                          {item.timesheetAvailable
-                            ? `${item.timesheetHours.toFixed(2)} hrs`
-                            : "Not available"}
+                          {item.checkOut}
                         </td>
                         <td className="px-5 py-3 text-gray-600">
-                          {item.attendanceAvailable &&
-                          item.timesheetAvailable
-                            ? `${Math.abs(item.difference).toFixed(2)} hrs`
-                            : "-"}
+                          {item.hours.toFixed(2)} hrs
+                        </td>
+                        <td className="px-5 py-3 text-gray-600">
+                          {item.workMode || "-"}
                         </td>
                         <td className="px-5 py-3">
-                          <StatusBadge status={item.result} />
-                        </td>
-                        <td className="px-5 py-3">
-                          {item.result === "Matched" ||
-                          item.result === "No Records" ? (
-                            <span className="text-xs text-gray-400">
-                              No action
-                            </span>
-                          ) : existingTicket ? (
-                            <span className="text-xs font-medium text-amber-700">
-                              Ticket already raised
-                            </span>
-                          ) : !item.attendance ? (
-                            <span className="text-xs text-gray-400">
-                              Attendance required
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => openTicket(item)}
-                              className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700"
-                            >
-                              <Plus size={14} />
-                              Raise HR Ticket
-                            </button>
-                          )}
+                          <div className="flex flex-col items-start gap-1">
+                            <StatusBadge status={item.status} />
+
+                            {item.isLate && (
+                              <span className="text-xs text-amber-600">
+                                Late check-in
+                              </span>
+                            )}
+
+                            {item.isRegularized && (
+                              <span className="text-xs text-blue-600">
+                                Regularized
+                              </span>
+                            )}
+                          </div>
                         </td>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* HR Regularization Tickets */}
-
-      {activeTab === "tickets" && (
-        <section className="overflow-hidden rounded-xl border border-gray-200 bg-white">
-          <SectionHeader
-            title="HR Regularization Tickets"
-            description="Track tickets raised by you for attendance corrections and review HR decisions."
-          />
-
-          {loadingTickets ? (
-            <LoadingState label="Loading HR regularization tickets..." />
-          ) : ticketError ? (
-            <ErrorState message={ticketError} />
-          ) : filteredTickets.length === 0 ? (
-            <EmptyState
-              title="No HR regularization tickets found"
-              description="Tickets raised for the selected date will appear here with their latest HR status."
-            />
-          ) : (
-            <div className="max-h-[500px] overflow-auto">
-              <table className="w-full min-w-[950px] text-left text-sm">
-                <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600">
-                  <tr>
-                    {[
-                      "Employee",
-                      "Employee ID",
-                      "Date",
-                      "Proposed Check In",
-                      "Proposed Check Out",
-                      "Reason",
-                      "Status",
-                      "HR Remarks",
-                    ].map((label) => (
-                      <th key={label} className="px-5 py-3 font-medium">
-                        {label}
-                      </th>
                     ))}
-                  </tr>
-                </thead>
+                  </tbody>
+                </table>
+              </div>
+            )}
 
-                <tbody className="divide-y divide-gray-100">
-                  {filteredTickets.map((ticket) => (
-                    <tr key={ticket.id}>
-                      <td className="px-5 py-3 font-medium text-gray-900">
-                        {ticket.employee}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {ticket.employeeId}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {formatDate(ticket.date)}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {ticket.proposedCheckIn || "-"}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {ticket.proposedCheckOut || "-"}
-                      </td>
-                      <td className="max-w-[240px] px-5 py-3 text-gray-600">
-                        {ticket.reason}
-                      </td>
-                      <td className="px-5 py-3">
-                        <StatusBadge status={ticket.status} />
-                      </td>
-                      <td className="max-w-[220px] px-5 py-3 text-gray-600">
-                        {ticket.rejectionReason || "-"}
-                      </td>
+            <FooterCount
+              count={filteredAttendance.length}
+              label="team members"
+            />
+          </section>
+        )}
+
+        {/* Team Timesheets */}
+
+        {activeTab === "timesheets" && (
+          <section className="overflow-hidden rounded-xl border border-gray-200 bg-white">
+            <SectionHeader
+              title="Employee Timesheets"
+              description={`Submitted timesheet entries for ${formatDate(selectedDate)}. Week starts ${formatDate(getWeekStart(selectedDate))}.`}
+            />
+
+            {loadingTimesheets ? (
+              <LoadingState label="Loading team timesheets..." />
+            ) : timesheetError ? (
+              <ErrorState message={timesheetError} />
+            ) : filteredTimesheets.length === 0 ? (
+              <EmptyState
+                title="No submitted timesheets found"
+                description="No submitted timesheet entries were returned for your assigned team on this date."
+              />
+            ) : (
+              <div className="max-h-[500px] overflow-auto manager-scrollbar">
+                <table className="w-full min-w-[950px] text-left text-sm">
+                  <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600">
+                    <tr>
+                      {[
+                        "Employee",
+                        "Employee ID",
+                        "Date",
+                        "Project",
+                        "Task",
+                        "Hours",
+                        "Billable",
+                        "Status",
+                        "Action",
+                      ].map((label) => (
+                        <th key={label} className="px-5 py-3 font-medium">
+                          {label}
+                        </th>
+                      ))}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+                  </thead>
 
-          <FooterCount
-            count={filteredTickets.length}
-            label="HR tickets"
-          />
-        </section>
-      )}
-
-      {/* Daily Attendance Popup */}
-
-      {showDailyAttendanceModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-5"
-          onClick={() => {
-            if (!submittingDailyReport) {
-              setShowDailyAttendanceModal(false);
-            }
-          }}
-        >
-          <div
-            className="flex max-h-[95vh] w-full max-w-7xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
-            onClick={(event) => event.stopPropagation()}
-          >
-            {/* Popup header */}
-
-            <div className="flex items-start justify-between gap-4 border-b border-gray-200 px-5 py-4 sm:px-6">
-              <div>
-                <h2 className="text-xl font-semibold text-gray-900">
-                  Daily Attendance Report
-                </h2>
-
-                <p className="mt-1 text-sm text-gray-500">
-                  Review your team's attendance for{" "}
-                  <span className="font-medium text-gray-700">
-                    {formatDate(selectedDate)}
-                  </span>
-                  .
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setShowDailyAttendanceModal(false)}
-                disabled={submittingDailyReport}
-                aria-label="Close daily attendance"
-                className="rounded-lg p-2 text-gray-500 hover:bg-gray-100 disabled:opacity-50"
-              >
-                <X size={22} />
-              </button>
-            </div>
-
-            {/* Popup body */}
-
-            <div className="flex-1 space-y-5 overflow-y-auto p-5 sm:p-6">
-              {dailyReportMessage && (
-                <div className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700">
-                  <div className="flex items-center gap-2">
-                    <CheckCircle2 size={18} />
-                    <span>{dailyReportMessage}</span>
-                  </div>
-
-                  {submittedReportId && (
-                    <p className="mt-1 text-xs">
-                      Report ID: {submittedReportId}
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {dailyReportError && (
-                <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
-                  {dailyReportError}
-                </div>
-              )}
-
-              {/* Daily attendance summary */}
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-                <DailyStatCard
-                  title="Total Team Members"
-                  value={dailySummary.total}
-                  icon={<Users size={22} />}
-                  color="blue"
-                />
-
-                <DailyStatCard
-                  title="Present"
-                  value={dailySummary.present}
-                  icon={<CheckCircle2 size={22} />}
-                  color="green"
-                />
-
-                <DailyStatCard
-                  title="Absent"
-                  value={dailySummary.absent}
-                  icon={<AlertCircle size={22} />}
-                  color="orange"
-                />
-
-                <DailyStatCard
-                  title="Working From Home"
-                  value={dailySummary.wfh}
-                  icon={<Laptop size={22} />}
-                  color="purple"
-                />
-
-                <DailyStatCard
-                  title="On Leave"
-                  value={dailySummary.leave}
-                  icon={<CalendarDays size={22} />}
-                  color="cyan"
-                />
-              </div>
-
-              {/* Employee attendance table */}
-
-              <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
-                <SectionHeader
-                  title="Employee Daily Attendance"
-                  description={`Employee-wise attendance for ${formatDate(selectedDate)}.`}
-                />
-
-                {loadingAttendance ? (
-                  <LoadingState label="Loading daily attendance..." />
-                ) : attendanceError ? (
-                  <ErrorState message={attendanceError} />
-                ) : filteredDailyAttendance.length === 0 ? (
-                  <EmptyState
-                    title="No team attendance data"
-                    description="No employee records were returned by the manager attendance API for this date."
-                  />
-                ) : (
-                  <div className="max-h-[420px] overflow-auto">
-                    <table className="w-full min-w-[950px] text-left text-sm">
-                      <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600">
-                        <tr>
-                          {[
-                            "S.No",
-                            "Employee ID",
-                            "Employee Name",
-                            "Check In",
-                            "Check Out",
-                            "Work Mode",
-                            "Status",
-                            "Remarks",
-                          ].map((label) => (
-                            <th
-                              key={label}
-                              className="px-5 py-3 font-medium"
-                            >
-                              {label}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-
-                      <tbody className="divide-y divide-gray-100">
-                        {filteredDailyAttendance.map((item, index) => (
-                          <tr
-                            key={`${item.employeeUuid || item.employeeId}-${item.date}`}
-                            className="hover:bg-gray-50"
+                  <tbody className="divide-y divide-gray-100">
+                    {filteredTimesheets.map((item) => (
+                      <tr key={item.id} className="hover:bg-gray-50">
+                        <td className="px-5 py-3 font-medium text-gray-900">
+                          {item.employee}
+                        </td>
+                        <td className="px-5 py-3 text-gray-600">
+                          {item.employeeId}
+                        </td>
+                        <td className="px-5 py-3 text-gray-600">
+                          {formatDate(item.date)}
+                        </td>
+                        <td className="px-5 py-3 text-gray-600">
+                          {item.project || "-"}
+                        </td>
+                        <td className="max-w-[220px] truncate px-5 py-3 text-gray-600">
+                          {item.task || "-"}
+                        </td>
+                        <td className="px-5 py-3 font-medium">
+                          {item.hours.toFixed(1)} hrs
+                        </td>
+                        <td className="px-5 py-3 text-gray-600">
+                          {item.billable ? "Yes" : "No"}
+                        </td>
+                        <td className="px-5 py-3">
+                          <StatusBadge status={item.status} />
+                        </td>
+                        <td className="px-5 py-3">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedTimesheet(item)}
+                            className="font-medium text-blue-600 hover:text-blue-800"
                           >
-                            <td className="px-5 py-3">
-                              {index + 1}
-                            </td>
-
-                            <td className="px-5 py-3 text-gray-600">
-                              {item.employeeId}
-                            </td>
-
-                            <td className="px-5 py-3 font-medium text-gray-900">
-                              {item.employee}
-                            </td>
-
-                            <td className="px-5 py-3 text-gray-600">
-                              {item.checkIn}
-                            </td>
-
-                            <td className="px-5 py-3 text-gray-600">
-                              {item.checkOut}
-                            </td>
-
-                            <td className="px-5 py-3 text-gray-600">
-                              {item.workMode}
-                            </td>
-
-                            <td className="px-5 py-3">
-                              <StatusBadge status={item.status} />
-                            </td>
-
-                            <td className="px-5 py-3 text-gray-600">
-                              {item.remarks}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-
-                <FooterCount
-                  count={filteredDailyAttendance.length}
-                  label="team members"
-                />
+                            View details
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
-            </div>
+            )}
 
-            {/* Popup footer */}
+            <FooterCount
+              count={filteredTimesheets.length}
+              label="timesheet entries"
+            />
+          </section>
+        )}
 
-            <div className="flex flex-col-reverse gap-3 border-t border-gray-200 bg-gray-50 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-              <p className="text-xs text-gray-500">
-                Review the attendance details before submitting this report to HR.
-              </p>
+        {/* Reconciliation */}
 
-              <div className="flex justify-end gap-2">
+        {activeTab === "reconciliation" && (
+          <section className="overflow-hidden rounded-xl border border-gray-200 bg-white">
+            <SectionHeader
+              title="Attendance & Timesheet Reconciliation"
+              description="Compare actual attendance hours with employee-submitted timesheet hours."
+            />
+
+            {loadingAttendance || loadingTimesheets ? (
+              <LoadingState label="Comparing attendance and timesheets..." />
+            ) : attendanceError || timesheetError ? (
+              <ErrorState
+                message={[attendanceError, timesheetError]
+                  .filter(Boolean)
+                  .join(" ")}
+              />
+            ) : reconciliation.length === 0 ? (
+              <EmptyState
+                title="No assigned team records available"
+                description="The attendance API must return all employees assigned to this reporting manager."
+              />
+            ) : (
+              <div className="max-h-[500px] overflow-auto manager-scrollbar">
+                <table className="w-full min-w-[1000px] text-left text-sm">
+                  <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600">
+                    <tr>
+                      {[
+                        "Employee",
+                        "Employee ID",
+                        "Attendance",
+                        "Attendance Hours",
+                        "Timesheet Hours",
+                        "Difference",
+                        "Result",
+                        "Action",
+                      ].map((label) => (
+                        <th key={label} className="px-5 py-3 font-medium">
+                          {label}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+
+                  <tbody className="divide-y divide-gray-100">
+                    {reconciliation.map((item) => {
+                      const existingTicket = tickets.some(
+                        (ticket) =>
+                          ticket.employeeUuid === item.employeeUuid &&
+                          ticket.date === selectedDate &&
+                          !["rejected", "resolved"].includes(
+                            ticket.status.toLowerCase()
+                          )
+                      );
+
+                      return (
+                        <tr
+                          key={item.employeeUuid}
+                          className="hover:bg-gray-50"
+                        >
+                          <td className="px-5 py-3 font-medium text-gray-900">
+                            {item.employee}
+                          </td>
+                          <td className="px-5 py-3 text-gray-600">
+                            {item.employeeId}
+                          </td>
+                          <td className="px-5 py-3">
+                            <StatusBadge status={item.attendanceStatus} />
+                          </td>
+                          <td className="px-5 py-3 text-gray-600">
+                            {item.attendanceAvailable
+                              ? `${item.attendanceHours.toFixed(2)} hrs`
+                              : "Not available"}
+                          </td>
+                          <td className="px-5 py-3 text-gray-600">
+                            {item.timesheetAvailable
+                              ? `${item.timesheetHours.toFixed(2)} hrs`
+                              : "Not available"}
+                          </td>
+                          <td className="px-5 py-3 text-gray-600">
+                            {item.attendanceAvailable &&
+                            item.timesheetAvailable
+                              ? `${Math.abs(item.difference).toFixed(2)} hrs`
+                              : "-"}
+                          </td>
+                          <td className="px-5 py-3">
+                            <StatusBadge status={item.result} />
+                          </td>
+                          <td className="px-5 py-3">
+                            {item.result === "Matched" ||
+                            item.result === "No Records" ? (
+                              <span className="text-xs text-gray-400">
+                                No action
+                              </span>
+                            ) : existingTicket ? (
+                              <span className="text-xs font-medium text-amber-700">
+                                Ticket already raised
+                              </span>
+                            ) : !item.attendance ? (
+                              <span className="text-xs text-gray-400">
+                                Attendance required
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => openTicket(item)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700"
+                              >
+                                <Plus size={14} />
+                                Raise HR Ticket
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* HR Regularization Tickets */}
+
+        {activeTab === "tickets" && (
+          <section className="overflow-hidden rounded-xl border border-gray-200 bg-white">
+            <SectionHeader
+              title="HR Regularization Tickets"
+              description="Track tickets raised by you for attendance corrections and review HR decisions."
+            />
+
+            {loadingTickets ? (
+              <LoadingState label="Loading HR regularization tickets..." />
+            ) : ticketError ? (
+              <ErrorState message={ticketError} />
+            ) : filteredTickets.length === 0 ? (
+              <EmptyState
+                title="No HR regularization tickets found"
+                description="Tickets raised for the selected date will appear here with their latest HR status."
+              />
+            ) : (
+              <div className="max-h-[500px] overflow-auto manager-scrollbar">
+                <table className="w-full min-w-[950px] text-left text-sm">
+                  <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600">
+                    <tr>
+                      {[
+                        "Employee",
+                        "Employee ID",
+                        "Date",
+                        "Proposed Check In",
+                        "Proposed Check Out",
+                        "Reason",
+                        "Status",
+                        "HR Remarks",
+                      ].map((label) => (
+                        <th key={label} className="px-5 py-3 font-medium">
+                          {label}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+
+                  <tbody className="divide-y divide-gray-100">
+                    {filteredTickets.map((ticket) => (
+                      <tr key={ticket.id}>
+                        <td className="px-5 py-3 font-medium text-gray-900">
+                          {ticket.employee}
+                        </td>
+                        <td className="px-5 py-3 text-gray-600">
+                          {ticket.employeeId}
+                        </td>
+                        <td className="px-5 py-3 text-gray-600">
+                          {formatDate(ticket.date)}
+                        </td>
+                        <td className="px-5 py-3 text-gray-600">
+                          {ticket.proposedCheckIn || "-"}
+                        </td>
+                        <td className="px-5 py-3 text-gray-600">
+                          {ticket.proposedCheckOut || "-"}
+                        </td>
+                        <td className="max-w-[240px] px-5 py-3 text-gray-600">
+                          {ticket.reason}
+                        </td>
+                        <td className="px-5 py-3">
+                          <StatusBadge status={ticket.status} />
+                        </td>
+                        <td className="max-w-[220px] px-5 py-3 text-gray-600">
+                          {ticket.rejectionReason || "-"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <FooterCount
+              count={filteredTickets.length}
+              label="HR tickets"
+            />
+          </section>
+        )}
+
+        {/* Daily Attendance Popup */}
+
+        {showDailyAttendanceModal && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-5"
+            onClick={() => {
+              if (!submittingDailyReport) {
+                setShowDailyAttendanceModal(false);
+              }
+            }}
+          >
+            <div
+              className="flex max-h-[95vh] w-full max-w-7xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+              onClick={(event) => event.stopPropagation()}
+            >
+              {/* Popup header */}
+
+              <div className="flex items-start justify-between gap-4 border-b border-gray-200 px-5 py-4 sm:px-6">
+                <div>
+                  <h2 className="text-xl font-semibold text-gray-900">
+                    Daily Attendance Report
+                  </h2>
+
+                  <p className="mt-1 text-sm text-gray-500">
+                    Review your team's attendance for{" "}
+                    <span className="font-medium text-gray-700">
+                      {formatDate(selectedDate)}
+                    </span>
+                    .
+                  </p>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => setShowDailyAttendanceModal(false)}
                   disabled={submittingDailyReport}
-                  className="rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-100 disabled:opacity-50"
+                  aria-label="Close daily attendance"
+                  className="rounded-lg p-2 text-gray-500 hover:bg-gray-100 disabled:opacity-50"
                 >
-                  Close
+                  <X size={22} />
                 </button>
+              </div>
 
-                <button
-                  type="button"
-                  onClick={submitDailyAttendanceToHR}
-                  disabled={
-                    submittingDailyReport ||
-                    loadingAttendance ||
-                    Boolean(attendanceError) ||
-                    dailyAttendanceRows.length === 0 ||
-                    dailyReportSubmitted
-                  }
-                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {dailyReportSubmitted ? (
-                    <CheckCircle2 size={17} />
+              {/* Popup body */}
+
+              <div className="flex-1 space-y-5 overflow-y-auto manager-scrollbar p-5 sm:p-6">
+                {dailyReportMessage && (
+                  <div className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 size={18} />
+                      <span>{dailyReportMessage}</span>
+                    </div>
+
+                    {submittedReportId && (
+                      <p className="mt-1 text-xs">
+                        Report ID: {submittedReportId}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {dailyReportError && (
+                  <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                    {dailyReportError}
+                  </div>
+                )}
+
+                {/* Daily attendance summary */}
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                  <DailyStatCard
+                    title="Total Team Members"
+                    value={dailySummary.total}
+                    icon={<Users size={22} />}
+                    color="blue"
+                  />
+
+                  <DailyStatCard
+                    title="Present"
+                    value={dailySummary.present}
+                    icon={<CheckCircle2 size={22} />}
+                    color="green"
+                  />
+
+                  <DailyStatCard
+                    title="Absent"
+                    value={dailySummary.absent}
+                    icon={<AlertCircle size={22} />}
+                    color="orange"
+                  />
+
+                  <DailyStatCard
+                    title="Working From Home"
+                    value={dailySummary.wfh}
+                    icon={<Laptop size={22} />}
+                    color="purple"
+                  />
+
+                  <DailyStatCard
+                    title="On Leave"
+                    value={dailySummary.leave}
+                    icon={<CalendarDays size={22} />}
+                    color="cyan"
+                  />
+                </div>
+
+                {/* Employee attendance table */}
+
+                <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
+                  <SectionHeader
+                    title="Employee Daily Attendance"
+                    description={`Employee-wise attendance for ${formatDate(selectedDate)}.`}
+                  />
+
+                  {loadingAttendance ? (
+                    <LoadingState label="Loading daily attendance..." />
+                  ) : attendanceError ? (
+                    <ErrorState message={attendanceError} />
+                  ) : filteredDailyAttendance.length === 0 ? (
+                    <EmptyState
+                      title="No team attendance data"
+                      description="No employee records were returned by the manager attendance API for this date."
+                    />
                   ) : (
-                    <Send size={17} />
+                    <div className="max-h-[420px] overflow-auto manager-scrollbar">
+                      <table className="w-full min-w-[950px] text-left text-sm">
+                        <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600">
+                          <tr>
+                            {[
+                              "S.No",
+                              "Employee ID",
+                              "Employee Name",
+                              "Check In",
+                              "Check Out",
+                              "Work Mode",
+                              "Status",
+                              "Remarks",
+                            ].map((label) => (
+                              <th
+                                key={label}
+                                className="px-5 py-3 font-medium"
+                              >
+                                {label}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+
+                        <tbody className="divide-y divide-gray-100">
+                          {filteredDailyAttendance.map((item, index) => (
+                            <tr
+                              key={`${item.employeeUuid || item.employeeId}-${item.date}`}
+                              className="hover:bg-gray-50"
+                            >
+                              <td className="px-5 py-3">
+                                {index + 1}
+                              </td>
+
+                              <td className="px-5 py-3 text-gray-600">
+                                {item.employeeId}
+                              </td>
+
+                              <td className="px-5 py-3 font-medium text-gray-900">
+                                {item.employee}
+                              </td>
+
+                              <td className="px-5 py-3 text-gray-600">
+                                {item.checkIn}
+                              </td>
+
+                              <td className="px-5 py-3 text-gray-600">
+                                {item.checkOut}
+                              </td>
+
+                              <td className="px-5 py-3 text-gray-600">
+                                {item.workMode}
+                              </td>
+
+                              <td className="px-5 py-3">
+                                <StatusBadge status={item.status} />
+                              </td>
+
+                              <td className="px-5 py-3 text-gray-600">
+                                {item.remarks}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   )}
 
-                  {submittingDailyReport
-                    ? "Submitting..."
-                    : dailyReportSubmitted
-                      ? "Submitted to HR"
-                      : "Submit to HR"}
-                </button>
+                  <FooterCount
+                    count={filteredDailyAttendance.length}
+                    label="team members"
+                  />
+                </div>
+              </div>
+
+              {/* Popup footer */}
+
+              <div className="flex flex-col-reverse gap-3 border-t border-gray-200 bg-gray-50 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+                <p className="text-xs text-gray-500">
+                  Review the attendance details before submitting this report to HR.
+                </p>
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowDailyAttendanceModal(false)}
+                    disabled={submittingDailyReport}
+                    className="rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-100 disabled:opacity-50"
+                  >
+                    Close
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={submitDailyAttendanceToHR}
+                    disabled={
+                      submittingDailyReport ||
+                      loadingAttendance ||
+                      Boolean(attendanceError) ||
+                      dailyAttendanceRows.length === 0 ||
+                      dailyReportSubmitted
+                    }
+                    className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {dailyReportSubmitted ? (
+                      <CheckCircle2 size={17} />
+                    ) : (
+                      <Send size={17} />
+                    )}
+
+                    {submittingDailyReport
+                      ? "Submitting..."
+                      : dailyReportSubmitted
+                        ? "Submitted to HR"
+                        : "Submit to HR"}
+                  </button>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Timesheet details modal */}
+        {/* Timesheet details modal */}
 
-      {selectedTimesheet && (
-        <Modal
-          onClose={() => setSelectedTimesheet(null)}
-          title="Timesheet Details"
-        >
-          <div className="space-y-4">
-            <DetailRow
-              label="Employee"
-              value={selectedTimesheet.employee}
-            />
-            <DetailRow
-              label="Employee ID"
-              value={selectedTimesheet.employeeId}
-            />
-            <DetailRow
-              label="Date"
-              value={formatDate(selectedTimesheet.date)}
-            />
-            <DetailRow
-              label="Project"
-              value={selectedTimesheet.project || "-"}
-            />
-            <DetailRow
-              label="Task"
-              value={selectedTimesheet.task || "-"}
-            />
-            <DetailRow
-              label="Hours"
-              value={`${selectedTimesheet.hours.toFixed(2)} hrs`}
-            />
-            <DetailRow
-              label="Billable"
-              value={selectedTimesheet.billable ? "Yes" : "No"}
-            />
-            <DetailRow
-              label="Status"
-              value={selectedTimesheet.status}
-            />
-            <DetailRow
-              label="Submitted At"
-              value={formatTime(selectedTimesheet.submittedAt)}
-            />
-            <DetailRow
-              label="Manager Comments"
-              value={
-                selectedTimesheet.managerComments || "No comments"
-              }
-            />
-          </div>
-        </Modal>
-      )}
-
-      {/* Raise HR ticket modal */}
-
-      {ticketEmployee && (
-        <Modal
-          onClose={() => setTicketEmployee(null)}
-          title="Raise HR Regularization Ticket"
-        >
-          <form onSubmit={submitTicket} className="space-y-4">
-            <div className="rounded-lg bg-gray-50 p-3">
-              <p className="text-sm font-medium text-gray-900">
-                {ticketEmployee.employee}
-              </p>
-
-              <p className="mt-1 text-xs text-gray-500">
-                {ticketEmployee.employeeId} ·{" "}
-                {formatDate(ticketEmployee.date)}
-              </p>
-
-              <p className="mt-1 text-xs text-gray-500">
-                Recorded time: {ticketEmployee.checkIn} –{" "}
-                {ticketEmployee.checkOut}
-              </p>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700">
-                Proposed Check In
-              </label>
-
-              <input
-                type="time"
-                required
-                value={proposedCheckIn}
-                onChange={(event) =>
-                  setProposedCheckIn(event.target.value)
+        {selectedTimesheet && (
+          <Modal
+            onClose={() => setSelectedTimesheet(null)}
+            title="Timesheet Details"
+          >
+            <div className="space-y-4">
+              <DetailRow
+                label="Employee"
+                value={selectedTimesheet.employee}
+              />
+              <DetailRow
+                label="Employee ID"
+                value={selectedTimesheet.employeeId}
+              />
+              <DetailRow
+                label="Date"
+                value={formatDate(selectedTimesheet.date)}
+              />
+              <DetailRow
+                label="Project"
+                value={selectedTimesheet.project || "-"}
+              />
+              <DetailRow
+                label="Task"
+                value={selectedTimesheet.task || "-"}
+              />
+              <DetailRow
+                label="Hours"
+                value={`${selectedTimesheet.hours.toFixed(2)} hrs`}
+              />
+              <DetailRow
+                label="Billable"
+                value={selectedTimesheet.billable ? "Yes" : "No"}
+              />
+              <DetailRow
+                label="Status"
+                value={selectedTimesheet.status}
+              />
+              <DetailRow
+                label="Submitted At"
+                value={formatTime(selectedTimesheet.submittedAt)}
+              />
+              <DetailRow
+                label="Manager Comments"
+                value={
+                  selectedTimesheet.managerComments || "No comments"
                 }
-                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
               />
             </div>
+          </Modal>
+        )}
 
-            <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700">
-                Proposed Check Out
-              </label>
+        {/* Raise HR ticket modal */}
 
-              <input
-                type="time"
-                required
-                value={proposedCheckOut}
-                onChange={(event) =>
-                  setProposedCheckOut(event.target.value)
-                }
-                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
-              />
-            </div>
+        {ticketEmployee && (
+          <Modal
+            onClose={() => setTicketEmployee(null)}
+            title="Raise HR Regularization Ticket"
+          >
+            <form onSubmit={submitTicket} className="space-y-4">
+              <div className="rounded-lg bg-gray-50 p-3">
+                <p className="text-sm font-medium text-gray-900">
+                  {ticketEmployee.employee}
+                </p>
 
-            <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700">
-                Reason for Regularization
-              </label>
+                <p className="mt-1 text-xs text-gray-500">
+                  {ticketEmployee.employeeId} ·{" "}
+                  {formatDate(ticketEmployee.date)}
+                </p>
 
-              <textarea
-                required
-                rows={4}
-                value={ticketReason}
-                onChange={(event) =>
-                  setTicketReason(event.target.value)
-                }
-                placeholder="Explain why attendance needs correction..."
-                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
-              />
-            </div>
+                <p className="mt-1 text-xs text-gray-500">
+                  Recorded time: {ticketEmployee.checkIn} –{" "}
+                  {ticketEmployee.checkOut}
+                </p>
+              </div>
 
-            {ticketFormError && (
-              <p className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
-                {ticketFormError}
-              </p>
-            )}
+              <div>
+                <label className="mb-1 block text-sm font-medium text-gray-700">
+                  Proposed Check In
+                </label>
 
-            <div className="flex justify-end gap-2 border-t pt-4">
-              <button
-                type="button"
-                onClick={() => setTicketEmployee(null)}
-                className="rounded-lg border px-4 py-2 text-sm"
-              >
-                Cancel
-              </button>
+                <input
+                  type="time"
+                  required
+                  value={proposedCheckIn}
+                  onChange={(event) =>
+                    setProposedCheckIn(event.target.value)
+                  }
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                />
+              </div>
 
-              <button
-                type="submit"
-                disabled={savingTicket}
-                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-              >
-                {savingTicket ? "Submitting..." : "Submit HR Ticket"}
-              </button>
-            </div>
-          </form>
-        </Modal>
-      )}
+              <div>
+                <label className="mb-1 block text-sm font-medium text-gray-700">
+                  Proposed Check Out
+                </label>
+
+                <input
+                  type="time"
+                  required
+                  value={proposedCheckOut}
+                  onChange={(event) =>
+                    setProposedCheckOut(event.target.value)
+                  }
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-sm font-medium text-gray-700">
+                  Reason for Regularization
+                </label>
+
+                <textarea
+                  required
+                  rows={4}
+                  value={ticketReason}
+                  onChange={(event) =>
+                    setTicketReason(event.target.value)
+                  }
+                  placeholder="Explain why attendance needs correction..."
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              {ticketFormError && (
+                <p className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
+                  {ticketFormError}
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2 border-t pt-4">
+                <button
+                  type="button"
+                  onClick={() => setTicketEmployee(null)}
+                  className="rounded-lg border px-4 py-2 text-sm"
+                >
+                  Cancel
+                </button>
+
+                <button
+                  type="submit"
+                  disabled={savingTicket}
+                  className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {savingTicket ? "Submitting..." : "Submit HR Ticket"}
+                </button>
+              </div>
+            </form>
+          </Modal>
+        )}
+      </div>
+
+      {/* Scrollbar styling */}
+
+      <style jsx global>{`
+        .manager-scrollbar {
+          scrollbar-width: auto;
+          scrollbar-color: #94a3b8 #f1f5f9;
+        }
+
+        .manager-scrollbar::-webkit-scrollbar {
+          width: 10px;
+          height: 10px;
+        }
+
+        .manager-scrollbar::-webkit-scrollbar-track {
+          background: #f1f5f9;
+          border-radius: 9999px;
+        }
+
+        .manager-scrollbar::-webkit-scrollbar-thumb {
+          background: #94a3b8;
+          border: 2px solid #f1f5f9;
+          border-radius: 9999px;
+        }
+
+        .manager-scrollbar::-webkit-scrollbar-thumb:hover {
+          background: #64748b;
+        }
+      `}</style>
     </div>
   );
 }
