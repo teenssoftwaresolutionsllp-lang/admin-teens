@@ -125,31 +125,28 @@ function getFinalAttendanceStatus(
   managerStatus:
     | DailyAttendanceReport["employee_details"][number]["status"]
     | null
-): "Present" | "Absent" | "Pending Manager Report" {
-  // Approved regularization always takes priority.
+): "Present" | "Absent" | "Pending" {
+  // Manager has not submitted attendance.
+  // Pending applies regardless of system attendance.
+  if (!managerStatus) {
+    return "Pending";
+  }
+
+  // Approved regularization takes priority once manager has submitted.
   if (log?.is_regularized) {
     return "Present";
   }
 
-  // System attendance must be Present.
-  // Half Day, Absent, and Unpunched are treated as Absent.
-  if (!log || log.status !== "present") {
-    return "Absent";
-  }
-
-  // System Present, but manager has not submitted a report.
-  if (!managerStatus) {
-    return "Pending Manager Report";
-  }
-
-  // Both system and manager must confirm Present.
-  if (managerStatus === "Present") {
+  // Both system attendance and manager attendance
+  // must confirm Present.
+  if (log?.status === "present" && managerStatus === "Present") {
     return "Present";
   }
 
-  // Manager reported Absent, WFH, or On Leave.
+  // All other submitted combinations are Absent.
   return "Absent";
 }
+
 
 export default function AttendanceManager({
   logs: initialLogs,
@@ -440,9 +437,10 @@ export default function AttendanceManager({
       matchesStatus = finalStatus === "Present";
     } else if (statusFilter === "absent") {
       matchesStatus = finalStatus === "Absent";
-    } else if (statusFilter === "pending_manager_report") {
-      matchesStatus = finalStatus === "Pending Manager Report";
+    } else if (statusFilter === "pending") {
+      matchesStatus = finalStatus === "Pending";
     }
+
 
     const matchesClient =
       clientFilter === "all" ||
@@ -468,13 +466,13 @@ export default function AttendanceManager({
     {
       Present: 0,
       Absent: 0,
-      "Pending Manager Report": 0,
-    } as Record<"Present" | "Absent" | "Pending Manager Report", number>
+      "Pending": 0,
+    } as Record<"Present" | "Absent" | "Pending", number>
   );
 
   const presentCount = finalStatusCounts.Present;
   const absentCount = finalStatusCounts.Absent;
-  const pendingManagerReportCount = finalStatusCounts["Pending Manager Report"];
+  const pendingManagerReportCount = finalStatusCounts["Pending"];
 
   const employeesForSettings = employees.filter((emp) => {
     const query = settingsSearch.trim().toLowerCase();
@@ -553,10 +551,10 @@ export default function AttendanceManager({
             color: "rose",
           },
           {
-            filter: "pending_manager_report",
-            label: "Pending Manager Report",
+            filter: "pending",
+            label: "Pending",
             count: pendingManagerReportCount,
-            description: "Awaiting manager submission",
+            description: "Awaiting reporting manager submission",
             icon: Clock,
             color: "amber",
           },
@@ -617,9 +615,9 @@ export default function AttendanceManager({
       </section>
 
       {/* Weekly Minimum Settings */}
-      {canManageAttendanceSettings && (
+      {/* {canManageAttendanceSettings && (
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-          {/* Collapsible heading */}
+          {/* Collapsible heading }
           <button
             type="button"
             onClick={() =>
@@ -650,10 +648,10 @@ export default function AttendanceManager({
             />
           </button>
 
-          {/* Expandable settings content */}
+          {/* Expandable settings content }
           {showAttendanceSettings && (
             <div className="border-t border-slate-100">
-              {/* Global setting */}
+              {/* Global setting }
               <div className="flex flex-col gap-3 bg-indigo-50/40 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <div className="flex items-center gap-2">
@@ -718,7 +716,7 @@ export default function AttendanceManager({
                 </div>
               </div>
 
-              {/* Individual settings filters */}
+              {/* Individual settings filters }
               <div className="space-y-3 border-t border-slate-100 px-5 py-4">
                 <div className="flex flex-col gap-1">
                   <h4 className="text-xs font-bold text-slate-900">
@@ -731,7 +729,7 @@ export default function AttendanceManager({
                 </div>
 
                 <div className="grid grid-cols-1 gap-2 md:grid-cols-[1fr_260px_auto]">
-                  {/* Employee search */}
+                  {/* Employee search }
                   <div className="relative">
                     <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
 
@@ -746,7 +744,7 @@ export default function AttendanceManager({
                     />
                   </div>
 
-                  {/* Department filter */}
+                  {/* Department filter }
                   <div className="relative">
                     <select
                       value={settingsDepartment}
@@ -770,7 +768,7 @@ export default function AttendanceManager({
                     <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                   </div>
 
-                  {/* Clear filters */}
+                  {/* Clear filters }
                   {showIndividualSettings && (
                     <button
                       type="button"
@@ -783,7 +781,7 @@ export default function AttendanceManager({
                   )}
                 </div>
 
-                {/* Employee list */}
+                {/* Employee list }
                 {!showIndividualSettings ? (
                   <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-4 py-6 text-center">
                     <Users className="mx-auto h-6 w-6 text-slate-300" />
@@ -948,7 +946,7 @@ export default function AttendanceManager({
             </div>
           )}
         </section>
-      )}
+      )} */}
 
       {/* Employee Attendance Table */}
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -1018,7 +1016,7 @@ export default function AttendanceManager({
                 <option value="all">All Final Statuses</option>
                 <option value="present">Present</option>
                 <option value="absent">Absent</option>
-                <option value="pending_manager_report">Pending Manager Report</option>
+                <option value="pending_manager_report">Pending</option>
               </select>
 
               <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -1034,8 +1032,8 @@ export default function AttendanceManager({
                 <th className="px-4 py-3.5">Department</th>
                 <th className="px-4 py-3.5">Client / Vendor</th>
                 <th className="px-4 py-3.5">Assigned Shift</th>
-                <th className="px-4 py-3.5">Check-In</th>
-                <th className="px-4 py-3.5">Check-Out</th>
+                <th className="px-4 py-3.5">Log-In</th>
+                <th className="px-4 py-3.5">Log-Out</th>
                 <th className="px-4 py-3.5">Total Worked</th>
                 <th className="px-4 py-3.5">System Attendance</th>
                 <th className="px-4 py-3.5">
@@ -1074,10 +1072,11 @@ export default function AttendanceManager({
                           ? "border-violet-200 bg-violet-50 text-violet-700"
                           : "border-slate-200 bg-slate-50 text-slate-500";
 
+
                 const finalBadgeClass =
                   finalStatus === "Present"
                     ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                    : finalStatus === "Pending Manager Report"
+                    : finalStatus === "Pending"
                       ? "border-orange-200 bg-orange-50 text-orange-700"
                       : "border-rose-200 bg-rose-50 text-rose-700";
 
@@ -1194,17 +1193,12 @@ export default function AttendanceManager({
                           {managerStatus}
                         </span>
                       ) : (
-                        <span className="text-[10px] text-slate-400">
+                        <span className="inline-flex whitespace-nowrap bg-transparent px-0 py-1 text-xs font-bold text-black">
                           Not Submitted
                         </span>
                       )}
-
-                      {managerAttendance?.workMode && (
-                        <span className="mt-1 block text-[10px] text-slate-400">
-                          {managerAttendance.workMode}
-                        </span>
-                      )}
                     </td>
+
 
                     {/* Final Attendance Status */}
                     <td className="px-4 py-3.5">

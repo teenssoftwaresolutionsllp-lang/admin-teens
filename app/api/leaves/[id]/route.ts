@@ -86,15 +86,6 @@ export async function PATCH(
     // HR can review a leave request only on its start date (IST).
     const today = getIndiaDate();
 
-    if (leaveRequest.start_date > today) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "This leave request can only be reviewed on its start date.",
-        },
-        { status: 409 }
-      );
-    }
 
     if (leaveRequest.start_date < today) {
       const { data: expiredRequest, error: expiryError } =
