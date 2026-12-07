@@ -67,6 +67,10 @@ export default function Header({ profile }: HeaderProps) {
       return "Add New Employee";
     }
 
+    if (pathname === "/dashboard/employees/reporting-managers") {
+      return "Assign Reporting Manager";
+    }
+
     if (pathname.includes("/dashboard/employees/")) {
       return "Employee Profile Details";
     }

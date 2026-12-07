@@ -48,6 +48,37 @@ type DepartmentRecord = {
   } | null;
 };
 
+function getIndiaDate(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+function getEffectiveLeaveStatus(leave: LeaveRequest): string {
+  const status = String(leave.status ?? "").toLowerCase();
+  const startDate = String(leave.start_date ?? "").slice(0, 10);
+
+  if (status === "pending" && startDate && startDate < getIndiaDate()) {
+    return "expired";
+  }
+
+  return status;
+}
+
+function getEffectiveWfhStatus(request: WfhRequest): string {
+  const status = String(request.status ?? "").toLowerCase();
+  const requestDate = String(request.request_date ?? "").slice(0, 10);
+
+  if (status === "pending" && requestDate && requestDate < getIndiaDate()) {
+    return "expired";
+  }
+
+  return status;
+}
+
 export default function ApprovalsHub({
   initialProfileRequests,
   initialLeaveRequests,
@@ -918,35 +949,71 @@ export default function ApprovalsHub({
     )
   ).sort((a, b) => a.localeCompare(b));
 
-
-
   const filteredLeaveRequests = leaveRequests.filter((leave) => {
-    const status = String(leave.status ?? "").toLowerCase();
-    const statusMatches = isHistoryView ? (status === "approved" || status === "rejected") && (leaveHistoryStatusFilter === "all" || status === leaveHistoryStatusFilter) : status === "pending";
-    const departmentMatches = leaveDepartmentFilter === "all" || getDepartmentKey(leave) === leaveDepartmentFilter;
-    const employeeName = `${leave.employee?.first_name ?? ""} ${leave.employee?.last_name ?? ""}`.trim().toLowerCase();
-    const employeeMatches = !leaveEmployeeSearch.trim() || employeeName.includes(leaveEmployeeSearch.trim().toLowerCase()) || String(leave.employee?.employee_id ?? "").toLowerCase().includes(leaveEmployeeSearch.trim().toLowerCase());
+    const status = getEffectiveLeaveStatus(leave);
+
+    const statusMatches = isHistoryView
+      ? (
+          status === "approved" ||
+          status === "rejected" ||
+          status === "expired"
+        ) &&
+        (
+          leaveHistoryStatusFilter === "all" ||
+          status === leaveHistoryStatusFilter
+        )
+      : status === "pending";
+
+    const departmentMatches =
+      leaveDepartmentFilter === "all" ||
+      getDepartmentKey(leave) === leaveDepartmentFilter;
+
+    const employeeName =
+      `${leave.employee?.first_name ?? ""} ${leave.employee?.last_name ?? ""}`
+        .trim()
+        .toLowerCase();
+
+    const search = leaveEmployeeSearch.trim().toLowerCase();
+
+    const employeeMatches =
+      !search ||
+      employeeName.includes(search) ||
+      String(leave.employee?.employee_id ?? "")
+        .toLowerCase()
+        .includes(search);
+
     const duration = Number(leave.total_days ?? 0);
-    const durationMatches = leaveDurationFilter === "all" ||
+
+    const durationMatches =
+      leaveDurationFilter === "all" ||
       (leaveDurationFilter === "1" && duration === 1) ||
       (leaveDurationFilter === "2-3" && duration >= 2 && duration <= 3) ||
       (leaveDurationFilter === "4-7" && duration >= 4 && duration <= 7) ||
       (leaveDurationFilter === "8+" && duration >= 8);
-    const leaveDate = leave.start_date ? new Date(`${leave.start_date}T00:00:00`) : null;
-    const leaveFrom = leaveFromDate ? new Date(`${leaveFromDate}T00:00:00`) : null;
-    const leaveTo = leaveToDate ? new Date(`${leaveToDate}T23:59:59.999`) : null;
-    const dateMatches = (!leaveFrom || (leaveDate !== null && leaveDate >= leaveFrom)) && (!leaveTo || (leaveDate !== null && leaveDate <= leaveTo));
-    const leaveCode = String(leave.leave_type?.code ?? "").toUpperCase();
-    const leaveTypeMatches = leaveTypeFilter === "ALL" || leaveCode === leaveTypeFilter;
 
-    // Expired requests must never appear in Pending or History.
-    if (status === "expired") {
-      return false;
-    }
+    const leaveDate = String(leave.start_date ?? "").slice(0, 10);
+
+    const dateMatches =
+      (!leaveFromDate || leaveDate >= leaveFromDate) &&
+      (!leaveToDate || leaveDate <= leaveToDate);
+
+    const leaveCode = String(leave.leave_type?.code ?? "").toUpperCase();
+
+    const leaveTypeMatches =
+      leaveTypeFilter === "ALL" || leaveCode === leaveTypeFilter;
+
     if (selectedLeaveId && leave.id === selectedLeaveId) {
-      return true;
+      return isHistoryView ? status !== "pending" : status === "pending";
     }
-    return statusMatches && departmentMatches && employeeMatches && durationMatches && dateMatches && leaveTypeMatches;
+
+    return (
+      statusMatches &&
+      departmentMatches &&
+      employeeMatches &&
+      durationMatches &&
+      dateMatches &&
+      leaveTypeMatches
+    );
   });
 
   useEffect(() => {
@@ -1028,7 +1095,7 @@ export default function ApprovalsHub({
   ).length;
 
   const pendingLeaveCount = leaveRequests.filter(
-    (request) => request.status === "pending"
+    (request) => getEffectiveLeaveStatus(request) === "pending"
   ).length;
 
   const pendingRegCount = regularizations.filter(
@@ -1107,7 +1174,9 @@ export default function ApprovalsHub({
 
 
   const pendingRevertCount = pendingRevertRequests.length;
-  const pendingWfhCount = wfhRequests.filter((request) => request.status === "pending").length;
+  const pendingWfhCount = wfhRequests.filter(
+    (request) => getEffectiveWfhStatus(request) === "pending"
+  ).length;
 
 
   const totalPending = pendingProfileCount + pendingLeaveCount + pendingRegCount + pendingResignationCount + pendingRevertCount + pendingWfhCount;
@@ -1251,8 +1320,18 @@ export default function ApprovalsHub({
                 </select>
               </div>
               {isHistoryView && <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate-600">Status</label>
-                <select value={leaveHistoryStatusFilter} onChange={(event) => setLeaveHistoryStatusFilter(event.target.value)} className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-indigo-500"><option value="all">All history</option><option value="approved">Approved</option><option value="rejected">Rejected</option></select>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-600">Status</label>               
+                  <select
+                    value={leaveHistoryStatusFilter}
+                    onChange={(event) => setLeaveHistoryStatusFilter(event.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-indigo-500"
+                  >
+                    <option value="all">All history</option>
+                    <option value="approved">Approved</option>
+                    <option value="rejected">Rejected</option>
+                    <option value="expired">Expired</option>
+                  </select>
+
               </div>}
               <div>
                 <label className="mb-1.5 block text-xs font-semibold text-slate-600">From leave date</label>
@@ -1984,7 +2063,8 @@ export default function ApprovalsHub({
                   <tbody className="divide-y divide-slate-100">
                     {filteredLeaveRequests.map((leave) => {
                       const emp = leave.employee;
-                      const isPending = leave.status === "pending";
+                      const effectiveStatus = getEffectiveLeaveStatus(leave);
+                      const isPending = effectiveStatus === "pending";
 
                       return (
                         <tr
@@ -2061,14 +2141,16 @@ export default function ApprovalsHub({
                           <td className="px-4 py-3.5">
                             <span
                               className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
-                                leave.status === "approved"
+                                effectiveStatus === "approved"
                                   ? "border-emerald-200 bg-emerald-100 text-emerald-800"
-                                  : leave.status === "rejected"
+                                  : effectiveStatus === "rejected"
                                     ? "border-red-200 bg-red-100 text-red-800"
-                                    : "border-amber-200 bg-amber-100 text-amber-900"
+                                    : effectiveStatus === "expired"
+                                      ? "border-slate-200 bg-slate-100 text-slate-700"
+                                      : "border-amber-200 bg-amber-100 text-amber-900"
                               }`}
                             >
-                              {leave.status}
+                              {effectiveStatus}
                             </span>
                           </td>
                           <td className="px-4 py-3.5 text-right">
@@ -2604,14 +2686,16 @@ export default function ApprovalsHub({
         {/* WFH Requests and WFH History */}
         {activeTab === "wfh" && (
           <div className="p-6">
-            {wfhRequests.filter((request) =>
-              isHistoryView
-                ? request.status === "approved" || request.status === "rejected"
-                : request.status === "pending"
-            ).length === 0 ? (
+            {wfhRequests.filter((request) => {
+              const status = getEffectiveWfhStatus(request);
+
+              return isHistoryView
+                ? ["approved", "rejected", "expired"].includes(status)
+                : status === "pending";
+            }).length === 0 ? (
               <p className="py-12 text-center text-xs font-medium text-slate-400">
                 {isHistoryView
-                  ? "No completed WFH requests found."
+                  ? "No completed or expired WFH requests found."
                   : "No pending WFH requests awaiting review."}
               </p>
             ) : (
@@ -2642,14 +2726,17 @@ export default function ApprovalsHub({
 
                   <tbody className="divide-y divide-slate-100">
                     {wfhRequests
-                      .filter((request) =>
-                        isHistoryView
-                          ? request.status === "approved" ||
-                            request.status === "rejected"
-                          : request.status === "pending"
-                      )
+                      .filter((request) => {
+                        const status = getEffectiveWfhStatus(request);
+
+                        return isHistoryView
+                          ? ["approved", "rejected", "expired"].includes(status)
+                          : status === "pending";
+                      })
                       .map((request) => {
                         const employee = request.employee;
+                        const effectiveStatus = getEffectiveWfhStatus(request);
+                        const isPending = effectiveStatus === "pending";
 
                         return (
                           <tr key={request.id} className="hover:bg-slate-50">
@@ -2678,14 +2765,16 @@ export default function ApprovalsHub({
                             <td className="px-4 py-3">
                               <span
                                 className={`rounded-full border px-2.5 py-1 text-[10px] font-bold uppercase ${
-                                  request.status === "approved"
+                                  effectiveStatus === "approved"
                                     ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                                    : request.status === "rejected"
+                                    : effectiveStatus === "rejected"
                                       ? "border-rose-200 bg-rose-50 text-rose-700"
-                                      : "border-amber-200 bg-amber-50 text-amber-700"
+                                      : effectiveStatus === "expired"
+                                        ? "border-slate-200 bg-slate-100 text-slate-700"
+                                        : "border-amber-200 bg-amber-50 text-amber-700"
                                 }`}
                               >
-                                {request.status}
+                                {effectiveStatus}
                               </span>
                             </td>
 
@@ -2712,31 +2801,35 @@ export default function ApprovalsHub({
 
                             {!isHistoryView && (
                               <td className="px-4 py-3">
-                                <div className="flex justify-end gap-2">
-                                  <button
-                                    type="button"
-                                    disabled={actionLoading === request.id}
-                                    onClick={() =>
-                                      void handleWfhReview(request.id, "approved")
-                                    }
-                                    className="rounded-lg bg-emerald-600 px-3 py-2 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                                  >
-                                    {actionLoading === request.id
-                                      ? "Processing..."
-                                      : "Approve"}
-                                  </button>
+                                {isPending ? (
+                                  <div className="flex justify-end gap-2">
+                                    <button
+                                      type="button"
+                                      disabled={actionLoading === request.id}
+                                      onClick={() =>
+                                        void handleWfhReview(request.id, "approved")
+                                      }
+                                      className="rounded-lg bg-emerald-600 px-3 py-2 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                                    >
+                                      {actionLoading === request.id
+                                        ? "Processing..."
+                                        : "Approve"}
+                                    </button>
 
-                                  <button
-                                    type="button"
-                                    disabled={actionLoading === request.id}
-                                    onClick={() =>
-                                      openWfhRejectionDialog(request.id)
-                                    }
-                                    className="rounded-lg bg-rose-600 px-3 py-2 font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
-                                  >
-                                    Reject
-                                  </button>
-                                </div>
+                                    <button
+                                      type="button"
+                                      disabled={actionLoading === request.id}
+                                      onClick={() =>
+                                        openWfhRejectionDialog(request.id)
+                                      }
+                                      className="rounded-lg bg-rose-600 px-3 py-2 font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                                    >
+                                      Reject
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <span className="text-slate-400">Processed</span>
+                                )}
                               </td>
                             )}
                           </tr>

@@ -184,6 +184,12 @@ export default function Sidebar({
           roles: ["ceo", "hr"],
         },
         {
+          name: "Assign Reporting Manager",
+          href: "/dashboard/employees/reporting-managers",
+          icon: UserCheck,
+          roles: ["ceo", "hr"],
+        },
+        {
           name: "Joining",
           href: "/dashboard/employees?status=joining",
           icon: UserPlus,

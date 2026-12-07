@@ -16,8 +16,6 @@ import {
   CalendarDays,
   Users,
   CheckCircle2,
-  AlertCircle,
-  Timer,
   X,
   ChevronDown,
   RotateCcw,
@@ -430,23 +428,20 @@ export default function AttendanceManager({
       emp.employee_id.toLowerCase().includes(query);
 
     const log = getLogForEmployee(emp.id);
+    const managerAttendance = getManagerAttendanceForEmployee(emp.id);
+    const finalStatus = getFinalAttendanceStatus(
+      log,
+      managerAttendance?.status ?? null
+    );
 
     let matchesStatus = true;
 
     if (statusFilter === "present") {
-      matchesStatus =
-        !!log && (log.status === "present" || log.is_regularized);
-    } else if (statusFilter === "late") {
-      matchesStatus = !!log && log.is_late && !log.is_regularized;
-    } else if (statusFilter === "half_day") {
-      matchesStatus =
-        !!log && log.status === "half_day" && !log.is_regularized;
+      matchesStatus = finalStatus === "Present";
     } else if (statusFilter === "absent") {
-      matchesStatus =
-        !log ||
-        (!log.is_regularized &&
-          log.status !== "present" &&
-          log.status !== "half_day");
+      matchesStatus = finalStatus === "Absent";
+    } else if (statusFilter === "pending_manager_report") {
+      matchesStatus = finalStatus === "Pending Manager Report";
     }
 
     const matchesClient =
@@ -457,22 +452,29 @@ export default function AttendanceManager({
     return matchesSearch && matchesStatus && matchesClient;
   });
 
-  const presentCount = employees.filter((employee) => {
-    const log = getLogForEmployee(employee.id);
-    return log && (log.status === "present" || log.is_regularized);
-  }).length;
+  // Summary cards use the exact same final-status calculation as the table.
+  const finalStatusCounts = employees.reduce(
+    (counts, employee) => {
+      const log = getLogForEmployee(employee.id);
+      const managerAttendance = getManagerAttendanceForEmployee(employee.id);
+      const finalStatus = getFinalAttendanceStatus(
+        log,
+        managerAttendance?.status ?? null
+      );
 
-  const lateCount = employees.filter((employee) => {
-    const log = getLogForEmployee(employee.id);
-    return log && log.is_late && !log.is_regularized;
-  }).length;
+      counts[finalStatus] += 1;
+      return counts;
+    },
+    {
+      Present: 0,
+      Absent: 0,
+      "Pending Manager Report": 0,
+    } as Record<"Present" | "Absent" | "Pending Manager Report", number>
+  );
 
-  const halfDayCount = employees.filter((employee) => {
-    const log = getLogForEmployee(employee.id);
-    return log && log.status === "half_day" && !log.is_regularized;
-  }).length;
-
-  const absentCount = employees.length - presentCount - halfDayCount;
+  const presentCount = finalStatusCounts.Present;
+  const absentCount = finalStatusCounts.Absent;
+  const pendingManagerReportCount = finalStatusCounts["Pending Manager Report"];
 
   const employeesForSettings = employees.filter((emp) => {
     const query = settingsSearch.trim().toLowerCase();
@@ -531,58 +533,63 @@ export default function AttendanceManager({
         </div>
       </section>
 
-      {/* Summary */}
-      <section className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+      {/* Final Attendance Summary */}
+      <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         {[
           {
+            filter: "present",
             label: "Present",
             count: presentCount,
-            description: "Present or regularized",
+            description: "Final attendance confirmed",
             icon: CheckCircle2,
             color: "emerald",
           },
           {
-            label: "Late Check-ins",
-            count: lateCount,
-            description: "After grace period",
-            icon: Timer,
-            color: "orange",
+            filter: "absent",
+            label: "Absent",
+            count: absentCount,
+            description: "Final attendance marked absent",
+            icon: X,
+            color: "rose",
           },
           {
-            label: "Half Days",
-            count: halfDayCount,
-            description: "Half-day attendance",
+            filter: "pending_manager_report",
+            label: "Pending Manager Report",
+            count: pendingManagerReportCount,
+            description: "Awaiting manager submission",
             icon: Clock,
             color: "amber",
-          },
-          {
-            label: "Absent / Unpunched",
-            count: absentCount,
-            description: "Not present or half day",
-            icon: AlertCircle,
-            color: "rose",
           },
         ].map((item) => {
           const Icon = item.icon;
 
           const colorClasses: Record<string, string> = {
             emerald: "bg-emerald-50 text-emerald-600",
-            orange: "bg-orange-50 text-orange-600",
-            amber: "bg-amber-50 text-amber-600",
             rose: "bg-rose-50 text-rose-600",
+            amber: "bg-amber-50 text-amber-600",
           };
 
           const numberClasses: Record<string, string> = {
             emerald: "text-emerald-700",
-            orange: "text-orange-700",
-            amber: "text-amber-700",
             rose: "text-rose-700",
+            amber: "text-amber-700",
           };
 
           return (
-            <div
-              key={item.label}
-              className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:shadow-md sm:p-5"
+            <button
+              key={item.filter}
+              type="button"
+              onClick={() =>
+                setStatusFilter((current) =>
+                  current === item.filter ? "all" : item.filter
+                )
+              }
+              aria-pressed={statusFilter === item.filter}
+              className={`w-full rounded-2xl border p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md sm:p-5 ${
+                statusFilter === item.filter
+                  ? "border-indigo-400 bg-indigo-50/70 ring-2 ring-indigo-100"
+                  : "border-slate-200 bg-white"
+              }`}
             >
               <div className="flex items-center justify-between gap-2">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-xs">
@@ -604,7 +611,7 @@ export default function AttendanceManager({
               <p className="mt-1 text-[10px] text-slate-400">
                 {item.description}
               </p>
-            </div>
+            </button>
           );
         })}
       </section>
@@ -1008,11 +1015,10 @@ export default function AttendanceManager({
                 onChange={(e) => setStatusFilter(e.target.value)}
                 className="w-full appearance-none rounded-xl border border-slate-200 bg-white px-3 py-2.5 pr-8 text-xs font-medium text-slate-700 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
               >
-                <option value="all">All Statuses</option>
+                <option value="all">All Final Statuses</option>
                 <option value="present">Present</option>
-                <option value="late">Late</option>
-                <option value="half_day">Half Day</option>
                 <option value="absent">Absent</option>
+                <option value="pending_manager_report">Pending Manager Report</option>
               </select>
 
               <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -1160,22 +1166,20 @@ export default function AttendanceManager({
                           Regularized Present
                         </span>
                       ) : log?.status === "present" ? (
-                        log.is_late ? (
-                          <span className="inline-flex whitespace-nowrap rounded-full border border-orange-200 bg-orange-50 px-2.5 py-1 text-[9px] font-bold uppercase text-orange-700">
-                            Present · Late
-                          </span>
-                        ) : (
-                          <span className="inline-flex whitespace-nowrap rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[9px] font-bold uppercase text-emerald-700">
-                            Present
-                          </span>
-                        )
+                        <span className="inline-flex whitespace-nowrap rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[9px] font-bold uppercase text-emerald-700">
+                          Present
+                        </span>
                       ) : log?.status === "half_day" ? (
                         <span className="inline-flex whitespace-nowrap rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[9px] font-bold uppercase text-amber-700">
                           Half Day
                         </span>
+                      ) : log?.check_in_time ? (
+                        <span className="inline-flex whitespace-nowrap rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 text-[9px] font-bold uppercase text-sky-700">
+                          Swiped
+                        </span>
                       ) : (
                         <span className="inline-flex whitespace-nowrap rounded-full border border-rose-200 bg-rose-50 px-2.5 py-1 text-[9px] font-bold uppercase text-rose-700">
-                          Absent / Unpunched
+                          Unswiped
                         </span>
                       )}
                     </td>
