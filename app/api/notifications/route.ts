@@ -70,7 +70,6 @@ async function getEmployeeId(
   return employeeQuery.data?.id ?? null;
 }
 
-// Check whether the logged-in employee is a Reporting Manager.
 async function isReportingManager(
   admin: Awaited<ReturnType<typeof createAdminClient>>,
   employeeId: string | null
@@ -117,13 +116,11 @@ export async function GET() {
       user.email
     );
 
-    // Check Reporting Manager status.
     const reportingManager = await isReportingManager(
       admin,
       employeeId
     );
 
-    // Fetch notifications assigned directly to the logged-in user.
     let recipientQuery = admin
       .from("notifications")
       .select(
@@ -133,13 +130,14 @@ export async function GET() {
       .order("created_at", { ascending: false })
       .limit(50);
 
-    // Normal employees should not receive manager-only notifications.
-    // Reporting Managers should receive manager_leave notifications.
+    // Manager-only notifications should not appear
+    // in a normal employee's notification list.
     if (!reportingManager) {
-      recipientQuery = recipientQuery.neq(
-        "type",
-        "manager_leave"
-      );
+      recipientQuery = recipientQuery
+        .neq("type", "manager_leave")
+        .neq("type", "timesheet_submitted")
+        .neq("type", "manager_assignment")
+        .neq("type", "manager_unassignment");
     }
 
     const {
@@ -180,7 +178,6 @@ export async function GET() {
       ].map((item) => [item.id, item])
     );
 
-    // Sort newest first and format response.
     const notifications = [...uniqueRows.values()]
       .sort(
         (a, b) =>
@@ -271,7 +268,6 @@ export async function PATCH(request: Request) {
       }
     }
 
-    // Support notificationId and id.
     const requestedId =
       body.notificationId ?? body.id;
 
@@ -292,7 +288,6 @@ export async function PATCH(request: Request) {
         );
       }
 
-      // First check notifications assigned directly to the user.
       const {
         data: recipientNotification,
         error: recipientError,
@@ -311,7 +306,7 @@ export async function PATCH(request: Request) {
 
       let updatedNotification = recipientNotification;
 
-      // Then check employee-linked notifications.
+      // Check employee-linked notifications.
       if (!updatedNotification && employeeId) {
         const { data, error } = await admin
           .from("notifications")
@@ -330,15 +325,17 @@ export async function PATCH(request: Request) {
         updatedNotification = data;
       }
 
-      // Check whether the notification already exists and belongs to the user.
+      // Check whether it already exists and belongs to the user.
       if (!updatedNotification) {
-        const { data: directExisting, error: directError } =
-          await admin
-            .from("notifications")
-            .select("id")
-            .eq("id", notificationId)
-            .eq("recipient_user_id", user.id)
-            .maybeSingle();
+        const {
+          data: directExisting,
+          error: directError,
+        } = await admin
+          .from("notifications")
+          .select("id")
+          .eq("id", notificationId)
+          .eq("recipient_user_id", user.id)
+          .maybeSingle();
 
         if (directError) {
           throw new Error(directError.message);
@@ -381,7 +378,6 @@ export async function PATCH(request: Request) {
     }
 
     // Mark all direct notifications as read.
-    // This includes manager_leave notifications for Reporting Managers.
     const { error: recipientError } = await admin
       .from("notifications")
       .update({ is_read: true })

@@ -1,4 +1,3 @@
-
 import { createClient, createAdminClient } from "@/lib/supabase-server";
 import { DataStore } from "@/lib/data-store";
 import EmployeeDetail from "@/components/EmployeeDetail";
@@ -141,7 +140,69 @@ export default async function EmployeeDetailPage(
     previousEmploymentRecords = previousEmploymentData ?? [];
   }
 
-  // 5. Fetch documents for the authorized employee.
+    // 5C. Fetch resignation approval history.
+  let resignationRequests: Record<string, unknown>[] = [];
+
+  const { data: resignationData, error: resignationError } =
+    await adminClient
+      .from("resignation_requests")
+      .select(`
+        id,
+        employee_id,
+        resignation_date,
+        notice_period_days,
+        planned_last_working_date,
+        reason,
+        document_url,
+        document_name,
+        status,
+        rejection_reason,
+        hr_resignation_remark,
+        reviewed_by,
+        reviewed_at,
+        submitted_by,
+        created_at,
+        updated_at
+      `)
+      .eq("employee_id", employee.id)
+      .order("created_at", { ascending: false });
+
+  if (resignationError) {
+    console.error("Failed to load resignation history:", resignationError);
+  } else {
+    resignationRequests = resignationData ?? [];
+  }
+
+  // 5D. Fetch resignation reversal history.
+  let resignationRevertRequests: Record<string, unknown>[] = [];
+
+  const { data: revertData, error: revertError } =
+    await adminClient
+      .from("resignation_revert_requests")
+      .select(`
+        id,
+        resignation_request_id,
+        employee_id,
+        requested_by,
+        reason,
+        status,
+        rejection_reason,
+        hr_resignation_remark,
+        reviewed_by,
+        reviewed_at,
+        created_at,
+        updated_at
+      `)
+      .eq("employee_id", employee.id)
+      .order("created_at", { ascending: false });
+
+  if (revertError) {
+    console.error("Failed to load resignation reversal history:", revertError);
+  } else {
+    resignationRevertRequests = revertData ?? [];
+  }
+
+  // 6. Fetch documents for the authorized employee.
   let documents: EmployeeDocument[] = [];
 
   try {
@@ -233,6 +294,8 @@ export default async function EmployeeDetailPage(
         documents={documents}
         educationRecords={educationRecords}
         previousEmploymentRecords={previousEmploymentRecords}
+        resignationRequests={resignationRequests}
+        resignationRevertRequests={resignationRevertRequests}
         role={role}
       />
     </div>

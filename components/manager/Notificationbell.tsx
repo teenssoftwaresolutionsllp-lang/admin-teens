@@ -9,6 +9,8 @@ import {
   X,
   Plane,
   Clock,
+  UserPlus,
+  UserMinus,
 } from "lucide-react";
 
 type NotificationItem = {
@@ -178,8 +180,14 @@ export default function ManagerNotificationBell({
 
     setOpen(false);
 
+    const targetId =
+      item.type === "manager_assignment" ||
+      item.type === "manager_unassignment"
+        ? "team-members"
+        : "team-leave-requests";
+
     document
-      .getElementById("team-leave-requests")
+      .getElementById(targetId)
       ?.scrollIntoView({
         behavior: "smooth",
         block: "start",
@@ -347,7 +355,15 @@ export default function ManagerNotificationBell({
                             : "bg-slate-100 text-slate-500"
                         }`}
                       >
-                        <Plane className="h-4 w-4" />
+                        {item.type === "manager_assignment" ? (
+                          <UserPlus className="h-4 w-4" />
+                        ) : item.type === "manager_unassignment" ? (
+                          <UserMinus className="h-4 w-4" />
+                        ) : item.type === "timesheet_submitted" ? (
+                          <Clock className="h-4 w-4" />
+                        ) : (
+                          <Plane className="h-4 w-4" />
+                        )}
                       </div>
 
                       {/* CONTENT */}
@@ -363,7 +379,7 @@ export default function ManagerNotificationBell({
                           )}
                         </div>
 
-                        <p className="mt-1 line-clamp-2 text-[11px] leading-5 text-slate-600">
+                        <p className="mt-1 whitespace-pre-wrap break-words text-[11px] leading-5 text-slate-600">
                           {item.message}
                         </p>
 

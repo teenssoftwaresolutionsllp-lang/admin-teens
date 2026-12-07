@@ -1,4 +1,3 @@
-
 import { NextResponse } from "next/server";
 import { createHash } from "node:crypto";
 import { createAdminClient } from "@/lib/supabase-server";
@@ -51,7 +50,6 @@ export async function GET(request: Request) {
 
     const admin = await createAdminClient();
 
-    // 1. Find the exact response token.
     const { data: tokenRecord, error: tokenError } = await admin
       .from("joining_action_tokens")
       .select(
@@ -63,7 +61,6 @@ export async function GET(request: Request) {
 
     if (tokenError) throw tokenError;
 
-    // Only activated tokens linked to an exact offer document are valid.
     if (
       !tokenRecord ||
       !tokenRecord.document_id ||
@@ -76,7 +73,6 @@ export async function GET(request: Request) {
       return invalidLink();
     }
 
-    // 2. Candidate must still be awaiting an offer decision.
     const { data: candidate, error: candidateError } = await admin
       .from("joining_candidates")
       .select("id, first_name, status, accepted_offer_document_id")
@@ -93,7 +89,6 @@ export async function GET(request: Request) {
       return invalidLink();
     }
 
-    // 3. Verify the exact document belongs to this candidate.
     const { data: offerDocument, error: documentError } = await admin
       .from("joining_documents")
       .select("id, version, sent_at, offer_snapshot")
@@ -114,9 +109,6 @@ export async function GET(request: Request) {
       return invalidLink();
     }
 
-    // 4. Only the latest offer revision can be accepted or declined.
-    // Include unsent revisions so an older sent offer cannot remain valid
-    // when a newer revision has already been created.
     const { data: latestOffer, error: latestOfferError } = await admin
       .from("joining_documents")
       .select("id, version")
@@ -164,8 +156,10 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const body = await request.json().catch(() => null);
+
     const token = body?.token;
     const action = body?.action;
+    const rawReason = body?.rejectionReason;
 
     if (!isValidAction(action)) return invalidLink();
 
@@ -176,11 +170,43 @@ export async function POST(request: Request) {
       return invalidLink();
     }
 
+    // Validate rejection reason at the API boundary as well.
+    let rejectionReason: string | null = null;
+
+    if (action === "decline_offer") {
+      if (typeof rawReason !== "string" || !rawReason.trim()) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Please provide a reason for declining the offer.",
+          },
+          {
+            status: 400,
+            headers: noStoreHeaders(),
+          }
+        );
+      }
+
+      rejectionReason = rawReason.trim();
+
+      if (rejectionReason.length > 2000) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "The rejection reason cannot exceed 2000 characters.",
+          },
+          {
+            status: 400,
+            headers: noStoreHeaders(),
+          }
+        );
+      }
+    }
+
     const admin = await createAdminClient();
     const tokenHash = hashToken(token);
 
     // Find the candidate before the atomic RPC consumes the token.
-    // The RPC remains responsible for all authoritative validation.
     const { data: tokenOwner, error: tokenOwnerError } = await admin
       .from("joining_action_tokens")
       .select("candidate_id")
@@ -210,13 +236,14 @@ export async function POST(request: Request) {
       candidateOwner = candidateData;
     }
 
-    // The database function atomically validates and consumes the token,
-    // checks the exact offer version, and records the candidate decision.
+    // The database function atomically validates the offer,
+    // records the decision and rejection reason, and consumes tokens.
     const { data, error } = await admin.rpc(
       "respond_to_joining_offer",
       {
         p_token_hash: tokenHash,
         p_action: action,
+        p_rejection_reason: rejectionReason,
       }
     );
 

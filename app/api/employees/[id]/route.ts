@@ -471,16 +471,28 @@ export async function PUT(
     // EARLY RELEASE
     // The actual release date becomes the final exit date.
     // ---------------------------------------------------------
-
     if (
       updateData.notice_status === 'early_release' ||
       updateData.early_release_date
     ) {
-      const releaseDate = updateData.early_release_date;
+      const releaseDate = String(
+        updateData.early_release_date ?? ''
+      ).trim();
 
       const releaseReason = String(
         updateData.early_release_reason ?? ''
       ).trim();
+
+      const plannedDate = String(
+        currentEmployee.planned_last_working_date ?? ''
+      );
+
+      if (!isAdmin) {
+        return NextResponse.json(
+          { error: 'Only HR and CEO can approve an early release.' },
+          { status: 403 }
+        );
+      }
 
       if (!releaseDate) {
         return NextResponse.json(
@@ -491,12 +503,13 @@ export async function PUT(
 
       if (!releaseReason) {
         return NextResponse.json(
-          { error: 'A reason is required for early release.' },
+          { error: 'An HR reason is required for early release.' },
           { status: 400 }
         );
       }
 
       if (
+        !/^\d{4}-\d{2}-\d{2}$/.test(releaseDate) ||
         Number.isNaN(
           new Date(`${releaseDate}T00:00:00.000Z`).getTime()
         )
@@ -507,14 +520,60 @@ export async function PUT(
         );
       }
 
+      if (!plannedDate) {
+        return NextResponse.json(
+          { error: 'The approved planned last working date is missing.' },
+          { status: 400 }
+        );
+      }
+
+      if (releaseDate >= plannedDate) {
+        return NextResponse.json(
+          {
+            error:
+              'Early-release date must be earlier than the planned last working date.',
+          },
+          { status: 400 }
+        );
+      }
+
       if (
-        oldStatus !== 'on_notice' &&
+        oldStatus !== 'on_notice' ||
         currentEmployee.notice_status !== 'notice_period'
       ) {
         return NextResponse.json(
           {
             error:
-              'Only employees in a notice period can be released early.',
+              'Only employees currently serving an approved notice period can be released early.',
+          },
+          { status: 400 }
+        );
+      }
+
+      if (
+        currentEmployee.early_release_date ||
+        currentEmployee.early_release_recorded_at
+      ) {
+        return NextResponse.json(
+          { error: 'An early release has already been recorded.' },
+          { status: 409 }
+        );
+      }
+
+      const loginDays = Number(
+        updateData.temporary_login_days ??
+        currentEmployee.temporary_login_days
+      );
+
+      if (
+        !Number.isInteger(loginDays) ||
+        loginDays < 0 ||
+        loginDays > 45
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              'Temporary login access must be between 0 and 45 days.',
           },
           { status: 400 }
         );
@@ -526,15 +585,16 @@ export async function PUT(
       updateData.notice_status = 'early_release';
       updateData.early_release_date = releaseDate;
       updateData.early_release_reason = releaseReason;
-      updateData.exit_date = releaseDate;
 
-      updateData.planned_last_working_date =
-        updateData.planned_last_working_date ??
-        currentEmployee.planned_last_working_date;
-
+      // Always derive the reviewer from the authenticated session.
+      updateData.early_release_by = user.id;
       updateData.early_release_recorded_at = new Date().toISOString();
 
-      // Never allow an early release to use the planned date as exit_date.
+      updateData.exit_date = releaseDate;
+      updateData.temporary_login_days = loginDays;
+
+      // Preserve the originally approved planned last working date.
+      updateData.planned_last_working_date = plannedDate;
     }
 
     // ---------------------------------------------------------

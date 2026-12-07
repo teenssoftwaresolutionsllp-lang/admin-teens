@@ -29,6 +29,7 @@ import {
   ClipboardList,
   BriefcaseBusiness,
   House,
+  GitCompareArrows
 } from "lucide-react";
 
 function getInitials(
@@ -159,6 +160,11 @@ const sidebarItems = [
     href: "/manager/calendar",
     icon: CalendarDays,
   },
+ {
+  label: "Attendance & Timesheet",
+  href: "/manager/attendance-timesheet",
+  icon: GitCompareArrows,
+},
 ];
 
 export default async function ManagerPage() {
@@ -996,7 +1002,10 @@ const pendingLeaves = leaveRequests;
             </div>
 
             {/* TEAM MEMBERS */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm xl:col-span-2">
+            <div
+              id="team-members"
+              className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm xl:col-span-2"
+            >
               <div className="mb-5 flex items-center justify-between">
                 <h2 className="text-sm font-bold">Team Members</h2>
 

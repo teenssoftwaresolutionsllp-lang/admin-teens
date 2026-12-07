@@ -57,6 +57,42 @@ export default async function EditEmployeePage(props: { params: Promise<{ id: st
     notFound();
   }
 
+  // Load employee education records
+  let educationRecords: {
+    source_qualification_key: string;
+    qualification_type: string | null;
+    institution_name: string | null;
+    board: string | null;
+    university: string | null;
+    year_of_passing: string | null;
+    result_type: string | null;
+    result_value: string | null;
+  }[] = [];
+
+  try {
+    const { data, error } = await adminClient
+      .from("employee_education")
+      .select(`
+        source_qualification_key,
+        qualification_type,
+        institution_name,
+        board,
+        university,
+        year_of_passing,
+        result_type,
+        result_value
+      `)
+      .eq("employee_id", id);
+
+    if (error) {
+      console.error("Error loading employee education:", error);
+    } else {
+      educationRecords = data || [];
+    }
+  } catch (error) {
+    console.error("Failed to load employee education:", error);
+  }
+
   // Load employee documents
   let documents: EmployeeDocument[] = [];
 
@@ -136,8 +172,8 @@ export default async function EditEmployeePage(props: { params: Promise<{ id: st
       </div>
 
       <EmployeeForm 
-        mode="edit" 
-        employee={employeeWithDocuments as Employee} 
+        employee={employeeWithDocuments as Employee}
+        employeeEducation={educationRecords}
         departments={departments} 
         projects={projects}
         role={role} 

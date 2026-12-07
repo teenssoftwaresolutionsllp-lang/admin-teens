@@ -1,7 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
-import { useRouter } from "next/navigation";
+import { useState, useMemo } from "react";
 import {
   AttendanceLog,
   Employee,
@@ -17,8 +16,6 @@ import {
   CalendarDays,
   Users,
   CheckCircle2,
-  AlertCircle,
-  Timer,
   X,
   ChevronDown,
   RotateCcw,
@@ -33,6 +30,32 @@ type ApprovedLeaveForAttendance = {
   is_half_day: boolean;
   leave_duration: "first_half" | "second_half" | null;
   leave_type: { id: string; name: string; code: string }[] | null;
+};
+
+type DailyAttendanceReport = {
+  id: string;
+  manager_employee_id: string;
+  manager_user_id: string;
+  attendance_date: string;
+  total_employees: number;
+  present_count: number;
+  absent_count: number;
+  wfh_count: number;
+  leave_count: number;
+  employee_details: {
+    employeeUuid: string;
+    employeeId: string;
+    employee: string;
+    date: string;
+    checkIn: string;
+    checkOut: string;
+    hours: number;
+    workMode: string;
+    status: "Present" | "Absent" | "WFH" | "On Leave";
+    remarks: string;
+  }[];
+  status: string;
+  submitted_at: string;
 };
 
 type AttendanceSetting = {
@@ -52,105 +75,7 @@ interface AttendanceManagerProps {
   holidayCalendars: HolidayCalendar[];
   canManageAttendanceSettings: boolean;
   globalAttendanceSetting: AttendanceSetting | null;
-}
-
-type HRDecision = "present" | "absent" | "half_day";
-
-type AttendanceLogWithDecision = AttendanceLog & {
-  hr_decision_by?: string | null;
-  hr_decision_at?: string | null;
-  hr_decision_reason?: string | null;
-};
-
-function getTimeInMinutes(value: string): number {
-  const [hours, minutes] = value.slice(0, 5).split(":").map(Number);
-  return hours * 60 + minutes;
-}
-
-function getISTDateAtMinutes(date: string, minutes: number): number {
-  const [year, month, day] = date.split("-").map(Number);
-  return Date.UTC(year, month - 1, day, 0, minutes - 330);
-}
-
-function getHRRemarkAvailability({
-  employee,
-  attendanceDate,
-  projects,
-  approvedLeaves,
-  now,
-}: {
-  employee: Employee;
-  attendanceDate: string;
-  projects: Project[];
-  approvedLeaves: ApprovedLeaveForAttendance[];
-  now: number;
-}): { available: boolean; message: string } {
-  const employeeLeaves = approvedLeaves.filter(
-    (leave) =>
-      leave.employee_id === employee.id &&
-      leave.start_date <= attendanceDate &&
-      leave.end_date >= attendanceDate
-  );
-
-  if (employeeLeaves.length > 1) {
-    return {
-      available: false,
-      message: "Overlapping approved leave requires HR review.",
-    };
-  }
-
-  const leave = employeeLeaves[0];
-
-  if (leave) {
-    const validHalfDay =
-      leave.is_half_day === true &&
-      leave.start_date === attendanceDate &&
-      leave.end_date === attendanceDate &&
-      Number(leave.total_days) === 0.5 &&
-      ["first_half", "second_half"].includes(
-        leave.leave_duration ?? ""
-      );
-
-    if (!validHalfDay) {
-      return {
-        available: false,
-        message: "Approved leave requires review.",
-      };
-    }
-  }
-
-  const project =
-    projects.find((item) => item.id === employee.project_id) ??
-    employee.project;
-
-
-  const shiftStart = project?.shift_start_time || "09:00";
-  const shiftEnd = project?.shift_end_time || "18:00";
-
-  const startMinutes = getTimeInMinutes(shiftStart);
-  let endMinutes = getTimeInMinutes(shiftEnd);
-
-  if (endMinutes <= startMinutes) {
-    endMinutes += 1440;
-  }
-
-  let thresholdMinutes = startMinutes + 180;
-
-  if (leave?.leave_duration === "first_half") {
-    const shiftDuration = endMinutes - startMinutes;
-    thresholdMinutes =
-      startMinutes + Math.floor(shiftDuration / 2) + 180;
-  }
-
-  const thresholdTime = getISTDateAtMinutes(
-    attendanceDate,
-    thresholdMinutes
-  );
-
-  return {
-    available: now >= thresholdTime,
-    message: "HR remark becomes available after the 3-hour threshold.",
-  };
+  dailyAttendanceReports: DailyAttendanceReport[];
 }
 
 function formatTime(value?: string | null) {
@@ -162,27 +87,81 @@ function formatTime(value?: string | null) {
   });
 }
 
+function formatDuration(
+  checkIn?: string | null,
+  checkOut?: string | null
+) {
+  if (!checkIn || !checkOut) return "—";
+
+  const start = new Date(checkIn).getTime();
+  const end = new Date(checkOut).getTime();
+
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) {
+    return "—";
+  }
+
+  const totalSeconds = Math.floor((end - start) / 1000);
+
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+
+  return [
+    String(hours).padStart(2, "0"),
+    String(minutes).padStart(2, "0"),
+    String(seconds).padStart(2, "0"),
+  ].join(":");
+}
+
+/**
+ * Determines the final attendance status using both system attendance
+ * and the reporting manager's submitted attendance report.
+ *
+ * Only three final statuses are returned:
+ * Present, Absent, Pending Manager Report.
+ */
+function getFinalAttendanceStatus(
+  log: AttendanceLog | undefined,
+  managerStatus:
+    | DailyAttendanceReport["employee_details"][number]["status"]
+    | null
+): "Present" | "Absent" | "Pending Manager Report" {
+  // Approved regularization always takes priority.
+  if (log?.is_regularized) {
+    return "Present";
+  }
+
+  // System attendance must be Present.
+  // Half Day, Absent, and Unpunched are treated as Absent.
+  if (!log || log.status !== "present") {
+    return "Absent";
+  }
+
+  // System Present, but manager has not submitted a report.
+  if (!managerStatus) {
+    return "Pending Manager Report";
+  }
+
+  // Both system and manager must confirm Present.
+  if (managerStatus === "Present") {
+    return "Present";
+  }
+
+  // Manager reported Absent, WFH, or On Leave.
+  return "Absent";
+}
+
 export default function AttendanceManager({
   logs: initialLogs,
   employees,
   projects,
-  approvedLeaves,
   attendanceSettings,
   canManageAttendanceSettings,
   globalAttendanceSetting,
+  dailyAttendanceReports,
 }: AttendanceManagerProps) {
-  const router = useRouter();
-  const [currentTime, setCurrentTime] = useState(() => Date.now());
   const [showAttendanceSettings, setShowAttendanceSettings] =
     useState(false);
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setCurrentTime(Date.now());
-    }, 30000);
-
-    return () => clearInterval(timer);
-  }, []);
 
   const [selectedDate, setSelectedDate] = useState<string>(
     new Date().toISOString().split("T")[0]
@@ -213,20 +192,6 @@ export default function AttendanceManager({
   >({});
 
   const [settingsSuccess, setSettingsSuccess] = useState<
-    Record<string, string>
-  >({});
-
-  const [decisionReasons, setDecisionReasons] = useState<
-    Record<string, string>
-  >({});
-
-  const [savingEmployee, setSavingEmployee] = useState<string | null>(null);
-
-  const [decisionErrors, setDecisionErrors] = useState<
-    Record<string, string>
-  >({});
-
-  const [decisionSuccess, setDecisionSuccess] = useState<
     Record<string, string>
   >({});
 
@@ -421,79 +386,38 @@ export default function AttendanceManager({
       (log) =>
         log.employee_id === empId &&
         log.attendance_date === selectedDate
-    ) as AttendanceLogWithDecision | undefined;
+    );
   };
 
-  const saveHRDecision = async (
-    employeeId: string,
-    status: HRDecision
-  ) => {
-    const reason = decisionReasons[employeeId]?.trim() || "";
+  // Only submitted reports are authoritative for the Reporting Manager column.
+  // Match by the employee table UUID stored as employeeUuid in employee_details.
+  const getManagerAttendanceForEmployee = (empId: string) => {
+    const matchingReports = dailyAttendanceReports
+      .filter(
+        (report) =>
+          report.attendance_date === selectedDate &&
+          report.status === "submitted" &&
+          Array.isArray(report.employee_details) &&
+          report.employee_details.some(
+            (detail) => detail.employeeUuid === empId
+          )
+      )
+      .sort(
+        (a, b) =>
+          new Date(b.submitted_at).getTime() -
+          new Date(a.submitted_at).getTime()
+      );
 
-    if (!reason) {
-      setDecisionErrors((prev) => ({
-        ...prev,
-        [employeeId]: "Please enter a reason before saving.",
-      }));
-      return;
-    }
+    const report = matchingReports[0];
 
-    if (reason.length > 1000) {
-      setDecisionErrors((prev) => ({
-        ...prev,
-        [employeeId]: "Reason cannot exceed 1000 characters.",
-      }));
-      return;
-    }
-
-    setSavingEmployee(employeeId);
-    setDecisionErrors((prev) => ({ ...prev, [employeeId]: "" }));
-    setDecisionSuccess((prev) => ({ ...prev, [employeeId]: "" }));
-
-    try {
-      const response = await fetch("/api/attendance/hr-decision", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          employeeId,
-          attendanceDate: selectedDate,
-          status,
-          reason,
-        }),
-      });
-
-      const result = await response.json();
-
-      if (!response.ok) {
-        throw new Error(
-          result.error || "Unable to save attendance decision."
-        );
-      }
-
-      setDecisionSuccess((prev) => ({
-        ...prev,
-        [employeeId]: "Decision saved successfully.",
-      }));
-
-      setDecisionReasons((prev) => ({
-        ...prev,
-        [employeeId]: "",
-      }));
-
-      router.refresh();
-    } catch (error) {
-      setDecisionErrors((prev) => ({
-        ...prev,
-        [employeeId]:
-          error instanceof Error
-            ? error.message
-            : "Unable to save the decision.",
-      }));
-    } finally {
-      setSavingEmployee(null);
-    }
+    return (
+      report?.employee_details.find(
+        (detail) => detail.employeeUuid === empId
+      ) ?? null
+    );
   };
 
+  // Employee list filters.
   const filteredEmployees = employees.filter((emp) => {
     const query = searchTerm.trim().toLowerCase();
 
@@ -504,23 +428,20 @@ export default function AttendanceManager({
       emp.employee_id.toLowerCase().includes(query);
 
     const log = getLogForEmployee(emp.id);
+    const managerAttendance = getManagerAttendanceForEmployee(emp.id);
+    const finalStatus = getFinalAttendanceStatus(
+      log,
+      managerAttendance?.status ?? null
+    );
 
     let matchesStatus = true;
 
     if (statusFilter === "present") {
-      matchesStatus =
-        !!log && (log.status === "present" || log.is_regularized);
-    } else if (statusFilter === "late") {
-      matchesStatus = !!log && log.is_late && !log.is_regularized;
-    } else if (statusFilter === "half_day") {
-      matchesStatus =
-        !!log && log.status === "half_day" && !log.is_regularized;
+      matchesStatus = finalStatus === "Present";
     } else if (statusFilter === "absent") {
-      matchesStatus =
-        !log ||
-        (!log.is_regularized &&
-          log.status !== "present" &&
-          log.status !== "half_day");
+      matchesStatus = finalStatus === "Absent";
+    } else if (statusFilter === "pending_manager_report") {
+      matchesStatus = finalStatus === "Pending Manager Report";
     }
 
     const matchesClient =
@@ -531,22 +452,29 @@ export default function AttendanceManager({
     return matchesSearch && matchesStatus && matchesClient;
   });
 
-  const presentCount = employees.filter((employee) => {
-    const log = getLogForEmployee(employee.id);
-    return log && (log.status === "present" || log.is_regularized);
-  }).length;
+  // Summary cards use the exact same final-status calculation as the table.
+  const finalStatusCounts = employees.reduce(
+    (counts, employee) => {
+      const log = getLogForEmployee(employee.id);
+      const managerAttendance = getManagerAttendanceForEmployee(employee.id);
+      const finalStatus = getFinalAttendanceStatus(
+        log,
+        managerAttendance?.status ?? null
+      );
 
-  const lateCount = employees.filter((employee) => {
-    const log = getLogForEmployee(employee.id);
-    return log && log.is_late && !log.is_regularized;
-  }).length;
+      counts[finalStatus] += 1;
+      return counts;
+    },
+    {
+      Present: 0,
+      Absent: 0,
+      "Pending Manager Report": 0,
+    } as Record<"Present" | "Absent" | "Pending Manager Report", number>
+  );
 
-  const halfDayCount = employees.filter((employee) => {
-    const log = getLogForEmployee(employee.id);
-    return log && log.status === "half_day" && !log.is_regularized;
-  }).length;
-
-  const absentCount = employees.length - presentCount - halfDayCount;
+  const presentCount = finalStatusCounts.Present;
+  const absentCount = finalStatusCounts.Absent;
+  const pendingManagerReportCount = finalStatusCounts["Pending Manager Report"];
 
   const employeesForSettings = employees.filter((emp) => {
     const query = settingsSearch.trim().toLowerCase();
@@ -605,58 +533,63 @@ export default function AttendanceManager({
         </div>
       </section>
 
-      {/* Summary */}
-      <section className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+      {/* Final Attendance Summary */}
+      <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         {[
           {
+            filter: "present",
             label: "Present",
             count: presentCount,
-            description: "Present or regularized",
+            description: "Final attendance confirmed",
             icon: CheckCircle2,
             color: "emerald",
           },
           {
-            label: "Late Check-ins",
-            count: lateCount,
-            description: "After grace period",
-            icon: Timer,
-            color: "orange",
+            filter: "absent",
+            label: "Absent",
+            count: absentCount,
+            description: "Final attendance marked absent",
+            icon: X,
+            color: "rose",
           },
           {
-            label: "Half Days",
-            count: halfDayCount,
-            description: "Half-day attendance",
+            filter: "pending_manager_report",
+            label: "Pending Manager Report",
+            count: pendingManagerReportCount,
+            description: "Awaiting manager submission",
             icon: Clock,
             color: "amber",
-          },
-          {
-            label: "Absent / Unpunched",
-            count: absentCount,
-            description: "Not present or half day",
-            icon: AlertCircle,
-            color: "rose",
           },
         ].map((item) => {
           const Icon = item.icon;
 
           const colorClasses: Record<string, string> = {
             emerald: "bg-emerald-50 text-emerald-600",
-            orange: "bg-orange-50 text-orange-600",
-            amber: "bg-amber-50 text-amber-600",
             rose: "bg-rose-50 text-rose-600",
+            amber: "bg-amber-50 text-amber-600",
           };
 
           const numberClasses: Record<string, string> = {
             emerald: "text-emerald-700",
-            orange: "text-orange-700",
-            amber: "text-amber-700",
             rose: "text-rose-700",
+            amber: "text-amber-700",
           };
 
           return (
-            <div
-              key={item.label}
-              className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:shadow-md sm:p-5"
+            <button
+              key={item.filter}
+              type="button"
+              onClick={() =>
+                setStatusFilter((current) =>
+                  current === item.filter ? "all" : item.filter
+                )
+              }
+              aria-pressed={statusFilter === item.filter}
+              className={`w-full rounded-2xl border p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md sm:p-5 ${
+                statusFilter === item.filter
+                  ? "border-indigo-400 bg-indigo-50/70 ring-2 ring-indigo-100"
+                  : "border-slate-200 bg-white"
+              }`}
             >
               <div className="flex items-center justify-between gap-2">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-xs">
@@ -678,7 +611,7 @@ export default function AttendanceManager({
               <p className="mt-1 text-[10px] text-slate-400">
                 {item.description}
               </p>
-            </div>
+            </button>
           );
         })}
       </section>
@@ -1017,7 +950,6 @@ export default function AttendanceManager({
         </section>
       )}
 
-
       {/* Employee Attendance Table */}
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-col gap-4 border-b border-slate-100 p-5">
@@ -1027,7 +959,7 @@ export default function AttendanceManager({
                 Employee Attendance
               </h3>
               <p className="mt-1 text-[11px] text-slate-500">
-                Attendance records and HR decisions for the selected date.
+                Employee clock-in, clock-out and attendance status for the selected date.
               </p>
             </div>
 
@@ -1056,6 +988,7 @@ export default function AttendanceManager({
                 className="w-full appearance-none rounded-xl border border-slate-200 bg-white py-2.5 pl-9 pr-8 text-xs font-medium text-slate-700 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
               >
                 <option value="all">All Clients / Vendors</option>
+
                 {Array.from(
                   new Set(
                     employees
@@ -1072,6 +1005,7 @@ export default function AttendanceManager({
                     </option>
                   ))}
               </select>
+
               <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             </div>
 
@@ -1081,19 +1015,19 @@ export default function AttendanceManager({
                 onChange={(e) => setStatusFilter(e.target.value)}
                 className="w-full appearance-none rounded-xl border border-slate-200 bg-white px-3 py-2.5 pr-8 text-xs font-medium text-slate-700 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
               >
-                <option value="all">All Statuses</option>
+                <option value="all">All Final Statuses</option>
                 <option value="present">Present</option>
-                <option value="late">Late</option>
-                <option value="half_day">Half Day</option>
                 <option value="absent">Absent</option>
+                <option value="pending_manager_report">Pending Manager Report</option>
               </select>
+
               <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             </div>
           </div>
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1250px] text-left text-xs text-slate-600">
+          <table className="w-full min-w-[1000px] text-left text-xs text-slate-600">
             <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
               <tr>
                 <th className="px-4 py-3.5">Employee</th>
@@ -1103,8 +1037,11 @@ export default function AttendanceManager({
                 <th className="px-4 py-3.5">Check-In</th>
                 <th className="px-4 py-3.5">Check-Out</th>
                 <th className="px-4 py-3.5">Total Worked</th>
-                <th className="px-4 py-3.5">Status</th>
-                <th className="min-w-[280px] px-4 py-3.5">HR Decision</th>
+                <th className="px-4 py-3.5">System Attendance</th>
+                <th className="px-4 py-3.5">
+                  Reporting Manager Attendance
+                </th>
+                <th className="px-4 py-3.5">Final Attendance Status</th>
               </tr>
             </thead>
 
@@ -1116,13 +1053,33 @@ export default function AttendanceManager({
                   projects.find((item) => item.id === emp.project_id) ??
                   emp.project;
 
-                const hrRemarkAvailability = getHRRemarkAvailability({
-                  employee: emp,
-                  attendanceDate: selectedDate,
-                  projects,
-                  approvedLeaves,
-                  now: currentTime,
-                });
+                const managerAttendance =
+                  getManagerAttendanceForEmployee(emp.id);
+
+                const managerStatus = managerAttendance?.status ?? null;
+
+                const finalStatus = getFinalAttendanceStatus(
+                  log,
+                  managerStatus
+                );
+
+                const managerBadgeClass =
+                  managerStatus === "Present"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                    : managerStatus === "Absent"
+                      ? "border-rose-200 bg-rose-50 text-rose-700"
+                      : managerStatus === "WFH"
+                        ? "border-sky-200 bg-sky-50 text-sky-700"
+                        : managerStatus === "On Leave"
+                          ? "border-violet-200 bg-violet-50 text-violet-700"
+                          : "border-slate-200 bg-slate-50 text-slate-500";
+
+                const finalBadgeClass =
+                  finalStatus === "Present"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                    : finalStatus === "Pending Manager Report"
+                      ? "border-orange-200 bg-orange-50 text-orange-700"
+                      : "border-rose-200 bg-rose-50 text-rose-700";
 
                 return (
                   <tr
@@ -1138,7 +1095,7 @@ export default function AttendanceManager({
                               alt={`${emp.first_name ?? ""} ${emp.last_name ?? ""}`}
                               width={40}
                               height={40}
-                              className="w-full h-full object-cover"
+                              className="h-full w-full object-cover"
                             />
                           ) : (
                             <div className="flex h-full w-full items-center justify-center bg-indigo-600 text-[10px] font-bold text-white">
@@ -1165,10 +1122,15 @@ export default function AttendanceManager({
 
                     <td className="px-4 py-3.5">
                       <span className="block font-semibold text-slate-800">
-                        {emp.company_name || "Not Assigned"}
+                        {emp.client_type === "outsource"
+                          ? emp.company_name || "Not Assigned"
+                          : "In-House"}
                       </span>
+
                       <span className="text-[10px] text-slate-400">
-                        {project?.client_country || "—"}
+                        {emp.client_type === "outsource"
+                          ? project?.client_country || "—"
+                          : "Internal"}
                       </span>
                     </td>
 
@@ -1191,133 +1153,66 @@ export default function AttendanceManager({
                     </td>
 
                     <td className="px-4 py-3.5 font-mono font-medium">
-                      {log?.total_hours ? `${log.total_hours} hrs` : "—"}
+                      {formatDuration(
+                        log?.check_in_time,
+                        log?.check_out_time
+                      )}
                     </td>
 
+                    {/* System Attendance */}
                     <td className="px-4 py-3.5">
                       {log?.is_regularized ? (
                         <span className="inline-flex whitespace-nowrap rounded-full border border-blue-200 bg-blue-50 px-2.5 py-1 text-[9px] font-bold uppercase text-blue-700">
                           Regularized Present
                         </span>
                       ) : log?.status === "present" ? (
-                        log.is_late ? (
-                          <span className="inline-flex whitespace-nowrap rounded-full border border-orange-200 bg-orange-50 px-2.5 py-1 text-[9px] font-bold uppercase text-orange-700">
-                            Present · Late
-                          </span>
-                        ) : (
-                          <span className="inline-flex whitespace-nowrap rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[9px] font-bold uppercase text-emerald-700">
-                            Present
-                          </span>
-                        )
+                        <span className="inline-flex whitespace-nowrap rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[9px] font-bold uppercase text-emerald-700">
+                          Present
+                        </span>
                       ) : log?.status === "half_day" ? (
                         <span className="inline-flex whitespace-nowrap rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[9px] font-bold uppercase text-amber-700">
                           Half Day
                         </span>
+                      ) : log?.check_in_time ? (
+                        <span className="inline-flex whitespace-nowrap rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 text-[9px] font-bold uppercase text-sky-700">
+                          Swiped
+                        </span>
                       ) : (
                         <span className="inline-flex whitespace-nowrap rounded-full border border-rose-200 bg-rose-50 px-2.5 py-1 text-[9px] font-bold uppercase text-rose-700">
-                          Absent / Unpunched
+                          Unswiped
                         </span>
                       )}
                     </td>
 
-                    <td className="min-w-[280px] px-4 py-3.5">
-                      {!hrRemarkAvailability.available ? (
-                        <span className="text-[10px] leading-relaxed text-slate-400">
-                          {hrRemarkAvailability.message}
-                        </span>
-                      ) : log?.hr_decision_by ? (
-                        <div className="space-y-1.5">
-                          <span className="inline-flex rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[9px] font-bold uppercase text-indigo-700">
-                            HR Decision Saved
-                          </span>
-
-                          <p className="text-[10px] leading-relaxed text-slate-600">
-                            {log.hr_decision_reason}
-                          </p>
-
-                          {log.hr_decision_at && (
-                            <p className="text-[10px] text-slate-400">
-                              {new Date(
-                                log.hr_decision_at
-                              ).toLocaleString("en-IN")}
-                            </p>
-                          )}
-                        </div>
-                      ) : log?.check_in_time || log?.is_regularized ? (
-                        <span className="text-[10px] text-slate-400">
-                          Punch / regularization recorded
+                    {/* Reporting Manager Attendance */}
+                    <td className="px-4 py-3.5">
+                      {managerStatus ? (
+                        <span
+                          title={managerAttendance?.remarks || undefined}
+                          className={`inline-flex whitespace-nowrap rounded-full border px-2.5 py-1 text-[9px] font-bold uppercase ${managerBadgeClass}`}
+                        >
+                          {managerStatus}
                         </span>
                       ) : (
-                        <div className="min-w-[250px] space-y-2">
-                          <textarea
-                            value={decisionReasons[emp.id] || ""}
-                            onChange={(e) =>
-                              setDecisionReasons((prev) => ({
-                                ...prev,
-                                [emp.id]: e.target.value,
-                              }))
-                            }
-                            placeholder="Enter mandatory HR reason..."
-                            maxLength={1000}
-                            rows={2}
-                            disabled={savingEmployee === emp.id}
-                            className="w-full resize-y rounded-lg border border-slate-200 p-2.5 text-xs outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-100"
-                          />
-
-                          <div className="flex flex-wrap gap-1.5">
-                            <button
-                              type="button"
-                              disabled={savingEmployee === emp.id}
-                              onClick={() =>
-                                saveHRDecision(emp.id, "present")
-                              }
-                              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[10px] font-bold text-white transition hover:bg-emerald-700 disabled:opacity-50"
-                            >
-                              Present
-                            </button>
-
-                            <button
-                              type="button"
-                              disabled={savingEmployee === emp.id}
-                              onClick={() =>
-                                saveHRDecision(emp.id, "absent")
-                              }
-                              className="rounded-lg bg-rose-600 px-3 py-1.5 text-[10px] font-bold text-white transition hover:bg-rose-700 disabled:opacity-50"
-                            >
-                              Absent
-                            </button>
-
-                            <button
-                              type="button"
-                              disabled={savingEmployee === emp.id}
-                              onClick={() =>
-                                saveHRDecision(emp.id, "half_day")
-                              }
-                              className="rounded-lg bg-amber-500 px-3 py-1.5 text-[10px] font-bold text-white transition hover:bg-amber-600 disabled:opacity-50"
-                            >
-                              Half Day
-                            </button>
-                          </div>
-
-                          {savingEmployee === emp.id && (
-                            <p className="text-[10px] font-semibold text-indigo-600">
-                              Saving decision...
-                            </p>
-                          )}
-
-                          {decisionErrors[emp.id] && (
-                            <p className="text-[10px] text-rose-600">
-                              {decisionErrors[emp.id]}
-                            </p>
-                          )}
-
-                          {decisionSuccess[emp.id] && (
-                            <p className="text-[10px] text-emerald-600">
-                              {decisionSuccess[emp.id]}
-                            </p>
-                          )}
-                        </div>
+                        <span className="text-[10px] text-slate-400">
+                          Not Submitted
+                        </span>
                       )}
+
+                      {managerAttendance?.workMode && (
+                        <span className="mt-1 block text-[10px] text-slate-400">
+                          {managerAttendance.workMode}
+                        </span>
+                      )}
+                    </td>
+
+                    {/* Final Attendance Status */}
+                    <td className="px-4 py-3.5">
+                      <span
+                        className={`inline-flex whitespace-nowrap rounded-full border px-2.5 py-1 text-[9px] font-bold uppercase ${finalBadgeClass}`}
+                      >
+                        {finalStatus}
+                      </span>
                     </td>
                   </tr>
                 );
@@ -1325,10 +1220,7 @@ export default function AttendanceManager({
 
               {filteredEmployees.length === 0 && (
                 <tr>
-                  <td
-                    colSpan={9}
-                    className="px-4 py-12 text-center"
-                  >
+                  <td colSpan={10} className="px-4 py-12 text-center">
                     <Users className="mx-auto h-7 w-7 text-slate-300" />
                     <p className="mt-2 text-xs font-semibold text-slate-600">
                       No employees found

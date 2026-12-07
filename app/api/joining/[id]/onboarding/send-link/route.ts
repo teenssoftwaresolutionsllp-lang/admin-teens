@@ -1,4 +1,3 @@
-
 import { NextResponse } from "next/server";
 import {
   createHash,
@@ -6,7 +5,10 @@ import {
   randomUUID,
 } from "node:crypto";
 import { Resend } from "resend";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+import {
+  createClient,
+  createAdminClient,
+} from "@/lib/supabase-server";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -31,6 +33,10 @@ type RpcAdminClient = {
   }>;
 };
 
+type GenerationResult = {
+  new_token_id?: string;
+  previous_token_id?: string | null;
+};
 
 function responseError(message: string, status: number) {
   return NextResponse.json(
@@ -56,8 +62,6 @@ function escapeHtml(value: string) {
   });
 }
 
-
-
 async function rollbackTokenGeneration(
   admin: AdminClient,
   candidateId: string,
@@ -66,6 +70,7 @@ async function rollbackTokenGeneration(
   previousTokenId: string | null
 ) {
   const rpcAdmin = admin as unknown as RpcAdminClient;
+
   const { error } = await rpcAdmin.rpc(
     "rollback_candidate_onboarding_link_generation",
     {
@@ -155,7 +160,16 @@ export async function POST(
     }
 
     const body = await request.json().catch(() => ({}));
+
     const correctionMode = body?.correctionMode === true;
+    const resendExpiredMode = body?.resendExpiredMode === true;
+
+    if (correctionMode && resendExpiredMode) {
+      return responseError(
+        "Correction resend and expired-link resend cannot be requested together.",
+        400
+      );
+    }
 
     const { admin, user, role } = auth;
 
@@ -178,7 +192,9 @@ export async function POST(
       .eq("id", candidateId)
       .maybeSingle();
 
-    if (candidateError) throw candidateError;
+    if (candidateError) {
+      throw candidateError;
+    }
 
     if (!candidate) {
       return responseError("Joining candidate not found.", 404);
@@ -233,10 +249,20 @@ export async function POST(
           409
         );
       }
+    } else if (resendExpiredMode) {
+      if (
+        candidate.onboarding_status !== "link_sent" &&
+        candidate.onboarding_status !== "in_progress"
+      ) {
+        return responseError(
+          "An expired initial onboarding link can only be resent when the candidate is at the link-sent or in-progress stage.",
+          409
+        );
+      }
     } else if (
-        candidate.onboarding_status !== "not_started" &&
-        candidate.onboarding_status !== "draft" &&
-        candidate.onboarding_status !== "link_sent"
+      candidate.onboarding_status !== "not_started" &&
+      candidate.onboarding_status !== "draft" &&
+      candidate.onboarding_status !== "link_sent"
     ) {
       return responseError(
         "The initial onboarding link cannot be sent in the candidate's current status.",
@@ -252,7 +278,9 @@ export async function POST(
       .eq("candidate_id", candidateId)
       .maybeSingle();
 
-    if (submissionError) throw submissionError;
+    if (submissionError) {
+      throw submissionError;
+    }
 
     if (!submission || submission.status !== "draft") {
       return responseError(
@@ -261,25 +289,79 @@ export async function POST(
       );
     }
 
-    // 5. Retrieve HR correction instructions.
-    let correctionInstructions = "";
-
-    if (correctionMode) {
-      const { data: correctionEvent, error: correctionEventError } =
+    // 5. Verify that the last successfully sent initial link has expired.
+    if (resendExpiredMode) {
+      const { data: previousLinkEvent, error: previousLinkError } =
         await admin
           .from("joining_onboarding_events")
-          .select("id, submission_id, event_details")
+          .select("id, event_details, created_at")
           .eq("candidate_id", candidateId)
           .eq("submission_id", submission.id)
-          .eq("event_type", "onboarding_corrections_requested")
+          .in("event_type", [
+            "onboarding_link_sent",
+            "onboarding_expired_link_resent",
+          ])
           .order("created_at", { ascending: false })
           .limit(1)
           .maybeSingle();
 
-      if (correctionEventError) throw correctionEventError;
+      if (previousLinkError) {
+        throw previousLinkError;
+      }
+
+      const eventDetails = previousLinkEvent?.event_details as
+        | Record<string, unknown>
+        | null;
+
+      const previousExpiry = eventDetails?.expires_at;
+
+      const expiryTimestamp =
+        typeof previousExpiry === "string"
+          ? Date.parse(previousExpiry)
+          : NaN;
+
+      if (!Number.isFinite(expiryTimestamp)) {
+        return responseError(
+          "The previous onboarding link expiry could not be verified. HR must review the onboarding event history.",
+          409
+        );
+      }
+
+      if (expiryTimestamp > Date.now()) {
+        return responseError(
+          "The current onboarding link has not expired yet. HR can resend it after its expiry.",
+          409
+        );
+      }
+    }
+
+    // 6. Retrieve HR correction instructions.
+    let correctionInstructions = "";
+
+    if (correctionMode) {
+      const {
+        data: correctionEvent,
+        error: correctionEventError,
+      } = await admin
+        .from("joining_onboarding_events")
+        .select("id, submission_id, event_details")
+        .eq("candidate_id", candidateId)
+        .eq("submission_id", submission.id)
+        .eq("event_type", "onboarding_corrections_requested")
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (correctionEventError) {
+        throw correctionEventError;
+      }
+
+      const correctionDetails = correctionEvent?.event_details as
+        | Record<string, unknown>
+        | null;
 
       correctionInstructions = String(
-        correctionEvent?.event_details?.instructions || ""
+        correctionDetails?.instructions || ""
       ).trim();
 
       if (!correctionInstructions) {
@@ -290,7 +372,7 @@ export async function POST(
       }
     }
 
-    // 6. Validate email configuration.
+    // 7. Validate email configuration.
     const apiKey = process.env.RESEND_API_KEY;
     const fromEmail = process.env.RESEND_FROM_EMAIL;
     const configuredBaseUrl = process.env.APP_BASE_URL;
@@ -326,7 +408,7 @@ export async function POST(
       );
     }
 
-    // 7. Generate a secure token bound to this submission.
+    // 8. Generate a secure token bound to this submission.
     const rawToken = randomBytes(32).toString("hex");
 
     const tokenHash = createHash("sha256")
@@ -337,19 +419,26 @@ export async function POST(
     const nowIso = now.toISOString();
 
     const expiresAt = new Date(
-      now.getTime() + TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000
+      now.getTime() +
+        TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000
     ).toISOString();
 
-    const onboardingUrl = new URL("/candidate-onboarding", baseUrl);
+    const onboardingUrl = new URL(
+      "/candidate-onboarding",
+      baseUrl
+    );
+
     onboardingUrl.searchParams.set("token", rawToken);
 
-    // 8. Atomically replace the previous token and claim a generation lock.
+    // 9. Atomically replace the previous token and claim a generation lock.
     const generationLockId = randomUUID();
+
+    const rpcAdmin = admin as unknown as RpcAdminClient;
 
     const {
       data: generationData,
       error: generationError,
-    } = await (admin as unknown as RpcAdminClient).rpc(
+    } = await rpcAdmin.rpc(
       "begin_candidate_onboarding_link_generation",
       {
         p_candidate_id: candidateId,
@@ -369,7 +458,9 @@ export async function POST(
 
       if (
         generationError.code === "55P03" ||
-        generationError.message?.includes("being generated concurrently")
+        generationError.message?.includes(
+          "being generated concurrently"
+        )
       ) {
         return responseError(
           "An onboarding link is being generated concurrently. Please refresh and try again.",
@@ -389,9 +480,11 @@ export async function POST(
       throw generationError;
     }
 
-    const generation = Array.isArray(generationData)
-      ? generationData[0]
-      : generationData;
+    const generation = (
+      Array.isArray(generationData)
+        ? generationData[0]
+        : generationData
+    ) as GenerationResult | null;
 
     if (!generation?.new_token_id) {
       throw new Error(
@@ -400,16 +493,19 @@ export async function POST(
     }
 
     const tokenRecord = {
-      id: generation.new_token_id as string,
+      id: generation.new_token_id,
     };
 
     const previousTokenId =
-      (generation.previous_token_id as string | null) || null;
+      generation.previous_token_id || null;
 
-    // 9. Update candidate link timestamp.
+    // 10. Update candidate link timestamp.
+    // Preserve link_sent or in_progress during an expired-link resend.
     const targetStatus = correctionMode
       ? "correction_required"
-      : "link_sent";
+      : resendExpiredMode
+        ? candidate.onboarding_status
+        : "link_sent";
 
     let candidateUpdate = admin
       .from("joining_candidates")
@@ -435,8 +531,12 @@ export async function POST(
       );
     }
 
-    const { data: updatedCandidate, error: updateError } =
-      await candidateUpdate.select("id").maybeSingle();
+    const {
+      data: updatedCandidate,
+      error: updateError,
+    } = await candidateUpdate
+      .select("id")
+      .maybeSingle();
 
     if (updateError || !updatedCandidate) {
       await rollbackTokenGeneration(
@@ -447,7 +547,9 @@ export async function POST(
         previousTokenId
       );
 
-      if (updateError) throw updateError;
+      if (updateError) {
+        throw updateError;
+      }
 
       return responseError(
         "Candidate details changed while generating the link. Refresh and try again.",
@@ -455,7 +557,7 @@ export async function POST(
       );
     }
 
-    // 10. Prepare email.
+    // 11. Prepare email.
     const resend = new Resend(apiKey);
 
     const fullName =
@@ -467,53 +569,37 @@ export async function POST(
 
     const subject = correctionMode
       ? "Action Required: Correct Your Employee Onboarding Details - TEENS SOFTWARE SOLUTIONS LLP"
-      : "Complete Your Employee Onboarding - TEENS SOFTWARE SOLUTIONS LLP";
+      : resendExpiredMode
+        ? "Your New Employee Onboarding Link - TEENS SOFTWARE SOLUTIONS LLP"
+        : "Complete Your Employee Onboarding - TEENS SOFTWARE SOLUTIONS LLP";
 
-    const text = correctionMode
-      ? [
-          `Dear ${fullName || "Candidate"},`,
-          "",
-          "HR has reviewed your onboarding submission and requires a few corrections.",
-          "",
-          "Please review the following instructions:",
-          correctionInstructions,
-          "",
-          "Use the secure link below to update your onboarding details and resubmit:",
-          onboardingUrl.toString(),
-          "",
-          `This link expires in ${TOKEN_EXPIRY_DAYS} days.`,
-          "Please do not share this link with anyone.",
-          "",
-          "Your previously submitted information has been retained. Please review and update the requested details.",
-          "",
-          "Regards,",
-          "HR Team",
-          "TEENS SOFTWARE SOLUTIONS LLP",
-          "Hyderabad, Telangana, India",
-        ].join("\n")
-      : [
-          `Dear ${fullName || "Candidate"},`,
-          "",
-          "Congratulations on accepting your offer!",
-          "",
-          "Please complete your employee onboarding using the secure link below:",
-          "",
-          onboardingUrl.toString(),
-          "",
-          `This link expires in ${TOKEN_EXPIRY_DAYS} days.`,
-          "Please do not share this link with anyone.",
-          "",
-          "You can use this link to submit your personal details and required documents.",
-          "Your employee account will only be created after HR completes verification and formally adds you to Employee Master Data.",
-          "",
-          "Regards,",
-          "HR Team",
-          "TEENS SOFTWARE SOLUTIONS LLP",
-          "Hyderabad, Telangana, India",
-        ].join("\n");
+    let text: string;
+    let html: string;
 
-    const html = correctionMode
-      ? `
+    if (correctionMode) {
+      text = [
+        `Dear ${fullName || "Candidate"},`,
+        "",
+        "HR has reviewed your onboarding submission and requires a few corrections.",
+        "",
+        "Please review the following instructions:",
+        correctionInstructions,
+        "",
+        "Use the secure link below to update your onboarding details and resubmit:",
+        onboardingUrl.toString(),
+        "",
+        `This link expires in ${TOKEN_EXPIRY_DAYS} days.`,
+        "Please do not share this link with anyone.",
+        "",
+        "Your previously submitted information has been retained. Please review and update the requested details.",
+        "",
+        "Regards,",
+        "HR Team",
+        "TEENS SOFTWARE SOLUTIONS LLP",
+        "Hyderabad, Telangana, India",
+      ].join("\n");
+
+      html = `
         <div style="font-family: Arial, Helvetica, sans-serif; color: #222; line-height: 1.6; max-width: 600px; margin: 0 auto; padding: 24px;">
           <h2 style="color: #b45309;">Corrections Required for Your Onboarding</h2>
           <p>Dear ${safeName},</p>
@@ -532,8 +618,71 @@ export async function POST(
           <p>Your previous submission has been retained. Your employee account will only be created after HR verifies your onboarding and formally adds you to Employee Master Data.</p>
           <p>Regards,<br />HR Team<br />TEENS SOFTWARE SOLUTIONS LLP<br />Hyderabad, Telangana, India</p>
         </div>
-      `
-      : `
+      `;
+    } else if (resendExpiredMode) {
+      text = [
+        `Dear ${fullName || "Candidate"},`,
+        "",
+        "Your previous employee onboarding link has expired.",
+        "",
+        "HR has generated a new secure onboarding link for you.",
+        "",
+        "Please use the new link below to continue your onboarding:",
+        onboardingUrl.toString(),
+        "",
+        `This new link expires in ${TOKEN_EXPIRY_DAYS} days.`,
+        "Please do not use or share any previous onboarding link.",
+        "",
+        "Your saved onboarding draft has been retained. Please continue completing your details and uploading the required documents.",
+        "",
+        "Your employee account will only be created after HR verifies your onboarding and formally adds you to Employee Master Data.",
+        "",
+        "Regards,",
+        "HR Team",
+        "TEENS SOFTWARE SOLUTIONS LLP",
+        "Hyderabad, Telangana, India",
+      ].join("\n");
+
+      html = `
+        <div style="font-family: Arial, Helvetica, sans-serif; color: #222; line-height: 1.6; max-width: 600px; margin: 0 auto; padding: 24px;">
+          <h2 style="color: #1f2937;">Your New Employee Onboarding Link</h2>
+          <p>Dear ${safeName},</p>
+          <p>Your previous employee onboarding link has expired.</p>
+          <p>HR has generated a new secure onboarding link for you. Please use the link below to continue your onboarding.</p>
+          <p style="margin: 28px 0;">
+            <a href="${safeUrl}" style="display: inline-block; background: #1d4ed8; color: #ffffff; text-decoration: none; padding: 12px 22px; border-radius: 6px; font-weight: bold;">
+              Continue Onboarding
+            </a>
+          </p>
+          <p><strong>Important:</strong> This new link expires in ${TOKEN_EXPIRY_DAYS} days. Please do not use or share any previous onboarding link.</p>
+          <p>Your saved onboarding draft has been retained. Your employee account and portal access will only be created after HR verifies your onboarding and formally adds you to Employee Master Data.</p>
+          <p>If you have questions, please contact the HR team.</p>
+          <p>Regards,<br />HR Team<br />TEENS SOFTWARE SOLUTIONS LLP<br />Hyderabad, Telangana, India</p>
+        </div>
+      `;
+    } else {
+      text = [
+        `Dear ${fullName || "Candidate"},`,
+        "",
+        "Congratulations on accepting your offer!",
+        "",
+        "Please complete your employee onboarding using the secure link below:",
+        "",
+        onboardingUrl.toString(),
+        "",
+        `This link expires in ${TOKEN_EXPIRY_DAYS} days.`,
+        "Please do not share this link with anyone.",
+        "",
+        "You can use this link to submit your personal details and required documents.",
+        "Your employee account will only be created after HR completes verification and formally adds you to Employee Master Data.",
+        "",
+        "Regards,",
+        "HR Team",
+        "TEENS SOFTWARE SOLUTIONS LLP",
+        "Hyderabad, Telangana, India",
+      ].join("\n");
+
+      html = `
         <div style="font-family: Arial, Helvetica, sans-serif; color: #222; line-height: 1.6; max-width: 600px; margin: 0 auto; padding: 24px;">
           <h2 style="color: #1f2937;">Complete Your Employee Onboarding</h2>
           <p>Dear ${safeName},</p>
@@ -550,28 +699,40 @@ export async function POST(
           <p>Regards,<br />HR Team<br />TEENS SOFTWARE SOLUTIONS LLP<br />Hyderabad, Telangana, India</p>
         </div>
       `;
+    }
 
-    // 11. Create an audit record before attempting email delivery.
-    const { data: sendAttemptEvent, error: sendAttemptAuditError } =
-      await admin
-        .from("joining_onboarding_events")
-        .insert({
-          candidate_id: candidateId,
-          submission_id: submission.id,
-          actor_type: role,
-          actor_user_id: user.id,
-          event_type: correctionMode
-            ? "onboarding_correction_link_send_started"
-            : "onboarding_link_send_started",
-          event_details: {
-            token_id: tokenRecord.id,
-            expires_at: expiresAt,
-            submission_version: submission.version,
-            recipient,
-          },
-        })
-        .select("id")
-        .single();
+    // 12. Create an audit record before attempting email delivery.
+    const startedEventType = correctionMode
+      ? "onboarding_correction_link_send_started"
+      : resendExpiredMode
+        ? "onboarding_expired_link_resend_started"
+        : "onboarding_link_send_started";
+
+    const {
+      data: sendAttemptEvent,
+      error: sendAttemptAuditError,
+    } = await admin
+      .from("joining_onboarding_events")
+      .insert({
+        candidate_id: candidateId,
+        submission_id: submission.id,
+        actor_type: role,
+        actor_user_id: user.id,
+        event_type: startedEventType,
+        event_details: {
+          token_id: tokenRecord.id,
+          expires_at: expiresAt,
+          submission_version: submission.version,
+          recipient,
+          resend_mode: correctionMode
+            ? "correction"
+            : resendExpiredMode
+              ? "expired_link"
+              : "initial",
+        },
+      })
+      .select("id")
+      .single();
 
     if (sendAttemptAuditError || !sendAttemptEvent) {
       console.error(
@@ -603,8 +764,10 @@ export async function POST(
       );
     }
 
-    // 12. Send email.
-    let emailResult: Awaited<ReturnType<typeof resend.emails.send>>;
+    // 13. Send email.
+    let emailResult: Awaited<
+      ReturnType<typeof resend.emails.send>
+    >;
 
     try {
       emailResult = await resend.emails.send({
@@ -616,8 +779,8 @@ export async function POST(
       });
     } catch (sendError) {
       // A network exception can leave delivery uncertain.
-      // Retain the new token and lock temporarily to avoid immediate
-      // duplicate sends. The lock expires after 10 minutes.
+      // Keep the new token and generation lock temporarily to avoid
+      // immediate duplicate sends.
       console.error(
         "[Onboarding Link] Email outcome could not be confirmed:",
         sendError
@@ -625,7 +788,9 @@ export async function POST(
 
       const unknownEventType = correctionMode
         ? "onboarding_correction_link_send_outcome_unknown"
-        : "onboarding_link_send_outcome_unknown";
+        : resendExpiredMode
+          ? "onboarding_expired_link_resend_outcome_unknown"
+          : "onboarding_link_send_outcome_unknown";
 
       const { error: unknownAuditError } = await admin
         .from("joining_onboarding_events")
@@ -636,7 +801,8 @@ export async function POST(
             expires_at: expiresAt,
             submission_version: submission.version,
             recipient,
-            reason: "The email provider outcome could not be confirmed.",
+            reason:
+              "The email provider outcome could not be confirmed.",
           },
         })
         .eq("id", sendAttemptEvent.id)
@@ -656,7 +822,7 @@ export async function POST(
       );
     }
 
-    // 13. Handle a definite email-provider error.
+    // 14. Handle a definite email-provider error.
     if (emailResult.error) {
       console.error(
         "[Onboarding Link] Resend delivery failed:",
@@ -671,7 +837,9 @@ export async function POST(
         previousTokenId
       );
 
-      const { error: statusRollbackError } = await admin
+      const {
+        error: statusRollbackError,
+      } = await admin
         .from("joining_candidates")
         .update({
           onboarding_status: candidate.onboarding_status,
@@ -690,7 +858,9 @@ export async function POST(
 
       const failedEventType = correctionMode
         ? "onboarding_correction_link_email_failed"
-        : "onboarding_link_email_failed";
+        : resendExpiredMode
+          ? "onboarding_expired_link_resend_failed"
+          : "onboarding_link_email_failed";
 
       const { error: failedAuditError } = await admin
         .from("joining_onboarding_events")
@@ -717,15 +887,19 @@ export async function POST(
       return responseError(
         correctionMode
           ? "The correction email could not be sent. Please try again."
-          : "The onboarding email could not be sent. Please try again.",
+          : resendExpiredMode
+            ? "The replacement onboarding email could not be sent. Please try again."
+            : "The onboarding email could not be sent. Please try again.",
         502
       );
     }
 
-    // 14. Update the same audit record after successful delivery.
+    // 15. Update the same audit record after successful delivery.
     const successEventType = correctionMode
       ? "onboarding_correction_link_sent"
-      : "onboarding_link_sent";
+      : resendExpiredMode
+        ? "onboarding_expired_link_resent"
+        : "onboarding_link_sent";
 
     const { error: successAuditError } = await admin
       .from("joining_onboarding_events")
@@ -736,6 +910,11 @@ export async function POST(
           expires_at: expiresAt,
           submission_version: submission.version,
           recipient,
+          resend_mode: correctionMode
+            ? "correction"
+            : resendExpiredMode
+              ? "expired_link"
+              : "initial",
         },
       })
       .eq("id", sendAttemptEvent.id)
@@ -744,7 +923,7 @@ export async function POST(
 
     if (successAuditError) {
       // Email was sent. Do not tell HR to resend and risk duplicates.
-      // Retain the lock temporarily until the audit is reconciled.
+      // Keep the lock temporarily until the audit is reconciled.
       console.error(
         "[Onboarding Link] Successful delivery audit update failed:",
         successAuditError
@@ -766,8 +945,8 @@ export async function POST(
       );
     }
 
-    // 15. Release the generation lock after confirmed delivery and audit.
-    const { error: finishError } = await (admin as unknown as RpcAdminClient).rpc(
+    // 16. Release the generation lock after confirmed delivery and audit.
+    const { error: finishError } = await rpcAdmin.rpc(
       "finish_candidate_onboarding_link_generation",
       {
         p_candidate_id: candidateId,
@@ -787,7 +966,9 @@ export async function POST(
         success: true,
         message: correctionMode
           ? "Correction link sent successfully."
-          : "Onboarding link sent successfully.",
+          : resendExpiredMode
+            ? "A new onboarding link has been sent successfully."
+            : "Onboarding link sent successfully.",
         expiresAt,
         onboardingStatus: targetStatus,
         previousLinksRevoked: true,

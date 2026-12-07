@@ -137,6 +137,10 @@ export interface Employee {
   blood_group?: string | null;
   marital_status?: "single" | "married" | "divorced" | "widowed" | null;
 
+  mother_name?: string | null;
+  father_name?: string | null;
+  nominee_name?: string | null;
+
   //doc
   documents?: EmployeeDocument[];
 
@@ -225,6 +229,7 @@ export interface Employee {
   bank_name?: string | null;
   bank_account_number?: string | null;
   ifsc_code?: string | null;
+  bank_account_holder_name?: string | null;
 
   pan_number?: string | null;
   aadhar_number?: string | null;
@@ -289,6 +294,10 @@ export interface Employee {
   notice_period_days?: number | null;
   resignation_date?: string | null;
   notice_status?: string | null;
+  early_release_date?: string | null;
+  early_release_reason?: string | null;
+  early_release_by?: string | null;
+  early_release_recorded_at?: string | null;
 
   // ==============================
   // Timestamps
@@ -372,6 +381,8 @@ export interface AttendanceRegularization {
   reviewed_at?: string | null;
   created_at: string;
   employee?: Employee;
+  submitted_by?: string | null;
+  submitted_by_employee?: Employee | null;
 }
 
 export type WfhRequestStatus = "pending" | "approved" | "rejected";

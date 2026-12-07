@@ -19,11 +19,11 @@ import {
   LayoutGrid,
   List,
   Sparkles,
-  Users,
   Award,
   CalendarRange,
   History,
   Send,
+  AlertCircle,
 } from "lucide-react";
 
 export type MovedCandidate = {
@@ -114,6 +114,65 @@ function getInitials(firstName?: string | null, lastName?: string | null) {
   return (f + l).toUpperCase() || "EC";
 }
 
+function getOnboardingBadge(candidate: MovedCandidate) {
+  const status = String(candidate.onboarding_status || "")
+    .trim()
+    .toLowerCase();
+
+  if (status === "verified" || candidate.onboarding_verified_at) {
+    return {
+      label: "Verified",
+      className: "bg-emerald-50 text-emerald-700 border-emerald-200",
+      Icon: CheckCircle2,
+    };
+  }
+
+  switch (status) {
+    case "link_sent":
+      return {
+        label: "Link Sent",
+        className: "bg-blue-50 text-blue-700 border-blue-200",
+        Icon: Send,
+      };
+
+    case "in_progress":
+      return {
+        label: "In Progress",
+        className: "bg-amber-50 text-amber-700 border-amber-200",
+        Icon: Clock,
+      };
+
+    case "submitted":
+      return {
+        label: "Submitted",
+        className: "bg-indigo-50 text-indigo-700 border-indigo-200",
+        Icon: FileText,
+      };
+
+    case "correction_required":
+      return {
+        label: "Correction Required",
+        className: "bg-orange-50 text-orange-700 border-orange-200",
+        Icon: AlertCircle,
+      };
+
+    case "not_started":
+    case "":
+      return {
+        label: "Not Sent",
+        className: "bg-slate-100 text-slate-600 border-slate-200",
+        Icon: Clock,
+      };
+
+    default:
+      return {
+        label: "Not Sent",
+        className: "bg-slate-100 text-slate-600 border-slate-200",
+        Icon: Clock,
+      };
+  }
+}
+
 function getTodayStr() {
   const now = new Date();
   const year = now.getFullYear();
@@ -176,30 +235,47 @@ export default function MovedCandidatesQueue({
     return Array.from(set).sort();
   }, [candidates]);
 
-  // Overall metric counts
+  // Overall onboarding-link status counts
   const metrics = useMemo(() => {
     const total = candidates.length;
     let verified = 0;
     let inProgress = 0;
+    let linkSent = 0;
     let notStarted = 0;
+    let correctionRequired = 0;
     let letterSent = 0;
 
-    candidates.forEach((c) => {
-      const status = c.onboarding_status || "not_started";
-      if (status === "verified" || c.onboarding_verified_at) {
+    candidates.forEach((candidate) => {
+      const status = String(candidate.onboarding_status || "")
+        .trim()
+        .toLowerCase();
+
+      if (status === "verified" || candidate.onboarding_verified_at) {
         verified++;
-      } else if (status === "in_progress" || status === "submitted") {
+      } else if (status === "in_progress") {
         inProgress++;
-      } else {
+      } else if (status === "link_sent") {
+        linkSent++;
+      } else if (status === "correction_required") {
+        correctionRequired++;
+      } else if (status === "not_started" || status === "") {
         notStarted++;
       }
 
-      if (c.joining_letter_sent_at || c.status === "joining_letter_sent") {
+      if (candidate.joining_letter_sent_at || candidate.status === "joining_letter_sent") {
         letterSent++;
       }
     });
 
-    return { total, verified, inProgress, notStarted, letterSent };
+    return {
+      total,
+      verified,
+      inProgress,
+      linkSent,
+      notStarted,
+      correctionRequired,
+      letterSent,
+    };
   }, [candidates]);
 
   // Filtered and sorted candidate list
@@ -281,18 +357,15 @@ export default function MovedCandidatesQueue({
           return false;
         }
 
-        // Onboarding status filter
+        // Onboarding link status filter
         if (selectedOnboardingStatus !== "all") {
-          const currentStatus = c.onboarding_status || "not_started";
-          if (selectedOnboardingStatus === "verified") {
-            if (currentStatus !== "verified" && !c.onboarding_verified_at) return false;
-          } else if (selectedOnboardingStatus === "in_progress") {
-            if (currentStatus !== "in_progress" && currentStatus !== "submitted") return false;
-          } else if (selectedOnboardingStatus === "submitted") {
-            if (currentStatus !== "submitted") return false;
-          } else if (selectedOnboardingStatus === "not_started") {
-            if (currentStatus !== "not_started" && currentStatus !== "") return false;
-          }
+          const currentStatus = String(c.onboarding_status || "")
+            .trim()
+            .toLowerCase();
+          const isVerified = currentStatus === "verified" || Boolean(c.onboarding_verified_at);
+          const normalizedStatus = isVerified ? "verified" : currentStatus || "not_started";
+
+          if (normalizedStatus !== selectedOnboardingStatus) return false;
         }
 
         // Joining Date filter
@@ -405,34 +478,77 @@ export default function MovedCandidatesQueue({
   return (
     <div className="space-y-6">
       {/* 1. Header & KPI Metric Cards (Clickable Filters) */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {/* Total Moved */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        {/* Genrate LINK */}
         <button
           type="button"
-          onClick={() => setSelectedOnboardingStatus("all")}
+          onClick={() =>
+            setSelectedOnboardingStatus(
+              selectedOnboardingStatus === "not_started" ? "all" : "not_started"
+            )
+          }
           className={`relative overflow-hidden rounded-2xl border p-4 text-left shadow-xs transition-all hover:-translate-y-0.5 hover:shadow-md cursor-pointer ${
-            selectedOnboardingStatus === "all"
-              ? "border-indigo-400 bg-gradient-to-br from-indigo-100/90 via-white to-indigo-50/60 ring-2 ring-indigo-500 shadow-md"
-              : "border-indigo-100 bg-gradient-to-br from-indigo-50/70 via-white to-indigo-50/30 hover:border-indigo-300"
+            selectedOnboardingStatus === "not_started"
+              ? "border-slate-400 bg-gradient-to-br from-slate-200/90 via-white to-slate-100/60 ring-2 ring-slate-600 shadow-md"
+              : "border-slate-200 bg-gradient-to-br from-slate-50 via-white to-slate-50/50 hover:border-slate-300"
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-indigo-700">
-              Total In Queue
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-600">
+              Link Not Sent
             </span>
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs">
-              <Users className="h-4 w-4" />
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-600 text-white shadow-xs">
+              <Sparkles className="h-4 w-4" />
             </div>
           </div>
           <p className="mt-2 text-2xl sm:text-3xl font-extrabold text-slate-900">
-            {metrics.total}
+            {metrics.notStarted}
+          </p>
+
+          <div className="mt-1 flex items-center justify-between">
+            <span className="text-xs text-slate-500 font-medium truncate">
+              Candidate onboarding link has not been sent
+            </span>
+            {selectedOnboardingStatus === "not_started" && (
+              <span className="shrink-0 rounded-full bg-slate-700 px-2 py-0.5 text-[10px] font-bold text-white">
+                Active
+              </span>
+            )}
+          </div>
+        </button>
+
+
+        {/* Onboarding In Progress */}
+        <button
+          type="button"
+          onClick={() =>
+            setSelectedOnboardingStatus(
+              selectedOnboardingStatus === "in_progress" ? "all" : "in_progress"
+            )
+          }
+          className={`relative overflow-hidden rounded-2xl border p-4 text-left shadow-xs transition-all hover:-translate-y-0.5 hover:shadow-md cursor-pointer ${
+            selectedOnboardingStatus === "in_progress"
+              ? "border-amber-400 bg-gradient-to-br from-amber-100/90 via-white to-amber-50/60 ring-2 ring-amber-500 shadow-md"
+              : "border-amber-100 bg-gradient-to-br from-amber-50/70 via-white to-amber-50/30 hover:border-amber-300"
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wider text-amber-700">
+              In Progress / Review
+            </span>
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500 text-white shadow-xs">
+              <Clock className="h-4 w-4" />
+            </div>
+          </div>
+          <p className="mt-2 text-2xl sm:text-3xl font-extrabold text-slate-900">
+            {metrics.inProgress}
           </p>
           <div className="mt-1 flex items-center justify-between">
-            <span className="text-xs text-indigo-600/80 font-medium truncate">
-              Accepted offer & moved to Add Emp
+            <span className="text-xs text-amber-600/80 font-medium truncate">
+              Awaiting candidate or HR review
             </span>
-            {selectedOnboardingStatus === "all" && (
-              <span className="shrink-0 rounded-full bg-indigo-600 px-2 py-0.5 text-[10px] font-bold text-white">
+            {selectedOnboardingStatus === "in_progress" && (
+              <span className="shrink-0 rounded-full bg-amber-600 px-2 py-0.5 text-[10px] font-bold text-white">
                 Active
               </span>
             )}
@@ -476,79 +592,6 @@ export default function MovedCandidatesQueue({
           </div>
         </button>
 
-        {/* Onboarding In Progress */}
-        <button
-          type="button"
-          onClick={() =>
-            setSelectedOnboardingStatus(
-              selectedOnboardingStatus === "in_progress" ? "all" : "in_progress"
-            )
-          }
-          className={`relative overflow-hidden rounded-2xl border p-4 text-left shadow-xs transition-all hover:-translate-y-0.5 hover:shadow-md cursor-pointer ${
-            selectedOnboardingStatus === "in_progress"
-              ? "border-amber-400 bg-gradient-to-br from-amber-100/90 via-white to-amber-50/60 ring-2 ring-amber-500 shadow-md"
-              : "border-amber-100 bg-gradient-to-br from-amber-50/70 via-white to-amber-50/30 hover:border-amber-300"
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-amber-700">
-              In Progress / Review
-            </span>
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500 text-white shadow-xs">
-              <Clock className="h-4 w-4" />
-            </div>
-          </div>
-          <p className="mt-2 text-2xl sm:text-3xl font-extrabold text-slate-900">
-            {metrics.inProgress}
-          </p>
-          <div className="mt-1 flex items-center justify-between">
-            <span className="text-xs text-amber-600/80 font-medium truncate">
-              Awaiting candidate or HR review
-            </span>
-            {selectedOnboardingStatus === "in_progress" && (
-              <span className="shrink-0 rounded-full bg-amber-600 px-2 py-0.5 text-[10px] font-bold text-white">
-                Active
-              </span>
-            )}
-          </div>
-        </button>
-
-        {/* Pending Onboarding */}
-        <button
-          type="button"
-          onClick={() =>
-            setSelectedOnboardingStatus(
-              selectedOnboardingStatus === "not_started" ? "all" : "not_started"
-            )
-          }
-          className={`relative overflow-hidden rounded-2xl border p-4 text-left shadow-xs transition-all hover:-translate-y-0.5 hover:shadow-md cursor-pointer ${
-            selectedOnboardingStatus === "not_started"
-              ? "border-slate-400 bg-gradient-to-br from-slate-200/90 via-white to-slate-100/60 ring-2 ring-slate-600 shadow-md"
-              : "border-slate-200 bg-gradient-to-br from-slate-50 via-white to-slate-50/50 hover:border-slate-300"
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-600">
-              Awaiting Onboarding
-            </span>
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-600 text-white shadow-xs">
-              <Sparkles className="h-4 w-4" />
-            </div>
-          </div>
-          <p className="mt-2 text-2xl sm:text-3xl font-extrabold text-slate-900">
-            {metrics.notStarted}
-          </p>
-          <div className="mt-1 flex items-center justify-between">
-            <span className="text-xs text-slate-500 font-medium truncate">
-              Onboarding link not yet completed
-            </span>
-            {selectedOnboardingStatus === "not_started" && (
-              <span className="shrink-0 rounded-full bg-slate-700 px-2 py-0.5 text-[10px] font-bold text-white">
-                Active
-              </span>
-            )}
-          </div>
-        </button>
       </div>
 
       {/* 2. Search & Filters Panel */}
@@ -581,8 +624,11 @@ export default function MovedCandidatesQueue({
             {[
               { id: "all", label: "All Statuses", count: candidates.length },
               { id: "verified", label: "Verified", count: metrics.verified },
+              { id: "link_sent", label: "Link Sent", count: metrics.linkSent },
               { id: "in_progress", label: "In Progress", count: metrics.inProgress },
-              { id: "not_started", label: "Not Started", count: metrics.notStarted },
+              // { id: "submitted", label: "Submitted", count: metrics.submitted },
+              { id: "correction_required", label: "Correction Required", count: metrics.correctionRequired },
+              { id: "not_started", label: "Not Sent", count: metrics.notStarted },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -888,13 +934,7 @@ export default function MovedCandidatesQueue({
                 .filter(Boolean)
                 .join(" ") || "Unnamed Candidate";
 
-              const isVerified =
-                candidate.onboarding_status === "verified" ||
-                Boolean(candidate.onboarding_verified_at);
-
-              const isInProgress =
-                candidate.onboarding_status === "in_progress" ||
-                candidate.onboarding_status === "submitted";
+              const onboardingBadge = getOnboardingBadge(candidate);
 
               const targetUrl = `/dashboard/employees/add?candidateId=${encodeURIComponent(
                 candidate.id
@@ -926,22 +966,13 @@ export default function MovedCandidatesQueue({
                         </div>
                       </div>
 
-                      {/* Onboarding status badge */}
-                      {isVerified ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 border border-emerald-200 shrink-0">
-                          <CheckCircle2 className="h-3 w-3" />
-                          Verified
-                        </span>
-                      ) : isInProgress ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700 border border-amber-200 shrink-0">
-                          <Clock className="h-3 w-3" />
-                          In Review
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600 border border-slate-200 shrink-0">
-                          Not Started
-                        </span>
-                      )}
+                      {/* Candidate onboarding link status */}
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold shrink-0 ${onboardingBadge.className}`}
+                      >
+                        <onboardingBadge.Icon className="h-3 w-3" />
+                        {onboardingBadge.label}
+                      </span>
                     </div>
 
                     {/* Department, Employment Type & Experience Tags */}
@@ -1056,13 +1087,7 @@ export default function MovedCandidatesQueue({
                       .filter(Boolean)
                       .join(" ") || "Unnamed Candidate";
 
-                    const isVerified =
-                      candidate.onboarding_status === "verified" ||
-                      Boolean(candidate.onboarding_verified_at);
-
-                    const isInProgress =
-                      candidate.onboarding_status === "in_progress" ||
-                      candidate.onboarding_status === "submitted";
+                    const onboardingBadge = getOnboardingBadge(candidate);
 
                     const targetUrl = `/dashboard/employees/add?candidateId=${encodeURIComponent(
                       candidate.id
@@ -1123,23 +1148,14 @@ export default function MovedCandidatesQueue({
                           {formatCurrency(candidate.annual_ctc)}
                         </td>
 
-                        {/* Onboarding Status */}
+                        {/* Onboarding Link Status */}
                         <td className="py-3.5 px-3 whitespace-nowrap">
-                          {isVerified ? (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 border border-emerald-200">
-                              <CheckCircle2 className="h-3 w-3" />
-                              Verified
-                            </span>
-                          ) : isInProgress ? (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700 border border-amber-200">
-                              <Clock className="h-3 w-3" />
-                              In Review
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600 border border-slate-200">
-                              Not Started
-                            </span>
-                          )}
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${onboardingBadge.className}`}
+                          >
+                            <onboardingBadge.Icon className="h-3 w-3" />
+                            {onboardingBadge.label}
+                          </span>
                         </td>
 
                         {/* Action */}

@@ -1,9 +1,9 @@
-
 "use client";
 
 import Image from "next/image";
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
+import { useAppRouter } from "@/components/NavigationLoadingProvider";
 import { useEffect, useState } from "react";
 import type { ElementType } from "react";
 
@@ -58,7 +58,7 @@ export default function Sidebar({
   designation,
 }: SidebarProps) {
   const pathname = usePathname();
-  const router = useRouter();
+  const router = useAppRouter();
   const searchParams = useSearchParams();
 
   const [isCollapsed, setIsCollapsed] = useState(false);
@@ -184,6 +184,12 @@ export default function Sidebar({
           roles: ["ceo", "hr"],
         },
         {
+          name: "Assign Reporting Manager",
+          href: "/dashboard/employees/reporting-managers",
+          icon: UserCheck,
+          roles: ["ceo", "hr"],
+        },
+        {
           name: "Joining",
           href: "/dashboard/employees?status=joining",
           icon: UserPlus,
@@ -228,14 +234,6 @@ export default function Sidebar({
         // },
       ],
     },
-
-    {
-      name: "Add Employee",
-      href: "/dashboard/employees/add",
-      icon: UserPlus,
-      roles: ["hr"],
-    },
-
     {
       name: "Approval Hub",
       icon: CheckSquare,
@@ -280,13 +278,6 @@ export default function Sidebar({
       name: "Leave Management",
       href: "/dashboard/leaves",
       icon: CalendarDays,
-      roles: ["ceo", "hr"],
-    },
-
-    {
-      name: "Events",
-      href: "/dashboard/events",
-      icon: CalendarHeart,
       roles: ["ceo", "hr"],
     },
 

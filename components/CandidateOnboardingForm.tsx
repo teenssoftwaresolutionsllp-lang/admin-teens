@@ -60,6 +60,11 @@ type OnboardingData = {
 
 type FormValues = {
   personalDetails: {
+    nameAsPerAadhaar: string;
+    gender: string;
+    motherFullName: string;
+    fatherFullName: string;
+    nomineeFullName: string;
     dateOfBirth: string;
     bloodGroup: string;
     maritalStatus: string;
@@ -77,6 +82,7 @@ type FormValues = {
   };
 
   bankDetails: {
+    accountHolderName: string;
     bankName: string;
     bankAccountNumber: string;
     bankIfsc: string;
@@ -231,6 +237,16 @@ const EXPERIENCE_DOCUMENTS = [
     required: true,
   },
   {
+    type: "bank_statement",
+    label: "Bank Statements",
+    required: true,
+  },
+  {
+    type: "form_16",
+    label: "Form 16",
+    required: true,
+  },
+  {
     type: "appraisal_letter",
     label: "Appraisal Letter (Optional)",
     required: false,
@@ -254,6 +270,11 @@ function createEmptyEmployment(): EmploymentHistoryItem {
 function emptyForm(): FormValues {
   return {
     personalDetails: {
+      nameAsPerAadhaar: "",
+      gender: "",
+      motherFullName: "",
+      fatherFullName: "",
+      nomineeFullName: "",
       dateOfBirth: "",
       bloodGroup: "",
       maritalStatus: "",
@@ -271,6 +292,7 @@ function emptyForm(): FormValues {
     },
 
     bankDetails: {
+      accountHolderName: "",
       bankName: "",
       bankAccountNumber: "",
       bankIfsc: "",
@@ -354,12 +376,12 @@ function emptyForm(): FormValues {
       employmentHistory: [],
     },
 
-    emergencyContacts: [],
+    emergencyContacts: [{ name: "", relation: "", phone: "" }],
   };
 }
 
 
-function validateFinalSubmission(form: FormValues): string | null {
+function validateFinalSubmission(form: FormValues, intermediateQualification: "12th" | "Diploma"): string | null {
   const personal = form.personalDetails;
   const address = form.addressDetails;
   const bank = form.bankDetails;
@@ -503,6 +525,10 @@ function validateFinalSubmission(form: FormValues): string | null {
     }
   }
 
+  if (!form.personalDetails.nameAsPerAadhaar.trim()) return "Please enter your full name as per Aadhaar.";
+  if (!form.personalDetails.gender.trim()) return "Please select your gender.";
+  if (!form.bankDetails.accountHolderName.trim()) return "Please enter your full name as per bank account.";
+
   // 10th standard is the minimum required education record.
   const tenthFields = [
     ["10th School Name", education.tenthSchoolName],
@@ -510,6 +536,7 @@ function validateFinalSubmission(form: FormValues): string | null {
     ["10th Year of Passing", education.tenthYearOfPassing],
     ["10th Result Type", education.tenthResultType],
     ["10th Result", education.tenthResult],
+    ["10th Total Marks / Scale", education.tenthResultTotal],
   ];
 
   for (const [label, value] of tenthFields) {
@@ -520,6 +547,36 @@ function validateFinalSubmission(form: FormValues): string | null {
 
   if (!/^\d{4}$/.test(education.tenthYearOfPassing.trim())) {
     return "Please enter a valid 4-digit 10th Year of Passing.";
+  }
+
+  // The candidate must complete the qualification selected in the dropdown.
+  const selectedIntermediateFields = intermediateQualification === "12th"
+    ? [education.twelfthInstitution, education.twelfthBoard, education.twelfthStream, education.twelfthYearOfPassing, education.twelfthResultType, education.twelfthResult]
+    : [education.diplomaCourse, education.diplomaAuthority, education.diplomaInstitution, education.diplomaSpecialization, education.diplomaYearOfPassing, education.diplomaResultType, education.diplomaResult, education.diplomaResultTotal];
+  const selectedIntermediateLabels = intermediateQualification === "12th"
+    ? ["12th School / College Name", "12th Board", "12th Stream", "12th Year of Passing", "12th Result Type", "12th Result"]
+    : ["Diploma Course", "Diploma Board / Authority", "Diploma Institution Name", "Diploma Specialization", "Diploma Year of Passing", "Diploma Result Type", "Diploma Result", "Diploma Total Marks / Scale"];
+  for (let index = 0; index < selectedIntermediateFields.length; index++) {
+    if (!selectedIntermediateFields[index].trim()) {
+      return `Please complete ${selectedIntermediateLabels[index]}.`;
+    }
+  }
+
+  // UG (Undergraduate) details are mandatory.
+  const ugFields: Array<[string, string]> = [
+    ["College Name", education.graduationInstitution],
+    ["University", education.graduationUniversity],
+    ["Degree / Course", education.graduationCourse],
+    ["Specialization", education.graduationSpecialization],
+    ["Year of Passing", education.graduationYearOfPassing],
+    ["Result Type", education.graduationResultType],
+    ["Result", education.graduationResult],
+  ];
+  for (const [label, value] of ugFields) {
+    if (!value.trim()) return `Please complete ${label} in UG (Undergraduate).`;
+  }
+  if (!/^\d{4}$/.test(education.graduationYearOfPassing.trim())) {
+    return "Please enter a valid Year of Passing in UG (Undergraduate).";
   }
 
   // If a higher qualification is started, require all its details.
@@ -605,6 +662,25 @@ function validateFinalSubmission(form: FormValues): string | null {
     }
   }
 
+  for (let index = 0; index < form.previousEmploymentDetails.employmentHistory.length; index++) {
+    const employer = form.previousEmploymentDetails.employmentHistory[index];
+    const requiredFields: Array<[string, string]> = [
+      ["Previous Company Name", employer.previousCompanyName],
+      ["Designation / Job Title", employer.previousDesignation],
+      ["Employment Start Date", employer.employmentStartDate],
+      ["Employment End Date", employer.employmentEndDate],
+      ["Reference Person Name", employer.referencePersonName],
+      ["Reference Person Designation", employer.referencePersonDesignation],
+      ["Reference Official Email", employer.referenceOfficialEmail],
+    ];
+    for (const [label, value] of requiredFields) {
+      if (!value.trim()) return `Please complete ${label} for Previous Employer ${index + 1}.`;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(employer.referenceOfficialEmail.trim())) {
+      return `Please enter a valid Reference Official Email for Previous Employer ${index + 1}.`;
+    }
+  }
+
   return null;
 }
 
@@ -633,7 +709,9 @@ function readSection<T extends Record<string, string>>(
 }
 
 function readContacts(value: unknown): Contact[] {
-  if (!Array.isArray(value)) return [];
+  if (!Array.isArray(value) || value.length === 0) {
+    return [{ name: "", relation: "", phone: "" }];
+  }
 
   return value.slice(0, 3).map((item) => ({
     name: readString(item?.name),
@@ -768,7 +846,6 @@ function Field({
         value={value}
         maxLength={maxLength}
         max={max}
-        required={required}
         onChange={(event) => onChange(event.target.value)}
         className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
       />
@@ -782,16 +859,19 @@ function SelectField({
   value,
   onChange,
   options,
+  required = false,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   options: string[];
+  required?: boolean;
 }) {
   return (
     <label className="block">
       <span className="mb-1 block text-sm font-medium text-slate-700">
         {label}
+        {required && <span className="text-red-600"> *</span>}
       </span>
 
       <select
@@ -818,6 +898,8 @@ function EducationResultFields({
   onResultTypeChange,
   onResultChange,
   onResultTotalChange,
+  required = false,
+  totalRequired = false,
 }: {
   resultType: string;
   result: string;
@@ -825,6 +907,8 @@ function EducationResultFields({
   onResultTypeChange: (value: string) => void;
   onResultChange: (value: string) => void;
   onResultTotalChange: (value: string) => void;
+  required?: boolean;
+  totalRequired?: boolean;
 }) {
   const resultLabel =
     resultType === "Percentage"
@@ -851,6 +935,7 @@ function EducationResultFields({
         value={resultType}
         onChange={onResultTypeChange}
         options={["Percentage", "CGPA", "Grade"]}
+        required={required}
       />
 
       <Field
@@ -858,6 +943,7 @@ function EducationResultFields({
         value={result}
         maxLength={30}
         onChange={onResultChange}
+        required={required}
       />
 
       <Field
@@ -865,6 +951,7 @@ function EducationResultFields({
         value={resultTotal}
         maxLength={30}
         onChange={onResultTotalChange}
+        required={totalRequired}
       />
     </>
   );
@@ -960,7 +1047,8 @@ function DocumentUpload({
   return (
     <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-3">
       <p className="text-sm font-semibold text-slate-800">
-        {label}
+        {label.replace(/\s\*$/, "")}
+        {label.trimEnd().endsWith("*") && <span className="text-red-600"> *</span>}
       </p>
 
       <p className="mt-1 break-words text-xs text-slate-500">
@@ -1032,7 +1120,8 @@ function Section({
     <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="mb-4">
         <h2 className="text-lg font-semibold text-slate-900">
-          {title}
+          {title.replace(/\s\*$/, "")}
+          {title.trimEnd().endsWith("*") && <span className="text-red-600"> *</span>}
         </h2>
 
         {description && (
@@ -1053,6 +1142,106 @@ function Section({
       </fieldset>
     </section>
   );
+}
+
+
+
+function calculateEmploymentExperience(
+  startDate: string,
+  endDate: string
+): string {
+  if (!startDate || !endDate) {
+    return "Enter joining and exit dates";
+  }
+
+  const [sy, sm, sd] = startDate.split("-").map(Number);
+  const [ey, em, ed] = endDate.split("-").map(Number);
+
+  const start = new Date(Date.UTC(sy, sm - 1, sd));
+  const end = new Date(Date.UTC(ey, em - 1, ed));
+
+  if (
+    Number.isNaN(start.getTime()) ||
+    Number.isNaN(end.getTime())
+  ) {
+    return "Invalid date";
+  }
+
+  if (end < start) {
+    return "Exit date cannot be before joining date";
+  }
+
+  let years = ey - sy;
+  let months = em - sm;
+
+  if (ed < sd) months--;
+
+  if (months < 0) {
+    years--;
+    months += 12;
+  }
+
+  const result: string[] = [];
+
+  if (years > 0) {
+    result.push(`${years} ${years === 1 ? "Year" : "Years"}`);
+  }
+
+  if (months > 0) {
+    result.push(`${months} ${months === 1 ? "Month" : "Months"}`);
+  }
+
+  if (result.length === 0) {
+    const days = Math.floor(
+      (end.getTime() - start.getTime()) / 86400000
+    );
+    return `${days} ${days === 1 ? "Day" : "Days"}`;
+  }
+
+  return result.join(" ");
+}
+
+function calculateTotalPreviousExperience(
+  employmentHistory: {
+    employmentStartDate: string;
+    employmentEndDate: string;
+  }[]
+): string {
+  let totalMonths = 0;
+
+  employmentHistory.forEach((employment) => {
+    const startDate = employment.employmentStartDate;
+    const endDate = employment.employmentEndDate;
+
+    if (!startDate || !endDate) return;
+
+    const [sy, sm, sd] = startDate.split("-").map(Number);
+    const [ey, em, ed] = endDate.split("-").map(Number);
+
+    const start = new Date(Date.UTC(sy, sm - 1, sd));
+    const end = new Date(Date.UTC(ey, em - 1, ed));
+
+    if (
+      Number.isNaN(start.getTime()) ||
+      Number.isNaN(end.getTime()) ||
+      end < start
+    ) {
+      return;
+    }
+
+    let months = (ey - sy) * 12 + (em - sm);
+
+    if (ed < sd) months--;
+
+    totalMonths += Math.max(0, months);
+  });
+
+  const years = Math.floor(totalMonths / 12);
+  const months = totalMonths % 12;
+
+  return `${years} ${years === 1 ? "Year" : "Years"} ${months} ${
+    months === 1 ? "Month" : "Months"
+  }`;
 }
 
 
@@ -1089,6 +1278,7 @@ export default function CandidateOnboardingForm({
   >({});
 
   const [form, setForm] = useState<FormValues>(emptyForm());
+  const [intermediateQualification, setIntermediateQualification] = useState<"12th" | "Diploma">("12th");
 
   const canEditSection = (sectionKey: string) => {
     if (isSubmitted) return false;
@@ -1206,6 +1396,12 @@ export default function CandidateOnboardingForm({
         }
 
         const defaults = emptyForm();
+        const savedEducation = (data.educationDetails && typeof data.educationDetails === "object")
+          ? data.educationDetails as Record<string, unknown>
+          : {};
+        const savedHasDiploma = ["diplomaCourse", "diplomaAuthority", "diplomaInstitution", "diplomaSpecialization", "diplomaYearOfPassing", "diplomaResultType", "diplomaResult"].some((key) => String(savedEducation[key] ?? "").trim());
+        const savedHasTwelfth = ["twelfthInstitution", "twelfthBoard", "twelfthStream", "twelfthYearOfPassing", "twelfthResultType", "twelfthResult"].some((key) => String(savedEducation[key] ?? "").trim());
+        setIntermediateQualification(savedHasDiploma && !savedHasTwelfth ? "Diploma" : "12th");
 
         setForm({
           personalDetails: readSection(
@@ -1429,10 +1625,83 @@ export default function CandidateOnboardingForm({
     }
     setError("");
     setMessage("");
-    const validationError = validateFinalSubmission(form);
+    const validationError = validateFinalSubmission(form, intermediateQualification);
     if (validationError) {
       setError(validationError);
       return;
+    }
+
+    const hasDocument = (documentType: string, employmentRecordId?: string) =>
+      documents.some((document) =>
+        document.document_type === documentType &&
+        (document.employment_record_id ?? null) === (employmentRecordId ?? null)
+      );
+
+    if (!hasDocument("passport_photo")) {
+      setError("Please upload your mandatory Passport-size Photograph.");
+      return;
+    }
+    if (!hasDocument("aadhaar_card")) {
+      setError("Please upload your mandatory Aadhaar Card.");
+      return;
+    }
+    if (!hasDocument("pan_card")) {
+      setError("Please upload your mandatory PAN Card.");
+      return;
+    }
+    if (!hasDocument("bank_account_proof")) {
+      setError("Please upload your mandatory Bank Account Proof.");
+      return;
+    }
+
+    const hasTwelfth = [form.educationDetails.twelfthInstitution, form.educationDetails.twelfthBoard, form.educationDetails.twelfthStream, form.educationDetails.twelfthYearOfPassing, form.educationDetails.twelfthResultType, form.educationDetails.twelfthResult].every((value) => value.trim());
+    const hasDiploma = [form.educationDetails.diplomaCourse, form.educationDetails.diplomaAuthority, form.educationDetails.diplomaInstitution, form.educationDetails.diplomaSpecialization, form.educationDetails.diplomaYearOfPassing, form.educationDetails.diplomaResultType, form.educationDetails.diplomaResult, form.educationDetails.diplomaResultTotal].every((value) => value.trim());
+    if (intermediateQualification === "12th") {
+      if (!hasTwelfth) {
+        setError("Please complete all 12th Standard details.");
+        return;
+      }
+      if (!hasDocument("education_12th")) {
+        setError("Please upload your 12th Standard Certificate.");
+        return;
+      }
+    } else {
+      if (!hasDiploma) {
+        setError("Please complete all Diploma details.");
+        return;
+      }
+      if (!hasDocument("education_diploma")) {
+        setError("Please upload your Diploma Certificate.");
+        return;
+      }
+    }
+    if (!hasDocument("education_graduation")) {
+      setError("Please upload your mandatory UG Certificate.");
+      return;
+    }
+
+    if (hasPreviousExperience) {
+      const employers = form.previousEmploymentDetails.employmentHistory;
+      if (employers.length === 0) {
+        setError("Please add your previous employment details.");
+        return;
+      }
+      for (let index = 0; index < employers.length; index++) {
+        const employer = employers[index];
+        for (const item of EXPERIENCE_DOCUMENTS.filter((doc) => doc.required)) {
+          if (!hasDocument(item.type, employer.id)) {
+            setError(`Please upload ${item.label} for Previous Employer ${index + 1}.`);
+            return;
+          }
+        }
+        if (index === 0) {
+          const payslips = ["payslip_1", "payslip_2", "payslip_3"].filter((type) => hasDocument(type, employer.id));
+          if (payslips.length < 3) {
+            setError("Please upload at least 3 payslips for your most recent employer.");
+            return;
+          }
+        }
+      }
     }
 
     const confirmed = window.confirm(
@@ -1528,6 +1797,45 @@ export default function CandidateOnboardingForm({
         );
       }
 
+      // Employment documents are registered against an employer ID that
+      // must already exist in the active submission_data JSON. Persist the
+      // latest form (including previousEmploymentDetails.employmentHistory)
+      // before uploading, otherwise the database RPC cannot find that ID.
+      if (employmentRecordId) {
+        const employmentRecord =
+          form.previousEmploymentDetails.employmentHistory.find(
+            (item) => item.id === employmentRecordId
+          );
+
+        if (!employmentRecord || !UUID_REGEX.test(employmentRecordId)) {
+          throw new Error(
+            "The selected previous employment record is invalid. Please refresh the form and try again."
+          );
+        }
+
+        const saveResponse = await fetch(
+          "/api/candidate-onboarding/save",
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            credentials: "same-origin",
+            cache: "no-store",
+            body: JSON.stringify({ data: form }),
+          }
+        );
+
+        const saveResult = await saveResponse.json();
+
+        if (!saveResponse.ok || !saveResult.success) {
+          throw new Error(
+            saveResult.error ||
+              "Unable to save the previous employment details before uploading this document. Please try again."
+          );
+        }
+      }
+
       const body = new FormData();
 
       body.append("file", file);
@@ -1611,12 +1919,13 @@ export default function CandidateOnboardingForm({
   function removeContact(index: number) {
     if (isSubmitted) return;
 
-    setForm((current) => ({
-      ...current,
-      emergencyContacts: current.emergencyContacts.filter(
-        (_, i) => i !== index
-      ),
-    }));
+    setForm((current) => {
+      if (current.emergencyContacts.length <= 1) return current;
+      return {
+        ...current,
+        emergencyContacts: current.emergencyContacts.filter((_, i) => i !== index),
+      };
+    });
   }
 
   if (loading) {
@@ -1649,6 +1958,55 @@ export default function CandidateOnboardingForm({
   }
 
   if (!candidate) return null;
+
+  const has12thDetails = [
+    form.educationDetails.twelfthInstitution,
+    form.educationDetails.twelfthBoard,
+    form.educationDetails.twelfthStream,
+    form.educationDetails.twelfthYearOfPassing,
+    form.educationDetails.twelfthResultType,
+    form.educationDetails.twelfthResult,
+  ].some((value) => value.trim());
+
+  const hasDiplomaDetails = [
+    form.educationDetails.diplomaCourse,
+    form.educationDetails.diplomaAuthority,
+    form.educationDetails.diplomaInstitution,
+    form.educationDetails.diplomaSpecialization,
+    form.educationDetails.diplomaYearOfPassing,
+    form.educationDetails.diplomaResultType,
+    form.educationDetails.diplomaResult,
+    form.educationDetails.diplomaResultTotal,
+  ].some((value) => value.trim());
+
+  const hasGraduationDetails = [
+    form.educationDetails.graduationInstitution,
+    form.educationDetails.graduationUniversity,
+    form.educationDetails.graduationCourse,
+    form.educationDetails.graduationSpecialization,
+    form.educationDetails.graduationYearOfPassing,
+    form.educationDetails.graduationResultType,
+    form.educationDetails.graduationResult,
+  ].some((value) => value.trim());
+
+  const hasPostGraduationDetails = [
+    form.educationDetails.postGraduationInstitution,
+    form.educationDetails.postGraduationUniversity,
+    form.educationDetails.postGraduationCourse,
+    form.educationDetails.postGraduationSpecialization,
+    form.educationDetails.postGraduationYearOfPassing,
+    form.educationDetails.postGraduationResultType,
+    form.educationDetails.postGraduationResult,
+  ].some((value) => value.trim());
+
+  const hasOtherQualificationDetails = [
+    form.educationDetails.otherQualification,
+    form.educationDetails.otherInstitution,
+    form.educationDetails.otherAuthority,
+    form.educationDetails.otherYearOfPassing,
+    form.educationDetails.otherResultType,
+    form.educationDetails.otherResult,
+  ].some((value) => value.trim());
 
   const acceptedOffer =
     submissionData.acceptedOffer &&
@@ -1689,6 +2047,10 @@ export default function CandidateOnboardingForm({
             documents.
         </p>
         </header>
+
+        <p className="mb-4 text-xs text-slate-600">
+          Fields marked <span className="font-semibold text-red-600">*</span> are mandatory.
+        </p>
 
         <div className="mb-6 rounded-xl border border-blue-200 bg-blue-50 p-4">
           <h2 className="font-semibold text-blue-950">
@@ -1833,13 +2195,6 @@ export default function CandidateOnboardingForm({
                 </div>
 
                 <div>
-                  <p className="text-xs text-slate-500">Joining date</p>
-                  <p className="font-medium">
-                    {candidate.joiningDate || "—"}
-                  </p>
-                </div>
-
-                <div>
                   <p className="text-xs text-slate-500">
                     Employment type
                   </p>
@@ -1874,103 +2229,215 @@ export default function CandidateOnboardingForm({
 
             {/* PERSONAL DETAILS */}
 
+
             <Section title="Personal Details" editable={canEditSection("personal")}>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="grid gap-4 sm:grid-cols-2">
-                    <Field
-                        label="Date of birth"
-                        type="date"
-                        value={form.personalDetails.dateOfBirth}
-                        max={(() => {
-                            const today = new Date();
-                            const cutoff = new Date(
-                            today.getFullYear() - 18,
-                            today.getMonth(),
-                            today.getDate()
-                            );
+              {/* Personal Details - 3 Columns */}
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <Field
+                  label="Full Name as per Aadhaar"
+                  value={form.personalDetails.nameAsPerAadhaar}
+                  maxLength={150}
+                  onChange={(value) =>
+                    updateSection("personalDetails", "nameAsPerAadhaar", value)
+                  }
+                  required
+                />
 
-                            return [
-                            cutoff.getFullYear(),
-                            String(cutoff.getMonth() + 1).padStart(2, "0"),
-                            String(cutoff.getDate()).padStart(2, "0"),
-                            ].join("-");
-                        })()}
-                        onChange={(value) =>
-                            updateSection(
-                            "personalDetails",
-                            "dateOfBirth",
-                            value
-                            )
-                        }
-                    />
-                  <label className="block">
-                    <span className="mb-1 block text-sm font-medium text-slate-700">
-                      Blood group
-                    </span>
+                <SelectField
+                  label="Gender"
+                  value={form.personalDetails.gender}
+                  onChange={(value) =>
+                    updateSection("personalDetails", "gender", value)
+                  }
+                  options={["Male", "Female", "Other", "Prefer not to say"]}
+                  required
+                />
 
-                    <select
-                      value={form.personalDetails.bloodGroup}
-                      onChange={(event) =>
-                        updateSection(
-                          "personalDetails",
-                          "bloodGroup",
-                          event.target.value
-                        )
-                      }
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
-                    >
-                      <option value="">Select</option>
+                <Field
+                  label="Date of birth"
+                  type="date"
+                  value={form.personalDetails.dateOfBirth}
+                  max={(() => {
+                    const today = new Date();
+                    const cutoff = new Date(
+                      today.getFullYear() - 18,
+                      today.getMonth(),
+                      today.getDate()
+                    );
 
-                      {[
-                        "A+",
-                        "A-",
-                        "B+",
-                        "B-",
-                        "AB+",
-                        "AB-",
-                        "O+",
-                        "O-",
-                      ].map((value) => (
-                        <option key={value} value={value}>
-                          {value}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                    return [
+                      cutoff.getFullYear(),
+                      String(cutoff.getMonth() + 1).padStart(2, "0"),
+                      String(cutoff.getDate()).padStart(2, "0"),
+                    ].join("-");
+                  })()}
+                  onChange={(value) =>
+                    updateSection("personalDetails", "dateOfBirth", value)
+                  }
+                  required
+                />
 
-                  <label className="block sm:col-span-2">
-                    <span className="mb-1 block text-sm font-medium text-slate-700">
-                      Marital status
-                    </span>
+                <Field
+                  label="Mother's Full Name"
+                  value={form.personalDetails.motherFullName}
+                  maxLength={150}
+                  onChange={(value) =>
+                    updateSection("personalDetails", "motherFullName", value)
+                  }
+                  required
+                />
 
-                    <select
-                      value={form.personalDetails.maritalStatus}
-                      onChange={(event) =>
-                        updateSection(
-                          "personalDetails",
-                          "maritalStatus",
-                          event.target.value
-                        )
-                      }
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
-                    >
-                      <option value="">Select</option>
-                      <option value="single">Single</option>
-                      <option value="married">Married</option>
-                      <option value="other">Other</option>
-                    </select>
-                  </label>
-                </div>
+                <Field
+                  label="Father's Full Name"
+                  value={form.personalDetails.fatherFullName}
+                  maxLength={150}
+                  onChange={(value) =>
+                    updateSection("personalDetails", "fatherFullName", value)
+                  }
+                  required
+                />
 
+                <Field
+                  label="Nominee Full Name"
+                  value={form.personalDetails.nomineeFullName}
+                  maxLength={150}
+                  onChange={(value) =>
+                    updateSection("personalDetails", "nomineeFullName", value)
+                  }
+                  required
+                />
+
+                <label className="block">
+                  <span className="mb-1 block text-sm font-medium text-slate-700">
+                    Blood group
+                  </span>
+
+                  <select
+                    value={form.personalDetails.bloodGroup}
+                    onChange={(event) =>
+                      updateSection("personalDetails", "bloodGroup", event.target.value)
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                  >
+                    <option value="">Select</option>
+                    {[
+                      "A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-",
+                    ].map((value) => (
+                      <option key={value} value={value}>
+                        {value}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block">
+                  <span className="mb-1 block text-sm font-medium text-slate-700">
+                    Marital status <span className="text-red-600">*</span>
+                  </span>
+
+                  <select
+                    required
+                    value={form.personalDetails.maritalStatus}
+                    onChange={(event) =>
+                      updateSection("personalDetails", "maritalStatus", event.target.value)
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                  >
+                    <option value="">Select</option>
+                    <option value="single">Single</option>
+                    <option value="married">Married</option>
+                    <option value="other">Other</option>
+                  </select>
+                </label>
+              </div>
+
+              {/* Passport Photo - Full-width bottom of Personal Details */}
+              <div className="mt-6 border-t border-slate-200 pt-5">
                 <DocumentUpload
                   documentType="passport_photo"
-                  label="Passport-size Photograph"
+                  label="Passport-size Photograph *"
                   documents={documents}
                   uploading={uploading}
                   onUpload={uploadDocument}
                   correctionItems={correctionItems}
                   isCorrection={isCorrection}
                 />
+              </div>
+            </Section>
+
+
+            {/* EMERGENCY CONTACTS */}
+
+            <Section
+              title="Emergency Contacts"
+              editable={canEditSection("emergency")}
+              description="You can provide up to three emergency contacts."
+            >
+              <div className="space-y-4">
+                {form.emergencyContacts.map((contact, index) => (
+                  <div
+                    key={index}
+                    className="rounded-lg border border-slate-200 p-4"
+                  >
+                    <div className="mb-3 flex items-center justify-between">
+                      <h3 className="text-sm font-semibold">
+                        Contact {index + 1}
+                      </h3>
+
+                      {form.emergencyContacts.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => removeContact(index)}
+                          className="text-xs font-medium text-red-600"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <Field
+                        label="Name"
+                        value={contact.name}
+                        maxLength={120}
+                        onChange={(value) =>
+                          updateContact(index, "name", value)
+                        }
+                        required
+                      />
+
+                      <Field
+                        label="Relationship"
+                        value={contact.relation}
+                        maxLength={60}
+                        onChange={(value) =>
+                          updateContact(index, "relation", value)
+                        }
+                        required
+                      />
+
+                      <Field
+                        label="Phone"
+                        value={contact.phone}
+                        maxLength={20}
+                        onChange={(value) =>
+                          updateContact(index, "phone", value)
+                        }
+                        required
+                      />
+                    </div>
+                  </div>
+                ))}
+
+                {form.emergencyContacts.length < 3 && (
+                  <button
+                    type="button"
+                    onClick={addEmergencyContact}
+                    className="rounded-lg border border-blue-300 px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50"
+                  >
+                    + Add emergency contact
+                  </button>
+                )}
               </div>
             </Section>
 
@@ -2024,7 +2491,8 @@ export default function CandidateOnboardingForm({
                           value
                         )
                       }
-                    />
+                    required
+                        />
 
                     <Field
                       label="City"
@@ -2037,7 +2505,8 @@ export default function CandidateOnboardingForm({
                           value
                         )
                       }
-                    />
+                    required
+                        />
 
                     <Field
                       label="State"
@@ -2050,7 +2519,8 @@ export default function CandidateOnboardingForm({
                           value
                         )
                       }
-                    />
+                    required
+                        />
 
                     <Field
                       label="Pincode"
@@ -2063,7 +2533,8 @@ export default function CandidateOnboardingForm({
                           value.replace(/\D/g, "")
                         )
                       }
-                    />
+                    required
+                        />
                   </div>
                 </div>
 
@@ -2084,7 +2555,8 @@ export default function CandidateOnboardingForm({
                           value
                         )
                       }
-                    />
+                    required
+                        />
 
                     <Field
                       label="City"
@@ -2097,7 +2569,8 @@ export default function CandidateOnboardingForm({
                           value
                         )
                       }
-                    />
+                    required
+                        />
 
                     <Field
                       label="State"
@@ -2110,7 +2583,8 @@ export default function CandidateOnboardingForm({
                           value
                         )
                       }
-                    />
+                    required
+                        />
 
                     <Field
                       label="Pincode"
@@ -2123,7 +2597,8 @@ export default function CandidateOnboardingForm({
                           value.replace(/\D/g, "")
                         )
                       }
-                    />
+                    required
+                        />
                   </div>
                 </div>
               </div>
@@ -2138,23 +2613,21 @@ export default function CandidateOnboardingForm({
             >
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field
+                  label="Full Name as per Bank Account"
+                  value={form.bankDetails.accountHolderName}
+                  maxLength={150}
+                  onChange={(value) => updateSection("bankDetails", "accountHolderName", value)}
+                  required
+                />
+                <Field
                   label="Bank name"
                   value={form.bankDetails.bankName}
                   maxLength={150}
                   onChange={(value) =>
                     updateSection("bankDetails", "bankName", value)
                   }
-                />
-
-                <DocumentUpload
-                  documentType="bank_account_proof"
-                  label="Bank Account Proof"
-                  documents={documents}
-                  uploading={uploading}
-                  onUpload={uploadDocument}
-                  correctionItems={correctionItems}
-                  isCorrection={isCorrection}
-                />
+                required
+                        />
 
                 <Field
                   label="Account number"
@@ -2167,7 +2640,8 @@ export default function CandidateOnboardingForm({
                       value
                     )
                   }
-                />
+                required
+                        />
 
                 <Field
                   label="IFSC code"
@@ -2180,7 +2654,20 @@ export default function CandidateOnboardingForm({
                       value.toUpperCase()
                     )
                   }
+                  required
                 />
+
+                <div className="sm:col-span-2 mt-2 border-t border-slate-100 pt-4">
+                  <DocumentUpload
+                    documentType="bank_account_proof"
+                    label="Bank Account Proof *"
+                    documents={documents}
+                    uploading={uploading}
+                    onUpload={uploadDocument}
+                    correctionItems={correctionItems}
+                    isCorrection={isCorrection}
+                  />
+                </div>
               </div>
             </Section>
 
@@ -2203,11 +2690,12 @@ export default function CandidateOnboardingForm({
                       value.replace(/\D/g, "")
                     )
                   }
-                />
+                required
+                        />
 
                 <DocumentUpload
                   documentType="aadhaar_card"
-                  label="Aadhaar Card"
+                  label="Aadhaar Card *"
                   documents={documents}
                   uploading={uploading}
                   onUpload={uploadDocument}
@@ -2226,11 +2714,12 @@ export default function CandidateOnboardingForm({
                       value.toUpperCase()
                     )
                   }
-                />
+                required
+                        />
 
                 <DocumentUpload
                   documentType="pan_card"
-                  label="PAN Card"
+                  label="PAN Card *"
                   documents={documents}
                   uploading={uploading}
                   onUpload={uploadDocument}
@@ -2309,7 +2798,8 @@ export default function CandidateOnboardingForm({
                         onChange={(value) =>
                             updateSection("educationDetails", "tenthSchoolName", value)
                         }
-                        />
+                          required
+                      />
 
                         <SelectField
                         label="Board"
@@ -2318,9 +2808,10 @@ export default function CandidateOnboardingForm({
                             updateSection("educationDetails", "tenthBoard", value)
                         }
                         options={["CBSE", "ICSE", "ISC", "State Board", "NIOS", "Other"]}
+                        required
                         />
 
-                        <Field
+                      <Field
                         label="Year of Passing"
                         value={form.educationDetails.tenthYearOfPassing}
                         maxLength={4}
@@ -2331,9 +2822,12 @@ export default function CandidateOnboardingForm({
                             value.replace(/\D/g, "")
                             )
                         }
-                        />
+                          required
+                      />
 
-                        <EducationResultFields
+                      <EducationResultFields
+                        required
+                        totalRequired
                         resultType={form.educationDetails.tenthResultType}
                         result={form.educationDetails.tenthResult}
                         resultTotal={form.educationDetails.tenthResultTotal}
@@ -2348,22 +2842,62 @@ export default function CandidateOnboardingForm({
                         }
                         />
                     </div>
-
+                    
                     <DocumentUpload
                         documentType="education_10th"
                         label="10th Certificate"
                         documents={documents}
                         uploading={uploading}
                         onUpload={uploadDocument}
-                  correctionItems={correctionItems}
-                  isCorrection={isCorrection}
+                        correctionItems={correctionItems}
+                        isCorrection={isCorrection}
                     />
                     </div>
 
+                    <div className="max-w-md">
+                      <SelectField
+                        label="Select Qualification (12th Standard or Diploma)"
+                        value={intermediateQualification}
+                        onChange={(value) => {
+                          const selected = value as "12th" | "Diploma";
+                          setIntermediateQualification(selected);
+                          setForm((current) => ({
+                            ...current,
+                            educationDetails: selected === "12th"
+                              ? {
+                                  ...current.educationDetails,
+                                  diplomaInstitution: "",
+                                  diplomaAuthority: "",
+                                  diplomaCourse: "",
+                                  diplomaSpecialization: "",
+                                  diplomaYearOfPassing: "",
+                                  diplomaResultType: "",
+                                  diplomaResult: "",
+                                  diplomaResultTotal: "",
+                                }
+                              : {
+                                  ...current.educationDetails,
+                                  twelfthInstitution: "",
+                                  twelfthBoard: "",
+                                  twelfthStream: "",
+                                  twelfthYearOfPassing: "",
+                                  twelfthResultType: "",
+                                  twelfthResult: "",
+                                  twelfthResultTotal: "",
+                                },
+                          }));
+                        }}
+                        options={["12th", "Diploma"]}
+                        required
+                      />
+                    </div>
+
                     {/* 12TH STANDARD */}
+                    {intermediateQualification === "12th" && (
                     <div className="space-y-4 rounded-lg border border-slate-200 p-4">
                     <h3 className="text-sm font-semibold text-slate-800">
-                        2. 12th Standard
+                        2. 12th Standard (12th or Diploma is mandatory)
+                        <span className="text-red-600"> *</span>
                     </h3>
 
                     <div className="grid gap-4 sm:grid-cols-2">
@@ -2374,6 +2908,7 @@ export default function CandidateOnboardingForm({
                         onChange={(value) =>
                             updateSection("educationDetails", "twelfthInstitution", value)
                         }
+                        required={has12thDetails}
                         />
 
                         <SelectField
@@ -2383,6 +2918,7 @@ export default function CandidateOnboardingForm({
                             updateSection("educationDetails", "twelfthBoard", value)
                         }
                         options={["CBSE", "ICSE", "ISC", "State Board", "NIOS", "Other"]}
+                        required={has12thDetails}
                         />
 
                         <Field
@@ -2392,6 +2928,7 @@ export default function CandidateOnboardingForm({
                         onChange={(value) =>
                             updateSection("educationDetails", "twelfthStream", value)
                         }
+                        required={has12thDetails}
                         />
 
                         <Field
@@ -2405,9 +2942,11 @@ export default function CandidateOnboardingForm({
                             value.replace(/\D/g, "")
                             )
                         }
+                        required={has12thDetails}
                         />
 
                         <EducationResultFields
+                        required={has12thDetails}
                         resultType={form.educationDetails.twelfthResultType}
                         result={form.educationDetails.twelfthResult}
                         resultTotal={form.educationDetails.twelfthResultTotal}
@@ -2425,7 +2964,7 @@ export default function CandidateOnboardingForm({
 
                     <DocumentUpload
                         documentType="education_12th"
-                        label="12th Certificate"
+                        label="12th Certificate *"
                         documents={documents}
                         uploading={uploading}
                         onUpload={uploadDocument}
@@ -2433,37 +2972,48 @@ export default function CandidateOnboardingForm({
                   isCorrection={isCorrection}
                     />
                     </div>
+                    )}
 
-                    {/* DIPLOMA (OPTIONAL) */}
+                    {/* DIPLOMA */}
+                    {intermediateQualification === "Diploma" && (
                     <div className="space-y-4 rounded-lg border border-slate-200 p-4">
                     <h3 className="text-sm font-semibold text-slate-800">
-                        3. Diploma (Optional)
+                        3. Diploma (12th or Diploma is mandatory)
+                        <span className="text-red-600"> *</span>
                     </h3>
 
                     <div className="grid gap-4 sm:grid-cols-2">
                         <Field label="Course" value={form.educationDetails.diplomaCourse} maxLength={150}
-                          onChange={(value) => updateSection("educationDetails", "diplomaCourse", value)} />
+                          onChange={(value) => updateSection("educationDetails", "diplomaCourse", value)} required={hasDiplomaDetails}
+                        />
                         <Field label="Board / Authority" value={form.educationDetails.diplomaAuthority} maxLength={200}
-                          onChange={(value) => updateSection("educationDetails", "diplomaAuthority", value)} />
+                          onChange={(value) => updateSection("educationDetails", "diplomaAuthority", value)} required={ hasDiplomaDetails }
+                        />
                         <Field label="Institution Name" value={form.educationDetails.diplomaInstitution} maxLength={200}
-                          onChange={(value) => updateSection("educationDetails", "diplomaInstitution", value)} />
+                          onChange={(value) => updateSection("educationDetails", "diplomaInstitution", value)} required={ hasDiplomaDetails }
+                        />
                         <Field label="Specialization" value={form.educationDetails.diplomaSpecialization} maxLength={150}
-                          onChange={(value) => updateSection("educationDetails", "diplomaSpecialization", value)} />
+                          onChange={(value) => updateSection("educationDetails", "diplomaSpecialization", value)} required={ hasDiplomaDetails }
+                        />
                         <Field label="Year of Passing" value={form.educationDetails.diplomaYearOfPassing} maxLength={4}
-                          onChange={(value) => updateSection("educationDetails", "diplomaYearOfPassing", value.replace(/\D/g, ""))} />
+                          onChange={(value) => updateSection("educationDetails", "diplomaYearOfPassing", value.replace(/\D/g, ""))} required={ hasDiplomaDetails }
+                        />
                         <EducationResultFields
+                        required={ hasDiplomaDetails }
                           resultType={form.educationDetails.diplomaResultType}
                           result={form.educationDetails.diplomaResult}
                           resultTotal={form.educationDetails.diplomaResultTotal}
                           onResultTypeChange={(value) => updateSection("educationDetails", "diplomaResultType", value)}
                           onResultChange={(value) => updateSection("educationDetails", "diplomaResult", value)}
                           onResultTotalChange={(value) => updateSection("educationDetails", "diplomaResultTotal", value)}
+                        
+                        totalRequired={hasDiplomaDetails}
                         />
                     </div>
 
                     <DocumentUpload
                         documentType="education_diploma"
-                        label="Diploma Certificate"
+                        label="Diploma Certificate *"
                         documents={documents}
                         uploading={uploading}
                         onUpload={uploadDocument}
@@ -2471,11 +3021,13 @@ export default function CandidateOnboardingForm({
                         isCorrection={isCorrection}
                     />
                     </div>
+                    )}
 
                     {/* UG (UNDERGRADUATE) */}
                     <div className="space-y-4 rounded-lg border border-slate-200 p-4">
                     <h3 className="text-sm font-semibold text-slate-800">
                         4. UG (Undergraduate)
+                        <span className="text-red-600"> *</span>
                     </h3>
                     <p className="text-xs text-slate-500">Enter B.Tech, B.E., B.Sc., B.Com., BBA, BCA, BA or an equivalent bachelor’s qualification here.</p>
 
@@ -2487,7 +3039,8 @@ export default function CandidateOnboardingForm({
                         onChange={(value) =>
                             updateSection("educationDetails", "graduationInstitution", value)
                         }
-                        />
+                          required
+                      />
 
                         <Field
                         label="University"
@@ -2496,7 +3049,8 @@ export default function CandidateOnboardingForm({
                         onChange={(value) =>
                             updateSection("educationDetails", "graduationUniversity", value)
                         }
-                        />
+                          required
+                      />
 
                         <Field
                         label="Degree / Course"
@@ -2505,7 +3059,8 @@ export default function CandidateOnboardingForm({
                         onChange={(value) =>
                             updateSection("educationDetails", "graduationCourse", value)
                         }
-                        />
+                          required
+                      />
 
                         <Field
                         label="Specialization"
@@ -2518,7 +3073,8 @@ export default function CandidateOnboardingForm({
                             value
                             )
                         }
-                        />
+                          required
+                      />
 
                         <Field
                         label="Year of Passing"
@@ -2531,9 +3087,11 @@ export default function CandidateOnboardingForm({
                             value.replace(/\D/g, "")
                             )
                         }
-                        />
+                          required
+                      />
 
-                        <EducationResultFields
+                      <EducationResultFields
+                        required
                         resultType={form.educationDetails.graduationResultType}
                         result={form.educationDetails.graduationResult}
                         resultTotal={form.educationDetails.graduationResultTotal}
@@ -2546,12 +3104,12 @@ export default function CandidateOnboardingForm({
                         onResultTotalChange={(value) =>
                             updateSection("educationDetails", "graduationResultTotal", value)
                         }
-                        />
+                      />
                     </div>
 
                     <DocumentUpload
                         documentType="education_graduation"
-                        label="UG Certificate"
+                        label="UG Certificate *"
                         documents={documents}
                         uploading={uploading}
                         onUpload={uploadDocument}
@@ -2579,6 +3137,7 @@ export default function CandidateOnboardingForm({
                             value
                             )
                         }
+                        required={hasPostGraduationDetails}
                         />
 
                         <Field
@@ -2592,6 +3151,7 @@ export default function CandidateOnboardingForm({
                             value
                             )
                         }
+                        required={ hasPostGraduationDetails }
                         />
 
                         <Field
@@ -2605,6 +3165,7 @@ export default function CandidateOnboardingForm({
                             value
                             )
                         }
+                        required={ hasPostGraduationDetails }
                         />
 
                         <Field
@@ -2618,6 +3179,7 @@ export default function CandidateOnboardingForm({
                             value
                             )
                         }
+                        required={ hasPostGraduationDetails }
                         />
 
                         <Field
@@ -2631,9 +3193,11 @@ export default function CandidateOnboardingForm({
                             value.replace(/\D/g, "")
                             )
                         }
+                        required={ hasPostGraduationDetails }
                         />
 
                         <EducationResultFields
+                        required={ hasPostGraduationDetails }
                         resultType={form.educationDetails.postGraduationResultType}
                         result={form.educationDetails.postGraduationResult}
                         resultTotal={form.educationDetails.postGraduationResultTotal}
@@ -2682,6 +3246,7 @@ export default function CandidateOnboardingForm({
                         onChange={(value) =>
                             updateSection("educationDetails", "otherQualification", value)
                         }
+                        required={hasOtherQualificationDetails}
                         />
 
                         <Field
@@ -2691,6 +3256,7 @@ export default function CandidateOnboardingForm({
                         onChange={(value) =>
                             updateSection("educationDetails", "otherInstitution", value)
                         }
+                        required={ hasOtherQualificationDetails }
                         />
 
                         <Field
@@ -2700,6 +3266,7 @@ export default function CandidateOnboardingForm({
                         onChange={(value) =>
                             updateSection("educationDetails", "otherAuthority", value)
                         }
+                        required={ hasOtherQualificationDetails }
                         />
 
                         <Field
@@ -2713,9 +3280,11 @@ export default function CandidateOnboardingForm({
                             value.replace(/\D/g, "")
                             )
                         }
+                        required={ hasOtherQualificationDetails }
                         />
 
                         <EducationResultFields
+                        required={ hasOtherQualificationDetails }
                         resultType={form.educationDetails.otherResultType}
                         result={form.educationDetails.otherResult}
                         resultTotal={form.educationDetails.otherResultTotal}
@@ -2745,16 +3314,15 @@ export default function CandidateOnboardingForm({
             </Section>
 
             {/* PREVIOUS EMPLOYMENT */}
-
             {hasPreviousExperience && (
               <Section
-                title="Previous Employment Details & Documents"
+                title="Previous Employment Details & Documents *"
                 editable={canEditSection("employment")}
-                description="Add every previous company separately. Provide employment details, reference information and supporting documents for each company."
+                description="Mandatory for experienced candidates. Complete every previous employer's details, provide a Reference Official Email, and upload the required documents for each employer."
               >
                 <div className="mb-6 max-w-md">
                   <Field
-                    label="UAN Number (if available)"
+                    label="PF-UAN Number (if available)"
                     value={
                       form.previousEmploymentDetails.uanNumber
                     }
@@ -2826,6 +3394,7 @@ export default function CandidateOnboardingForm({
                                 value
                               )
                             }
+                            required
                           />
 
                           <Field
@@ -2839,6 +3408,7 @@ export default function CandidateOnboardingForm({
                                 value
                               )
                             }
+                            required
                           />
 
                           <Field
@@ -2852,6 +3422,7 @@ export default function CandidateOnboardingForm({
                                 value
                               )
                             }
+                            required
                           />
 
                           <Field
@@ -2865,8 +3436,25 @@ export default function CandidateOnboardingForm({
                                 value
                               )
                             }
+                            required
                           />
                         </div>
+
+                        {/* AUTOMATICALLY CALCULATED EXPERIENCE */}
+
+                        <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50/70 p-4">
+                          <p className="text-xs font-semibold uppercase tracking-wide text-blue-700">
+                            Total Experience in This Company
+                          </p>
+
+                          <p className="mt-2 text-lg font-bold text-blue-700">
+                            {calculateEmploymentExperience(
+                              employment.employmentStartDate,
+                              employment.employmentEndDate
+                            )}
+                          </p>
+                        </div>
+
 
                         {/* REFERENCE DETAILS */}
 
@@ -2891,6 +3479,7 @@ export default function CandidateOnboardingForm({
                                   value
                                 )
                               }
+                              required
                             />
 
                             <Field
@@ -2906,10 +3495,11 @@ export default function CandidateOnboardingForm({
                                   value
                                 )
                               }
+                              required
                             />
 
                             <Field
-                              label="Reference Contact Number"
+                              label="Reference Contact Number (Optional)"
                               value={employment.referenceContactNumber}
                               maxLength={20}
                               onChange={(value) =>
@@ -2922,7 +3512,7 @@ export default function CandidateOnboardingForm({
                             />
 
                             <Field
-                              label="Reference Official Email (Optional)"
+                              label="Reference Official Email"
                               type="email"
                               value={employment.referenceOfficialEmail}
                               maxLength={254}
@@ -2933,6 +3523,7 @@ export default function CandidateOnboardingForm({
                                   value
                                 )
                               }
+                              required
                             />
                           </div>
                         </div>
@@ -2946,7 +3537,7 @@ export default function CandidateOnboardingForm({
 
                           <p className="mb-4 text-xs text-slate-500">
                             Experience Letter, Relieving Letter, Previous Company Joining Letter,
-                            and Salary Hike / Increment Letter are mandatory for every previous
+                            Salary Hike / Increment Letter, Bank Statements and Form 16 are mandatory for every previous
                             employer. For your most recent employer, upload at least 3 payslips
                             (up to 6). Payslips for earlier employers and Appraisal Letters are
                             optional. HR will verify the payslip months during onboarding review.
@@ -2957,7 +3548,7 @@ export default function CandidateOnboardingForm({
                               <DocumentUpload
                                 key={`${employment.id}-${item.type}`}
                                 documentType={item.type}
-                                label={`${item.label}${item.required ? " *" : ""}`}
+                                label={`${item.label}${item.required || (index === 0 && ["payslip_1", "payslip_2", "payslip_3"].includes(item.type)) ? " *" : ""}`}
                                 documents={documents}
                                 uploading={uploading}
                                 onUpload={uploadDocument}
@@ -2971,6 +3562,25 @@ export default function CandidateOnboardingForm({
                       </div>
                     )
                   )}
+                </div>
+
+
+                                {/* TOTAL PREVIOUS WORK EXPERIENCE */}
+
+                <div className="mt-6 rounded-xl border border-emerald-200 bg-emerald-50 p-5">
+                  <p className="text-sm font-semibold text-emerald-800">
+                    Total Previous Work Experience
+                  </p>
+
+                  <p className="mt-2 text-2xl font-bold text-emerald-700">
+                    {calculateTotalPreviousExperience(
+                      form.previousEmploymentDetails.employmentHistory
+                    )}
+                  </p>
+
+                  <p className="mt-1 text-xs text-slate-600">
+                    Combined experience calculated from all previous employers.
+                  </p>
                 </div>
 
                 <button
@@ -2992,75 +3602,6 @@ export default function CandidateOnboardingForm({
               </Section>
             )}
 
-            {/* EMERGENCY CONTACTS */}
-
-            <Section
-              title="Emergency Contacts"
-              editable={canEditSection("emergency")}
-              description="You can provide up to three emergency contacts."
-            >
-              <div className="space-y-4">
-                {form.emergencyContacts.map((contact, index) => (
-                  <div
-                    key={index}
-                    className="rounded-lg border border-slate-200 p-4"
-                  >
-                    <div className="mb-3 flex items-center justify-between">
-                      <h3 className="text-sm font-semibold">
-                        Contact {index + 1}
-                      </h3>
-
-                      <button
-                        type="button"
-                        onClick={() => removeContact(index)}
-                        className="text-xs font-medium text-red-600"
-                      >
-                        Remove
-                      </button>
-                    </div>
-
-                    <div className="grid gap-3 sm:grid-cols-3">
-                      <Field
-                        label="Name"
-                        value={contact.name}
-                        maxLength={120}
-                        onChange={(value) =>
-                          updateContact(index, "name", value)
-                        }
-                      />
-
-                      <Field
-                        label="Relationship"
-                        value={contact.relation}
-                        maxLength={60}
-                        onChange={(value) =>
-                          updateContact(index, "relation", value)
-                        }
-                      />
-
-                      <Field
-                        label="Phone"
-                        value={contact.phone}
-                        maxLength={20}
-                        onChange={(value) =>
-                          updateContact(index, "phone", value)
-                        }
-                      />
-                    </div>
-                  </div>
-                ))}
-
-                {form.emergencyContacts.length < 3 && (
-                  <button
-                    type="button"
-                    onClick={addEmergencyContact}
-                    className="rounded-lg border border-blue-300 px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50"
-                  >
-                    + Add emergency contact
-                  </button>
-                )}
-              </div>
-            </Section>
           </fieldset>
 
           {/* SAVE DRAFT AND FINAL SUBMISSION */}
