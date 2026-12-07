@@ -1947,7 +1947,7 @@ export default function ApprovalsHub({
 
                       {/* Supporting documents */}
                       <div className="mt-5 overflow-hidden rounded-xl border border-slate-200 bg-white">
-                        <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-4 py-3">
+                        <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-4 py-3.5">
                           <h5 className="text-[11px] font-bold uppercase tracking-wider text-slate-700">
                             Supporting Documents
                           </h5>
@@ -2050,14 +2050,14 @@ export default function ApprovalsHub({
                 <table className="w-full text-left text-xs text-slate-600">
                   <thead className="border-b border-slate-200/80 bg-slate-50/80 text-[11px] font-bold uppercase tracking-wider text-slate-700">
                     <tr>
-                      <th className="px-4 py-3.5">Employee</th>
-                      <th className="px-4 py-3.5">Department</th>
-                      <th className="px-4 py-3.5">Leave Type</th>
-                      <th className="px-4 py-3.5">Duration</th>
-                      <th className="px-4 py-3.5">Dates</th>
-                      <th className="px-4 py-3.5">Reason</th>
-                      <th className="px-4 py-3.5">Status</th>
-                      <th className="px-4 py-3.5 text-right">Actions</th>
+                      <th className="px-4 py-3.5.5">Employee</th>
+                      <th className="px-4 py-3.5.5">Department</th>
+                      <th className="px-4 py-3.5.5">Leave Type</th>
+                      <th className="px-4 py-3.5.5">Duration</th>
+                      <th className="px-4 py-3.5.5">Dates</th>
+                      <th className="px-4 py-3.5.5">Reason</th>
+                      <th className="px-4 py-3.5.5">Status</th>
+                      <th className="px-4 py-3.5.5 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -2076,7 +2076,7 @@ export default function ApprovalsHub({
                               : ""
                           }`}
 >
-                          <td className="px-4 py-3.5">
+                          <td className="px-4 py-3.5.5">
                             <div className="flex items-center gap-3">
                               <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-indigo-600 text-xs font-bold text-white">
                                 {emp?.profile_photo_url ? (
@@ -2110,8 +2110,8 @@ export default function ApprovalsHub({
                               </div>
                             </div>
                           </td>
-                          <td className="px-4 py-3.5">{getDepartmentKey(leave)}</td>
-                          <td className="px-4 py-3.5">
+                          <td className="px-4 py-3.5.5">{getDepartmentKey(leave)}</td>
+                          <td className="px-4 py-3.5.5">
                             <span className="rounded-md bg-indigo-50 px-2.5 py-0.5 font-semibold text-indigo-700">
                               {leave.leave_type?.name || "Casual Leave"}
                             </span>
@@ -2701,7 +2701,7 @@ export default function ApprovalsHub({
             ) : (
               <div className="overflow-x-auto rounded-xl border border-slate-100">
                 <table className="w-full text-left text-xs text-slate-600">
-                  <thead className="border-b bg-slate-50 text-[11px] font-bold uppercase text-slate-700">
+                  <thead className="border-b border-slate-200/80 bg-slate-50/80 text-[11px] font-bold uppercase tracking-wider text-slate-700">
                     <tr>
                       <th className="px-4 py-3">Employee</th>
                       <th className="px-4 py-3">Employee ID</th>
@@ -2854,21 +2854,21 @@ export default function ApprovalsHub({
             ) : (
               <div className="overflow-x-auto rounded-xl border border-slate-100">
                 <table className="w-full text-left text-xs text-slate-600">
-                  <thead className="border-b bg-slate-50 text-[11px] font-bold uppercase text-slate-700">
+                  <thead className="border-b border-slate-200/80 bg-slate-50/80 text-[11px] font-bold uppercase tracking-wider text-slate-700">
                     <tr>
-                      <th className="px-4 py-3">Employee</th>
-                      <th className="px-4 py-3">Resignation Date</th>
-                      <th className="px-4 py-3">Last Working Date</th>
-                      <th className="px-4 py-3">Reversal Reason</th>
-                      <th className="px-4 py-3">Department</th>
+                      <th className="px-4 py-3.5">Employee</th>
+                      <th className="px-4 py-3.5">Resignation Date</th>
+                      <th className="px-4 py-3.5">Last Working Date</th>
+                      <th className="px-4 py-3.5">Reversal Reason</th>
+                      <th className="px-4 py-3.5">Department</th>
                       {isHistoryView && (
                         <>
-                          <th className="px-4 py-3">Rejection Reason</th>
-                          <th className="px-4 py-3">Reviewed At</th>
+                          <th className="px-4 py-3.5">Rejection Reason</th>
+                          <th className="px-4 py-3.5">Reviewed At</th>
                         </>
                       )}
                       {!isHistoryView && (
-                        <th className="px-4 py-3 text-right">Actions</th>
+                        <th className="px-4 py-3.5 text-right">Actions</th>
                       )}
                     </tr>
                   </thead>
@@ -2880,33 +2880,33 @@ export default function ApprovalsHub({
                       const isPending = revert.status === "pending";
 
                       return (
-                        <tr key={revert.id}>
-                          <td className="px-4 py-3">
-                            <div className="font-semibold text-slate-900">
+                        <tr key={revert.id} className="hover:bg-slate-50/80">
+                          <td className="px-4 py-3.5">
+                            <div className="font-bold text-slate-900">
                               {[employee?.first_name, employee?.last_name]
                                 .filter(Boolean)
                                 .join(" ") || "Unknown employee"}
                             </div>
-                            <div className="mt-1 font-mono text-slate-400">
+                            <div className="mt-0.5 font-mono text-[10px] text-slate-400">
                               {employee?.employee_id || original.employee_id || "—"}
                             </div>
                           </td>
 
-                          <td className="px-4 py-3">
+                          <td className="px-4 py-3.5">
                             {original.resignation_date || "—"}
                           </td>
 
-                          <td className="px-4 py-3">
+                          <td className="px-4 py-3.5">
                             {original.planned_last_working_date ||
                               employee?.planned_last_working_date ||
                               "—"}
                           </td>
 
-                          <td className="max-w-xs whitespace-pre-wrap break-words px-4 py-3">
+                          <td className="max-w-xs whitespace-pre-wrap break-words px-4 py-3.5">
                             {revert.reason || "—"}
                           </td>
 
-                          <td className="px-4 py-3">
+                          <td className="px-4 py-3.5">
                             <span className="rounded-full border px-2 py-1 text-[10px] font-bold uppercase">
                               {getDepartmentKey(original)}
                             </span>
@@ -2914,10 +2914,10 @@ export default function ApprovalsHub({
 
                           {isHistoryView && (
                             <>
-                              <td className="max-w-xs whitespace-pre-wrap break-words px-4 py-3 text-rose-700">
+                              <td className="max-w-xs whitespace-pre-wrap break-words px-4 py-3.5 text-rose-700">
                                 {revert.rejection_reason || "—"}
                               </td>
-                              <td className="px-4 py-3">
+                              <td className="px-4 py-3.5">
                                 {revert.reviewed_at
                                   ? new Date(revert.reviewed_at).toLocaleString()
                                   : "—"}
@@ -2926,7 +2926,7 @@ export default function ApprovalsHub({
                           )}
 
                           {!isHistoryView && (
-                            <td className="px-4 py-3">
+                            <td className="px-4 py-3.5">
                               {isPending ? (
                                 <div className="flex justify-end gap-2">
                                   <button
@@ -2939,7 +2939,7 @@ export default function ApprovalsHub({
                                       });
                                     }}
                                     disabled={actionLoading === revert.id}
-                                    className="rounded-lg border border-rose-200 px-3 py-2 font-semibold text-rose-600 disabled:opacity-50"
+                                    className="inline-flex items-center justify-center rounded-lg border border-rose-300 bg-white px-3 py-2 text-sm font-semibold text-rose-700 transition hover:bg-rose-50 focus:outline-none focus:ring-2 focus:ring-rose-500 focus:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"
                                   >
                                     Reject
                                   </button>
@@ -2955,7 +2955,7 @@ export default function ApprovalsHub({
                                       });
                                     }}
                                     disabled={actionLoading === revert.id}
-                                    className="rounded-lg border border-emerald-200 px-3 py-2 font-semibold text-emerald-700 disabled:opacity-50"
+                                    className="inline-flex items-center justify-center rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"
                                   >
 
                                     {actionLoading === revert.id
