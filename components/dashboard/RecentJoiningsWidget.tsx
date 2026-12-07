@@ -3,7 +3,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { ArrowRight, Users } from "lucide-react";
-import { useRouter } from "next/navigation";
+import { useAppRouter } from "@/components/NavigationLoadingProvider";
 
 export interface RecentJoining {
   id: string;
@@ -32,7 +32,7 @@ function getInitials(name: string) {
 export default function RecentJoiningsWidget({
   employees,
 }: RecentJoiningsWidgetProps) {
-  const router = useRouter();
+  const router = useAppRouter();
 
   return (
     <section className="flex h-full min-w-0 w-full flex-col justify-between overflow-hidden rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm transition-all">

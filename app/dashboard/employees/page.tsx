@@ -11,6 +11,9 @@ type EmployeesPageProps = {
     status?: string;
     notice?: string;
     department?: string;
+    probationMonth?: string;
+    probationYear?: string;
+    probationStatus?: string;
   }>;
 };
 
@@ -67,6 +70,12 @@ export default async function EmployeesPage({
   const selectedDepartment = String(
     params.department ?? ""
   ).trim();
+
+  const probationMonth = Number(params.probationMonth);
+  const probationYear = Number(params.probationYear);
+
+  const probationStatus = normalizeStatus(params.probationStatus);
+  const isProbationFilter = ["pending", "completed"].includes(probationStatus);
 
   const employees = await DataStore.getEmployees();
 
@@ -312,12 +321,56 @@ export default async function EmployeesPage({
     : statusFilteredEmployees;
 
   // ------------------------------------------
-  // 3. Page heading
+// 3. Apply Probation Tracker filters
+// ------------------------------------------
+
+const probationFilteredEmployees = isProbationFilter
+  ? filteredEmployees.filter((employee) => {
+      const emp = employee as typeof employee & {
+        probation_end_date?: string | null;
+      };
+
+      if (normalizeStatus(emp.status) !== "active") {
+        return false;
+      }
+
+      if (!emp.probation_end_date) {
+        return false;
+      }
+
+      const probationDate = emp.probation_end_date.slice(0, 10);
+
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(probationDate)) {
+        return false;
+      }
+
+      const [year, month] = probationDate.split("-").map(Number);
+
+      if (params.probationYear && year !== probationYear) {
+        return false;
+      }
+
+      if (params.probationMonth && month !== probationMonth) {
+        return false;
+      }
+
+      const isCompleted = probationDate <= today;
+
+      return probationStatus === "completed"
+        ? isCompleted
+        : !isCompleted;
+    })
+  : filteredEmployees;
+
+  // ------------------------------------------
+  // 4. Page heading
   // ------------------------------------------
 
   const selectedDepartmentName =
     departments.find(
-      (department) => department.id === selectedDepartment
+      (department) =>
+        department.id === selectedDepartment ||
+        department.name.toLowerCase() === selectedDepartment.toLowerCase()
     )?.name || selectedDepartment;
 
   const pageTitle = selectedStatus === "active"
@@ -349,7 +402,7 @@ export default async function EmployeesPage({
   const isAllView = !selectedStatus || selectedStatus === "active";
 
   // ------------------------------------------
-  // 4. Render Employees
+  // 5. Render Employees
   // ------------------------------------------
 
   return (
@@ -363,7 +416,7 @@ export default async function EmployeesPage({
             </h1>
 
             <span className="inline-flex items-center rounded-full bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-700 ring-1 ring-inset ring-indigo-200">
-              {filteredEmployees.length} {filteredEmployees.length === 1 ? "Employee" : "Employees"}
+              {probationFilteredEmployees.length} {probationFilteredEmployees.length === 1 ? "Employee" : "Employees"}
             </span>
           </div>
           <p className="mt-1 text-xs sm:text-sm text-slate-500">
@@ -433,7 +486,7 @@ export default async function EmployeesPage({
       )} */}
 
       <EmployeeTable
-        employees={filteredEmployees}
+        employees={probationFilteredEmployees}
         departments={departments}
         role={role}
       />

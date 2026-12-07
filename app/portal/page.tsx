@@ -1,4 +1,7 @@
-import { createClient,createAdminClient } from "@/lib/supabase-server";
+import {
+  createClient,
+  createAdminClient,
+} from "@/lib/supabase-server";
 import { DataStore } from "@/lib/data-store";
 import ClockInWidget from "@/components/portal/ClockInWidget";
 import Link from "next/link";
@@ -19,6 +22,7 @@ import {
 import { redirect } from "next/navigation";
 
 export const dynamic = "force-dynamic";
+export const revalidate = 0;
 
 export default async function EmployeePortalPage() {
   const supabase = await createClient();
@@ -48,81 +52,161 @@ export default async function EmployeePortalPage() {
   }
 
   const employeeId = employee.id;
+  const admin = await createAdminClient();
 
   // --------------------------------------------------
-// UPCOMING COMPANY EVENTS
-// --------------------------------------------------
+  // TIMESHEET REMINDER FROM REPORTING MANAGER
+  // --------------------------------------------------
 
-const admin = await createAdminClient();
-const eventsNow = new Date().toISOString();
+  // Get today's date in India.
+  const indiaToday = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
 
-type CompanyEventMedia = {
-  id: string;
-  image_url: string;
-  alt_text?: string | null;
-  sort_order?: number;
-};
+  // Calculate Monday of the current week.
+  const todayDateObject = new Date(`${indiaToday}T00:00:00+05:30`);
+  const dayOfWeek = todayDateObject.getDay();
+  const daysFromMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
 
-type CompanyEvent = {
-  id: string;
-  title: string;
-  description?: string | null;
-  event_date: string;
-  end_date?: string | null;
-  location?: string | null;
-  media: CompanyEventMedia[];
-};
+  const mondayDateObject = new Date(todayDateObject);
+  mondayDateObject.setDate(
+    mondayDateObject.getDate() - daysFromMonday
+  );
 
-const { data: eventRows, error: eventsError } = await admin
-  .from("company_events")
-  .select(`
-    id,
-    title,
-    description,
-    event_date,
-    end_date,
-    location
-  `)
-  .eq("event_type", "event")
-  .eq("status", "published")
-  .not("event_date", "is", null)
-  .gte("event_date", eventsNow)
-  .or(`expires_at.is.null,expires_at.gt.${eventsNow}`)
-  .order("event_date", { ascending: true });
+  const currentWeekStart = [
+    mondayDateObject.getFullYear(),
+    String(mondayDateObject.getMonth() + 1).padStart(2, "0"),
+    String(mondayDateObject.getDate()).padStart(2, "0"),
+  ].join("-");
 
-if (eventsError) {
-  console.error("Unable to load upcoming company events:", eventsError.message);
-}
+  // Find the latest reminder raised by the reporting manager.
+  const { data: timesheetReminder, error: reminderError } =
+    await admin
+      .from("notifications")
+      .select("id, title, message, type, created_at")
+      .eq("recipient_user_id", user.id)
+      .eq("type", "timesheet_not_submitted")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
 
-const upcomingEventIds = (eventRows ?? []).map((event) => event.id);
-
-let eventMedia: CompanyEventMedia[] = [];
-
-if (upcomingEventIds.length > 0) {
-  const { data: mediaRows, error: mediaError } = await admin
-    .from("company_event_media")
-    .select("id, event_id, image_url, alt_text, sort_order")
-    .in("event_id", upcomingEventIds)
-    .order("sort_order", { ascending: true });
-
-  if (mediaError) {
-    console.error("Unable to load event photos:", mediaError.message);
-  } else {
-    eventMedia = (mediaRows ?? []) as (CompanyEventMedia & {
-      event_id: string;
-    })[];
-  }
-}
-
-const upcomingEvents: CompanyEvent[] = (eventRows ?? []).map((event) => ({
-  ...event,
-  media: eventMedia.filter((photo) => {
-    return (
-      (photo as CompanyEventMedia & { event_id: string }).event_id ===
-      event.id
+  if (reminderError) {
+    console.error(
+      "Unable to load timesheet reminder:",
+      reminderError.message
     );
-  }),
-}));
+  }
+
+  // Check whether the current week's timesheet is submitted.
+  const { data: currentWeekTimesheet, error: timesheetError } =
+    await admin
+      .from("employee_timesheets")
+      .select("id, status")
+      .eq("employee_id", employeeId)
+      .eq("week_start_date", currentWeekStart)
+      .maybeSingle();
+
+  if (timesheetError) {
+    console.error(
+      "Unable to check employee timesheet:",
+      timesheetError.message
+    );
+  }
+
+  const isTimesheetSubmitted =
+    String(currentWeekTimesheet?.status ?? "").toLowerCase() ===
+    "submitted";
+
+  const showTimesheetReminder =
+    Boolean(timesheetReminder) && !isTimesheetSubmitted;
+
+  // --------------------------------------------------
+  // UPCOMING COMPANY EVENTS
+  // --------------------------------------------------
+
+  const eventsNow = new Date().toISOString();
+
+  type CompanyEventMedia = {
+    id: string;
+    image_url: string;
+    alt_text?: string | null;
+    sort_order?: number;
+  };
+
+  type CompanyEvent = {
+    id: string;
+    title: string;
+    description?: string | null;
+    event_date: string;
+    end_date?: string | null;
+    location?: string | null;
+    media: CompanyEventMedia[];
+  };
+
+  const { data: eventRows, error: eventsError } = await admin
+    .from("company_events")
+    .select(`
+      id,
+      title,
+      description,
+      event_date,
+      end_date,
+      location
+    `)
+    .eq("event_type", "event")
+    .eq("status", "published")
+    .not("event_date", "is", null)
+    .gte("event_date", eventsNow)
+    .or(`expires_at.is.null,expires_at.gt.${eventsNow}`)
+    .order("event_date", { ascending: true });
+
+  if (eventsError) {
+    console.error(
+      "Unable to load upcoming company events:",
+      eventsError.message
+    );
+  }
+
+  const upcomingEventIds = (eventRows ?? []).map((event) => event.id);
+
+  let eventMedia: (CompanyEventMedia & {
+    event_id: string;
+  })[] = [];
+
+  if (upcomingEventIds.length > 0) {
+    const { data: mediaRows, error: mediaError } = await admin
+      .from("company_event_media")
+      .select("id, event_id, image_url, alt_text, sort_order")
+      .in("event_id", upcomingEventIds)
+      .order("sort_order", { ascending: true });
+
+    if (mediaError) {
+      console.error(
+        "Unable to load event photos:",
+        mediaError.message
+      );
+    } else {
+      eventMedia = (mediaRows ?? []) as (CompanyEventMedia & {
+        event_id: string;
+      })[];
+    }
+  }
+
+  const upcomingEvents: CompanyEvent[] = (eventRows ?? []).map(
+    (event) => ({
+      ...event,
+      media: eventMedia.filter(
+        (photo) => photo.event_id === event.id
+      ),
+    })
+  );
+
+  // --------------------------------------------------
+  // EMPLOYEE ATTENDANCE AND LEAVE DATA
+  // --------------------------------------------------
 
   const todayAttendance = employeeId
     ? await DataStore.getTodayAttendance(employeeId)
@@ -179,7 +263,6 @@ const upcomingEvents: CompanyEvent[] = (eventRows ?? []).map((event) => ({
   const holidayCalendars =
     (await DataStore.getHolidayCalendars()) as HolidayCalendar[];
 
-  // Normalize shift names before comparing.
   const normalizeShift = (value: unknown): string => {
     return String(value ?? "")
       .trim()
@@ -188,23 +271,34 @@ const upcomingEvents: CompanyEvent[] = (eventRows ?? []).map((event) => ({
       .replace(/\s+/g, " ");
   };
 
-  // Get employee's assigned shift.
-  const employeeData = employee as unknown as Record<string, unknown>;
-  const projectData = project as unknown as Record<string, unknown> | null;
+  const employeeData = employee as unknown as Record<
+    string,
+    unknown
+  >;
+
+  const projectData = project as unknown as Record<
+    string,
+    unknown
+  > | null;
 
   const employeeShift =
     employeeData?.shift_type ??
     employeeData?.assigned_shift ??
-    (employeeData?.shift as Record<string, unknown> | undefined)?.shift_type ??
-    (employeeData?.shift as Record<string, unknown> | undefined)?.name ??
+    (employeeData?.shift as
+      | Record<string, unknown>
+      | undefined)?.shift_type ??
+    (employeeData?.shift as
+      | Record<string, unknown>
+      | undefined)?.name ??
     employeeData?.shift ??
     projectData?.shift_type ??
     projectData?.shift_name ??
     "";
 
-  const employeeShiftName = normalizeShift(String(employeeShift ?? ""));
+  const employeeShiftName = normalizeShift(
+    String(employeeShift ?? "")
+  );
 
-  // Find the holiday calendar assigned to this shift.
   const holidayCalendar = employeeShiftName
     ? holidayCalendars.find((calendar) => {
         return (
@@ -213,7 +307,6 @@ const upcomingEvents: CompanyEvent[] = (eventRows ?? []).map((event) => ({
       })
     : null;
 
-  // Get today's date using the matched calendar timezone.
   const holidayTimezone =
     holidayCalendar?.timezone || "Asia/Kolkata";
 
@@ -226,18 +319,21 @@ const upcomingEvents: CompanyEvent[] = (eventRows ?? []).map((event) => ({
 
   const todayDate = todayParts;
 
-  // Get all upcoming holidays for the employee's shift.
   if (holidayCalendar) {
     holidays = (holidayCalendar.holidays || [])
       .filter((holiday) => {
         if (!holiday.holiday_date) return false;
 
-        const holidayDate = String(holiday.holiday_date).split("T")[0];
+        const holidayDate = String(
+          holiday.holiday_date
+        ).split("T")[0];
 
         return holidayDate >= todayDate;
       })
       .sort((a, b) =>
-        String(a.holiday_date).localeCompare(String(b.holiday_date))
+        String(a.holiday_date).localeCompare(
+          String(b.holiday_date)
+        )
       );
   }
 
@@ -285,41 +381,54 @@ const upcomingEvents: CompanyEvent[] = (eventRows ?? []).map((event) => ({
   const currentMonth = now.getMonth();
   const currentYear = now.getFullYear();
 
-  const presentThisMonth = attendanceLogs.filter((item: { attendance_date?: string; date?: string; created_at?: string; status?: string }) => {
-    const rawDate =
-      item.attendance_date || item.date || item.created_at;
+  const presentThisMonth = attendanceLogs.filter(
+    (item: {
+      attendance_date?: string;
+      date?: string;
+      created_at?: string;
+      status?: string;
+    }) => {
+      const rawDate =
+        item.attendance_date || item.date || item.created_at;
 
-    if (!rawDate) return false;
+      if (!rawDate) return false;
 
-    const date = new Date(rawDate);
+      const date = new Date(rawDate);
 
-    return (
-      !Number.isNaN(date.getTime()) &&
-      date.getMonth() === currentMonth &&
-      date.getFullYear() === currentYear &&
-      ["present", "half_day"].includes(
-        String(item.status || "").toLowerCase()
-      )
-    );
-  }).length;
+      return (
+        !Number.isNaN(date.getTime()) &&
+        date.getMonth() === currentMonth &&
+        date.getFullYear() === currentYear &&
+        ["present", "half_day"].includes(
+          String(item.status || "").toLowerCase()
+        )
+      );
+    }
+  ).length;
 
   const remainingLeaves = leaveBalances
     .filter((item) =>
       ["CL", "SL"].includes(
-        String(item.leave_type?.code ?? "").trim().toUpperCase()
+        String(item.leave_type?.code ?? "")
+          .trim()
+          .toUpperCase()
       )
     )
     .reduce((total, item) => {
       const availableDays = Number(item.balance_days) || 0;
       const annualAllocation = Number(item.allocated_days) || 0;
 
-      return total + Math.min(availableDays, annualAllocation);
+      return total + Math.min(
+        availableDays,
+        annualAllocation
+      );
     }, 0);
 
-  const pendingRequests = leaveRequests.filter((item: { status?: string }) =>
-    ["pending", "submitted", "under_review"].includes(
-      String(item.status || "").toLowerCase()
-    )
+  const pendingRequests = leaveRequests.filter(
+    (item: { status?: string }) =>
+      ["pending", "submitted", "under_review"].includes(
+        String(item.status || "").toLowerCase()
+      )
   ).length;
 
   // --------------------------------------------------
@@ -345,8 +454,8 @@ const upcomingEvents: CompanyEvent[] = (eventRows ?? []).map((event) => ({
 
   const gracePeriod = Number(
     projectData?.grace_period_minutes ??
-    projectData?.grace_period ??
-    30
+      projectData?.grace_period ??
+      30
   );
 
   const cardClass =
@@ -360,7 +469,7 @@ const upcomingEvents: CompanyEvent[] = (eventRows ?? []).map((event) => ({
 
       {/* Compact Welcome */}
       <div className="flex items-center justify-between rounded-2xl border border-indigo-100 bg-[#f5f5ff] px-5 py-3.5">
-        <div>
+        <div className="min-w-0">
           <h1 className="text-lg font-bold text-slate-800">
             Good Morning, {employee?.first_name || "Employee"}!
           </h1>
@@ -375,9 +484,35 @@ const upcomingEvents: CompanyEvent[] = (eventRows ?? []).map((event) => ({
               ? ` • ID: ${employee.employee_id}`
               : ""}
           </p>
+
+          {/* Timesheet Reminder */}
+          {showTimesheetReminder && (
+            <div className="mt-3 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5">
+              <Bell className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+
+              <div>
+                <p className="text-xs font-bold text-red-700">
+                  Timesheet Submission Reminder
+                </p>
+
+                <p className="mt-1 text-xs font-semibold leading-5 text-red-600">
+                  Please fill and submit your timesheet as soon as
+                  possible.
+                </p>
+
+                <Link
+                  href="/portal/timesheets"
+                  className="mt-2 inline-flex items-center gap-1 text-xs font-bold text-red-700 underline underline-offset-2 hover:text-red-900"
+                >
+                  Fill Timesheet
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Link>
+              </div>
+            </div>
+          )}
         </div>
 
-        <div className="rounded-xl bg-white p-3 text-indigo-500 shadow-sm">
+        <div className="ml-3 shrink-0 rounded-xl bg-white p-3 text-indigo-500 shadow-sm">
           <Sun className="h-6 w-6" />
         </div>
       </div>
@@ -715,7 +850,6 @@ const upcomingEvents: CompanyEvent[] = (eventRows ?? []).map((event) => ({
       {/* Upcoming Holiday */}
       <section className="rounded-2xl border border-[#eee8ff] bg-[#faf8ff] px-5 py-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-
           <div className="flex items-center gap-3">
             <div className="rounded-xl bg-white p-3 text-violet-500 shadow-sm">
               <PartyPopper className="h-5 w-5" />
@@ -738,8 +872,6 @@ const upcomingEvents: CompanyEvent[] = (eventRows ?? []).map((event) => ({
 
           {holidays.length > 0 ? (
             <div className="flex flex-wrap items-center gap-3">
-
-              {/* Nearest Holiday */}
               <div className="rounded-xl border border-[#eee8ff] bg-white px-4 py-3">
                 <p className="text-xs font-bold text-violet-600">
                   {holidays[0].title}
@@ -752,7 +884,6 @@ const upcomingEvents: CompanyEvent[] = (eventRows ?? []).map((event) => ({
                 </p>
               </div>
 
-              {/* Remaining Holidays */}
               {holidays.length > 1 && (
                 <div className="rounded-xl border border-[#eee8ff] bg-white px-4 py-3">
                   <p className="text-xs font-bold text-slate-700">
@@ -805,13 +936,17 @@ const upcomingEvents: CompanyEvent[] = (eventRows ?? []).map((event) => ({
             <p className="mt-1 text-xs text-slate-300">
               Monthly CTC:{" "}
               {latestPayslip
-                ? `₹${Number(latestPayslip.gross_salary ?? 0).toLocaleString("en-IN")}`
+                ? `₹${Number(
+                    latestPayslip.gross_salary ?? 0
+                  ).toLocaleString("en-IN")}`
                 : "Not available"}
 
               {latestPayslip && latestPayslip.lop_days > 0 && (
                 <span className="ml-1 font-semibold text-amber-300">
                   &bull; {latestPayslip.lop_days} day(s) LOP deduction (-₹
-                  {Number(latestPayslip.lop_deduction ?? 0).toLocaleString("en-IN")})
+                  {Number(
+                    latestPayslip.lop_deduction ?? 0
+                  ).toLocaleString("en-IN")})
                 </span>
               )}
             </p>
@@ -826,7 +961,9 @@ const upcomingEvents: CompanyEvent[] = (eventRows ?? []).map((event) => ({
 
             <span className="font-mono text-2xl font-bold text-emerald-400">
               {latestPayslip
-                ? `₹${Number(latestPayslip.net_salary ?? 0).toLocaleString("en-IN")}`
+                ? `₹${Number(
+                    latestPayslip.net_salary ?? 0
+                  ).toLocaleString("en-IN")}`
                 : "Not available"}
             </span>
           </div>

@@ -1,7 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
-import { useRouter } from "next/navigation";
+import { useState, useMemo } from "react";
 import {
   AttendanceLog,
   Employee,
@@ -54,105 +53,6 @@ interface AttendanceManagerProps {
   globalAttendanceSetting: AttendanceSetting | null;
 }
 
-type HRDecision = "present" | "absent" | "half_day";
-
-type AttendanceLogWithDecision = AttendanceLog & {
-  hr_decision_by?: string | null;
-  hr_decision_at?: string | null;
-  hr_decision_reason?: string | null;
-};
-
-function getTimeInMinutes(value: string): number {
-  const [hours, minutes] = value.slice(0, 5).split(":").map(Number);
-  return hours * 60 + minutes;
-}
-
-function getISTDateAtMinutes(date: string, minutes: number): number {
-  const [year, month, day] = date.split("-").map(Number);
-  return Date.UTC(year, month - 1, day, 0, minutes - 330);
-}
-
-function getHRRemarkAvailability({
-  employee,
-  attendanceDate,
-  projects,
-  approvedLeaves,
-  now,
-}: {
-  employee: Employee;
-  attendanceDate: string;
-  projects: Project[];
-  approvedLeaves: ApprovedLeaveForAttendance[];
-  now: number;
-}): { available: boolean; message: string } {
-  const employeeLeaves = approvedLeaves.filter(
-    (leave) =>
-      leave.employee_id === employee.id &&
-      leave.start_date <= attendanceDate &&
-      leave.end_date >= attendanceDate
-  );
-
-  if (employeeLeaves.length > 1) {
-    return {
-      available: false,
-      message: "Overlapping approved leave requires HR review.",
-    };
-  }
-
-  const leave = employeeLeaves[0];
-
-  if (leave) {
-    const validHalfDay =
-      leave.is_half_day === true &&
-      leave.start_date === attendanceDate &&
-      leave.end_date === attendanceDate &&
-      Number(leave.total_days) === 0.5 &&
-      ["first_half", "second_half"].includes(
-        leave.leave_duration ?? ""
-      );
-
-    if (!validHalfDay) {
-      return {
-        available: false,
-        message: "Approved leave requires review.",
-      };
-    }
-  }
-
-  const project =
-    projects.find((item) => item.id === employee.project_id) ??
-    employee.project;
-
-
-  const shiftStart = project?.shift_start_time || "09:00";
-  const shiftEnd = project?.shift_end_time || "18:00";
-
-  const startMinutes = getTimeInMinutes(shiftStart);
-  let endMinutes = getTimeInMinutes(shiftEnd);
-
-  if (endMinutes <= startMinutes) {
-    endMinutes += 1440;
-  }
-
-  let thresholdMinutes = startMinutes + 180;
-
-  if (leave?.leave_duration === "first_half") {
-    const shiftDuration = endMinutes - startMinutes;
-    thresholdMinutes =
-      startMinutes + Math.floor(shiftDuration / 2) + 180;
-  }
-
-  const thresholdTime = getISTDateAtMinutes(
-    attendanceDate,
-    thresholdMinutes
-  );
-
-  return {
-    available: now >= thresholdTime,
-    message: "HR remark becomes available after the 3-hour threshold.",
-  };
-}
-
 function formatTime(value?: string | null) {
   if (!value) return "—";
 
@@ -162,29 +62,43 @@ function formatTime(value?: string | null) {
   });
 }
 
+function formatDuration(
+  checkIn?: string | null,
+  checkOut?: string | null
+) {
+  if (!checkIn || !checkOut) return "—";
+
+  const start = new Date(checkIn).getTime();
+  const end = new Date(checkOut).getTime();
+
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) {
+    return "—";
+  }
+
+  const totalSeconds = Math.floor((end - start) / 1000);
+
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+
+  return [
+    String(hours).padStart(2, "0"),
+    String(minutes).padStart(2, "0"),
+    String(seconds).padStart(2, "0"),
+  ].join(":");
+}
+
 export default function AttendanceManager({
   logs: initialLogs,
   employees,
   projects,
-  approvedLeaves,
   attendanceSettings,
   canManageAttendanceSettings,
   globalAttendanceSetting,
 }: AttendanceManagerProps) {
-  const router = useRouter();
-  const [currentTime, setCurrentTime] = useState(() => Date.now());
   const [showAttendanceSettings, setShowAttendanceSettings] =
     useState(false);
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setCurrentTime(Date.now());
-    }, 30000);
-
-    return () => clearInterval(timer);
-  }, []);
-
-  const [selectedDate, setSelectedDate] = useState<string>(
+const [selectedDate, setSelectedDate] = useState<string>(
     new Date().toISOString().split("T")[0]
   );
 
@@ -215,22 +129,7 @@ export default function AttendanceManager({
   const [settingsSuccess, setSettingsSuccess] = useState<
     Record<string, string>
   >({});
-
-  const [decisionReasons, setDecisionReasons] = useState<
-    Record<string, string>
-  >({});
-
-  const [savingEmployee, setSavingEmployee] = useState<string | null>(null);
-
-  const [decisionErrors, setDecisionErrors] = useState<
-    Record<string, string>
-  >({});
-
-  const [decisionSuccess, setDecisionSuccess] = useState<
-    Record<string, string>
-  >({});
-
-  const globalEnabled =
+const globalEnabled =
     globalSetting?.count_approved_leaves_toward_weekly_minimum ?? false;
 
   // Department names for the individual settings filter.
@@ -421,79 +320,8 @@ export default function AttendanceManager({
       (log) =>
         log.employee_id === empId &&
         log.attendance_date === selectedDate
-    ) as AttendanceLogWithDecision | undefined;
+    );
   };
-
-  const saveHRDecision = async (
-    employeeId: string,
-    status: HRDecision
-  ) => {
-    const reason = decisionReasons[employeeId]?.trim() || "";
-
-    if (!reason) {
-      setDecisionErrors((prev) => ({
-        ...prev,
-        [employeeId]: "Please enter a reason before saving.",
-      }));
-      return;
-    }
-
-    if (reason.length > 1000) {
-      setDecisionErrors((prev) => ({
-        ...prev,
-        [employeeId]: "Reason cannot exceed 1000 characters.",
-      }));
-      return;
-    }
-
-    setSavingEmployee(employeeId);
-    setDecisionErrors((prev) => ({ ...prev, [employeeId]: "" }));
-    setDecisionSuccess((prev) => ({ ...prev, [employeeId]: "" }));
-
-    try {
-      const response = await fetch("/api/attendance/hr-decision", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          employeeId,
-          attendanceDate: selectedDate,
-          status,
-          reason,
-        }),
-      });
-
-      const result = await response.json();
-
-      if (!response.ok) {
-        throw new Error(
-          result.error || "Unable to save attendance decision."
-        );
-      }
-
-      setDecisionSuccess((prev) => ({
-        ...prev,
-        [employeeId]: "Decision saved successfully.",
-      }));
-
-      setDecisionReasons((prev) => ({
-        ...prev,
-        [employeeId]: "",
-      }));
-
-      router.refresh();
-    } catch (error) {
-      setDecisionErrors((prev) => ({
-        ...prev,
-        [employeeId]:
-          error instanceof Error
-            ? error.message
-            : "Unable to save the decision.",
-      }));
-    } finally {
-      setSavingEmployee(null);
-    }
-  };
-
   const filteredEmployees = employees.filter((emp) => {
     const query = searchTerm.trim().toLowerCase();
 
@@ -1027,7 +855,7 @@ export default function AttendanceManager({
                 Employee Attendance
               </h3>
               <p className="mt-1 text-[11px] text-slate-500">
-                Attendance records and HR decisions for the selected date.
+                Employee clock-in, clock-out and attendance status for the selected date.
               </p>
             </div>
 
@@ -1093,7 +921,7 @@ export default function AttendanceManager({
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1250px] text-left text-xs text-slate-600">
+          <table className="w-full min-w-[1000px] text-left text-xs text-slate-600">
             <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
               <tr>
                 <th className="px-4 py-3.5">Employee</th>
@@ -1103,8 +931,9 @@ export default function AttendanceManager({
                 <th className="px-4 py-3.5">Check-In</th>
                 <th className="px-4 py-3.5">Check-Out</th>
                 <th className="px-4 py-3.5">Total Worked</th>
-                <th className="px-4 py-3.5">Status</th>
-                <th className="min-w-[280px] px-4 py-3.5">HR Decision</th>
+                <th className="px-4 py-3.5">System Attendance</th>
+                <th className="px-4 py-3.5">Reporting Manager Attendance</th>
+                <th className="px-4 py-3.5">Final Attendance Status</th>
               </tr>
             </thead>
 
@@ -1115,14 +944,6 @@ export default function AttendanceManager({
                 const project =
                   projects.find((item) => item.id === emp.project_id) ??
                   emp.project;
-
-                const hrRemarkAvailability = getHRRemarkAvailability({
-                  employee: emp,
-                  attendanceDate: selectedDate,
-                  projects,
-                  approvedLeaves,
-                  now: currentTime,
-                });
 
                 return (
                   <tr
@@ -1165,10 +986,14 @@ export default function AttendanceManager({
 
                     <td className="px-4 py-3.5">
                       <span className="block font-semibold text-slate-800">
-                        {emp.company_name || "Not Assigned"}
+                        {emp.client_type === "outsource"
+                          ? emp.company_name || "Not Assigned"
+                          : "In-House"}
                       </span>
                       <span className="text-[10px] text-slate-400">
-                        {project?.client_country || "—"}
+                        {emp.client_type === "outsource"
+                          ? project?.client_country || "—"
+                          : "Internal"}
                       </span>
                     </td>
 
@@ -1191,7 +1016,7 @@ export default function AttendanceManager({
                     </td>
 
                     <td className="px-4 py-3.5 font-mono font-medium">
-                      {log?.total_hours ? `${log.total_hours} hrs` : "—"}
+                      {formatDuration(log?.check_in_time, log?.check_out_time)}
                     </td>
 
                     <td className="px-4 py-3.5">
@@ -1220,105 +1045,6 @@ export default function AttendanceManager({
                       )}
                     </td>
 
-                    <td className="min-w-[280px] px-4 py-3.5">
-                      {!hrRemarkAvailability.available ? (
-                        <span className="text-[10px] leading-relaxed text-slate-400">
-                          {hrRemarkAvailability.message}
-                        </span>
-                      ) : log?.hr_decision_by ? (
-                        <div className="space-y-1.5">
-                          <span className="inline-flex rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[9px] font-bold uppercase text-indigo-700">
-                            HR Decision Saved
-                          </span>
-
-                          <p className="text-[10px] leading-relaxed text-slate-600">
-                            {log.hr_decision_reason}
-                          </p>
-
-                          {log.hr_decision_at && (
-                            <p className="text-[10px] text-slate-400">
-                              {new Date(
-                                log.hr_decision_at
-                              ).toLocaleString("en-IN")}
-                            </p>
-                          )}
-                        </div>
-                      ) : log?.check_in_time || log?.is_regularized ? (
-                        <span className="text-[10px] text-slate-400">
-                          Punch / regularization recorded
-                        </span>
-                      ) : (
-                        <div className="min-w-[250px] space-y-2">
-                          <textarea
-                            value={decisionReasons[emp.id] || ""}
-                            onChange={(e) =>
-                              setDecisionReasons((prev) => ({
-                                ...prev,
-                                [emp.id]: e.target.value,
-                              }))
-                            }
-                            placeholder="Enter mandatory HR reason..."
-                            maxLength={1000}
-                            rows={2}
-                            disabled={savingEmployee === emp.id}
-                            className="w-full resize-y rounded-lg border border-slate-200 p-2.5 text-xs outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-100"
-                          />
-
-                          <div className="flex flex-wrap gap-1.5">
-                            <button
-                              type="button"
-                              disabled={savingEmployee === emp.id}
-                              onClick={() =>
-                                saveHRDecision(emp.id, "present")
-                              }
-                              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[10px] font-bold text-white transition hover:bg-emerald-700 disabled:opacity-50"
-                            >
-                              Present
-                            </button>
-
-                            <button
-                              type="button"
-                              disabled={savingEmployee === emp.id}
-                              onClick={() =>
-                                saveHRDecision(emp.id, "absent")
-                              }
-                              className="rounded-lg bg-rose-600 px-3 py-1.5 text-[10px] font-bold text-white transition hover:bg-rose-700 disabled:opacity-50"
-                            >
-                              Absent
-                            </button>
-
-                            <button
-                              type="button"
-                              disabled={savingEmployee === emp.id}
-                              onClick={() =>
-                                saveHRDecision(emp.id, "half_day")
-                              }
-                              className="rounded-lg bg-amber-500 px-3 py-1.5 text-[10px] font-bold text-white transition hover:bg-amber-600 disabled:opacity-50"
-                            >
-                              Half Day
-                            </button>
-                          </div>
-
-                          {savingEmployee === emp.id && (
-                            <p className="text-[10px] font-semibold text-indigo-600">
-                              Saving decision...
-                            </p>
-                          )}
-
-                          {decisionErrors[emp.id] && (
-                            <p className="text-[10px] text-rose-600">
-                              {decisionErrors[emp.id]}
-                            </p>
-                          )}
-
-                          {decisionSuccess[emp.id] && (
-                            <p className="text-[10px] text-emerald-600">
-                              {decisionSuccess[emp.id]}
-                            </p>
-                          )}
-                        </div>
-                      )}
-                    </td>
                   </tr>
                 );
               })}
@@ -1326,7 +1052,7 @@ export default function AttendanceManager({
               {filteredEmployees.length === 0 && (
                 <tr>
                   <td
-                    colSpan={9}
+                    colSpan={8}
                     className="px-4 py-12 text-center"
                   >
                     <Users className="mx-auto h-7 w-7 text-slate-300" />

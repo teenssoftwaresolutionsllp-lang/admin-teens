@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { Toaster } from "react-hot-toast"; 
+import { NavigationLoadingProvider } from "@/components/NavigationLoadingProvider";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -33,7 +34,7 @@ export default async function RootLayout(props: {
       >
         <Toaster position="top-center" />
 
-        {props.children}
+        <NavigationLoadingProvider>{props.children}</NavigationLoadingProvider>
       </body>
     </html>
   );

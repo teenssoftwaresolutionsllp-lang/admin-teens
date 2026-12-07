@@ -3,7 +3,7 @@ name: Attendance Auto Checkout
 on:
   schedule:
     # Check every 5 minutes
-    - cron: "*/5 * * * *"
+    - cron: "3-58/5 * * * *"
 
   workflow_dispatch:
     inputs:

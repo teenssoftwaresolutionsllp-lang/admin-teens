@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { useAppRouter } from "@/components/NavigationLoadingProvider";
 import { Mail, Lock, LogIn, Loader2, Sparkles } from "lucide-react";
 
 export default function LoginForm() {
@@ -9,7 +9,7 @@ export default function LoginForm() {
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const router = useRouter();
+  const router = useAppRouter();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { useAppRouter } from "@/components/NavigationLoadingProvider";
 import {
   Lock,
   Eye,
@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 
 export default function ChangePasswordForm() {
-  const router = useRouter();
+  const router = useAppRouter();
 
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");

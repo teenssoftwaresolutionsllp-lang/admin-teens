@@ -1771,7 +1771,10 @@ static async getAttendanceLogs(
       const supabase = await createAdminClient();
       const { data, error } = await supabase
         .from("attendance_regularizations")
-        .select("*, employee:employees(*)")
+        .select(`*,
+          employee:employees!attendance_regularizations_employee_id_fkey(*),
+          submitted_by_employee:employees!attendance_regularizations_submitted_by_fkey(*)
+        `)
         .order("created_at", { ascending: false });
       if (error) throw error;
       return data || [];

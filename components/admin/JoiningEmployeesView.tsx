@@ -1,11 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useAppRouter } from "@/components/NavigationLoadingProvider";
 import {
   Calendar,
   CalendarDays,
-  CalendarRange,
   RefreshCw,
   UserRound,
   Mail,
@@ -30,10 +29,6 @@ import {
   IndianRupee,
   GraduationCap,
   ArrowUpDown,
-  ChevronRight,
-  Eye,
-  Check,
-  AlertCircle,
 } from "lucide-react";
 
 type JoiningCandidate = {
@@ -75,7 +70,7 @@ const statusLabels: Record<string, string> = {
 };
 
 export default function JoiningEmployeesView() {
-  const router = useRouter();
+  const router = useAppRouter();
   const [candidates, setCandidates] = useState<JoiningCandidate[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");

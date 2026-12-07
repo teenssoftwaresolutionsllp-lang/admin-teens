@@ -10,7 +10,7 @@ import {
   type FormEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import { useRouter } from "next/navigation";
+import { useAppRouter } from "@/components/NavigationLoadingProvider";
 import {
   RefreshCw,
   UserPlus,
@@ -433,7 +433,7 @@ const labelClass =
 
 
 export default function JoiningCandidates() {
-  const router = useRouter();
+  const router = useAppRouter();
 
   const [form, setForm] = useState(initialForm);
   const [candidates, setCandidates] = useState<Candidate[]>([]);

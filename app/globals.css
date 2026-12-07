@@ -20,6 +20,22 @@ body {
   overflow: hidden;
 }
 
+
+
+@keyframes loading-progress {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(280%);
+  }
+}
+
+.animate-loading-progress {
+  animation: loading-progress 1.6s ease-in-out infinite;
+}
+
+
 html {
   scroll-behavior: smooth;
 }
@@ -54,9 +70,17 @@ body {
   from { transform: translateY(10px); opacity: 0; }
   to { transform: translateY(0); opacity: 1; }
 }
+@keyframes loadingProgress {
+  0% { transform: translateX(-100%); }
+  50% { transform: translateX(60%); }
+  100% { transform: translateX(220%); }
+}
 .animate-fade-in {
   animation: fadeIn 0.3s ease-out forwards;
 }
 .animate-slide-in {
   animation: slideIn 0.4s ease-out forwards;
+}
+.animate-loading-progress {
+  animation: loadingProgress 1.4s ease-in-out infinite;
 }

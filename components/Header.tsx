@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
+import { useAppRouter } from "@/components/NavigationLoadingProvider";
 import Image from "next/image";
 import {
   Bell,
@@ -34,7 +35,7 @@ interface NotificationItem {
 
 export default function Header({ profile }: HeaderProps) {
   const pathname = usePathname();
-  const router = useRouter();
+  const router = useAppRouter();
   const searchParams = useSearchParams();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
