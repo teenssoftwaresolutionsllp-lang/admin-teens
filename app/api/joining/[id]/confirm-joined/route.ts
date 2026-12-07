@@ -825,6 +825,10 @@ export async function POST(
         date_of_birth: readOnboardingText(personalDetails, "dateOfBirth"),
         blood_group: readOnboardingText(personalDetails, "bloodGroup"),
         marital_status: readOnboardingText(personalDetails, "maritalStatus"),
+        mother_name: readOnboardingText(personalDetails, "motherFullName"),
+        father_name: readOnboardingText(personalDetails, "fatherFullName"),
+        nominee_name: readOnboardingText(personalDetails, "nomineeFullName"),
+        
 
         // Permanent and temporary addresses
         permanent_address: readOnboardingText(addressDetails, "permanentAddress"),
@@ -838,6 +842,10 @@ export async function POST(
         temporary_pincode: readOnboardingText(addressDetails, "temporaryPincode"),
 
         // Bank details
+        bank_account_holder_name: readOnboardingText(
+          bankDetails,
+          "accountHolderName"
+        ),
         bank_name: readOnboardingText(bankDetails, "bankName"),
         bank_account_number: readOnboardingText(bankDetails, "bankAccountNumber"),
         ifsc_code: readOnboardingText(bankDetails, "bankIfsc"),

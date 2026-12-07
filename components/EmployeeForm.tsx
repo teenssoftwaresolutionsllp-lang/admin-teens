@@ -19,50 +19,28 @@ const jobTitlesList: string[] = Array.from(
   )
 ).sort((a, b) => a.localeCompare(b));
 
-interface JoiningCandidate {
-  id: string;
-  first_name: string;
-  last_name: string;
-  personal_email: string | null;
-  mobile_number: string | null;
-  designation: string | null;
-  joining_date: string | null;
-  annual_ctc: number | null;
-  status: string;
-  gender: string | null;
-  probation_period_months: number | null;
-  department: string | null;
-  employment_type: string | null;
-  work_location: string | null;
-  experience_level: string | null;
-  total_experience_years: number | null;
-  total_experience_months: number | null;
-  pf_eligible: boolean;
-  esi_eligible: boolean;
-  pt_eligible: boolean;
-  tds_eligible: boolean;
-  onboarding_status: string;
-  onboarding_submission_id: string | null;
-  conversion_status: string;
-  employee_record_id: string | null;
-}
-
 interface EmployeeFormProps {
-  employee?: Employee;
+  employee: Employee;
+  employeeEducation?: {
+    source_qualification_key: string;
+    qualification_type: string | null;
+    institution_name: string | null;
+    board: string | null;
+    university: string | null;
+    year_of_passing: string | null;
+    result_type: string | null;
+    result_value: string | null;
+  }[];
   departments: Department[];
   projects: Project[];
-  generatedEmployeeId?: string;
-  mode: "add" | "edit";
   role: UserRole;
-  candidate?: JoiningCandidate | null;
 }
 
 
-export default function EmployeeForm({ employee, departments, projects, generatedEmployeeId, mode, role,candidate = null, }: EmployeeFormProps) {
+export default function EmployeeForm({ employee, employeeEducation = [], departments, projects, role }: EmployeeFormProps) {
   const router = useAppRouter();
   const [activeTab, setActiveTab] = useState(0);
   const [isEmailEditing, setIsEmailEditing] = useState(false);
-  const [emailWarning, setEmailWarning] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [isReportingManager, setIsReportingManager] = useState(
     employee?.is_reporting_manager === true
@@ -130,7 +108,6 @@ export default function EmployeeForm({ employee, departments, projects, generate
   // Basic form state
 const [formData, setFormData] = useState<
   Partial<Employee> & {
-    initial_password?: string;
     educational_details?: Record<string, string>;
   }
 >({
@@ -143,15 +120,21 @@ const [formData, setFormData] = useState<
     gender: employee?.gender || null,
     blood_group: employee?.blood_group || "",
     marital_status: employee?.marital_status || null,
+    mother_name: employee?.mother_name || "",
+    father_name: employee?.father_name || "",
+    nominee_name: employee?.nominee_name || "",
 
 
     // Employment Information
-    employee_id: employee?.employee_id || generatedEmployeeId || "",
+    employee_id: employee?.employee_id || "",
     department_id: employee?.department_id || "",
     project_id: employee?.project_id || "",
     shift_type: employee?.shift_type || "general",
     designation: employee?.designation || "",
     employment_type: employee?.employment_type || null,
+    experience_level: employee?.experience_level ?? null,
+    total_experience_years: employee?.total_experience_years ?? null,
+    total_experience_months: employee?.total_experience_months ?? null,
     joining_date: employee?.joining_date?.split("T")[0] || "",
     probation_duration: employee?.probation_duration || 6,
     appointment_date :employee?.appointment_date?.split("T")[0] || "",
@@ -168,6 +151,7 @@ const [formData, setFormData] = useState<
     salary: employee?.salary || undefined,
 
     // Bank & Identity Information
+    bank_account_holder_name: employee?.bank_account_holder_name || "",
     bank_name: employee?.bank_name || "",
     bank_account_number: employee?.bank_account_number || "",
     ifsc_code: employee?.ifsc_code || "",
@@ -261,28 +245,8 @@ educational_details: {
     // Profile / Status
     status: employee?.status || "active",
 
-    // Initial Login
-    initial_password: "Employee@123",
+  } as Partial<Employee>);
 
-  } as Partial<Employee> & { initial_password?: string });
-
-  useEffect(() => {
-    if (mode === "add" && !candidate) {
-      fetch("/api/employees/next-id")
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.employee_id) {
-            setFormData((prev) => ({
-              ...prev,
-              employee_id: data.employee_id,
-            }));
-          }
-        })
-        .catch((error) => {
-          console.error("Failed to fetch employee ID:", error);
-        });
-    }
-  }, [mode, candidate]);
 
   useEffect(() => {
     if (!employee) return;
@@ -319,143 +283,150 @@ educational_details: {
     // =========================
     // FORM DATA
     // =========================
-    setFormData({
-      first_name: employee.first_name ?? "",
-      last_name: employee.last_name ?? "",
-      email: employee.email ?? "",
-      phone: employee.phone ?? "",
 
-      date_of_birth: employee.date_of_birth
-        ? employee.date_of_birth.split("T")[0]
-        : "",
+    if (employee) {
+      // Map education records from the employee_education table
+      const educationDetails: Record<string, string> = {
+        education_10th_institution: "",
+        education_10th_board: "",
+        education_10th_year: "",
+        education_10th_result_type: "",
+        education_10th_result: "",
+        education_12th_institution: "",
+        education_12th_board: "",
+        education_12th_year: "",
+        education_12th_result_type: "",
+        education_12th_result: "",
+        education_graduation_institution: "",
+        education_graduation_board: "",
+        education_graduation_year: "",
+        education_graduation_result_type: "",
+        education_graduation_result: "",
+        education_post_graduation_institution: "",
+        education_post_graduation_board: "",
+        education_post_graduation_year: "",
+        education_post_graduation_result_type: "",
+        education_post_graduation_result: "",
+        education_diploma_institution: "",
+        education_diploma_board: "",
+        education_diploma_year: "",
+        education_diploma_result_type: "",
+        education_diploma_result: "",
+      };
 
-      gender: employee.gender ?? null,
-      blood_group: employee.blood_group ?? "",
-      marital_status: employee.marital_status ?? null,
+      Object.assign(
+        educationDetails,
+        (employee as Employee & {
+          educational_details?: Record<string, string>;
+        }).educational_details || {}
+      );
 
-      employee_id: employee.employee_id ?? "",
-      department_id: employee.department_id ?? "",
-      project_id: employee.project_id ?? "",
-      designation: employee.designation ?? "",
-      employment_type: employee.employment_type ?? null,
+      const qualificationMap: Record<string, string> = {
+        tenth: "10th",
+        twelfth: "12th",
+        graduation: "graduation",
+        post_graduation: "post_graduation",
+        diploma: "diploma",
+      };
 
-      joining_date: employee.joining_date
-        ? employee.joining_date.split("T")[0]
-        : "",
+      employeeEducation.forEach((record) => {
+        const qualification =
+          qualificationMap[record.source_qualification_key?.toLowerCase()];
+        if (!qualification) return;
 
-      probation_duration: employee.probation_duration ?? 6,
+        educationDetails[`education_${qualification}_institution`] =
+          record.institution_name ?? "";
+        educationDetails[`education_${qualification}_board`] =
+          record.university || record.board || "";
+        educationDetails[`education_${qualification}_year`] =
+          record.year_of_passing ?? "";
+        educationDetails[`education_${qualification}_result_type`] =
+          record.result_type ?? "";
+        educationDetails[`education_${qualification}_result`] =
+          record.result_value ?? "";
+      });
 
-      appointment_date: employee.appointment_date
-        ? employee.appointment_date.split("T")[0]
-        : "",
-
-      probation_end_date: employee.probation_end_date
-        ? employee.probation_end_date.split("T")[0]
-        : "",
-
-      confirmation_date: employee.confirmation_date
-        ? employee.confirmation_date.split("T")[0]
-        : "",
-
-      reporting_manager: employee.reporting_manager ?? "",
-      work_location: employee.work_location ?? "",
-
-      // Client
-      client_type: employee.client_type ?? "",
-      company_name: employee.company_name ?? "",
-
-      // Salary
-      salary: employee.salary ?? undefined,
-
-      // Bank & Identity
-      bank_name: employee.bank_name ?? "",
-      bank_account_number: employee.bank_account_number ?? "",
-      ifsc_code: employee.ifsc_code ?? "",
-      pan_number: employee.pan_number ?? "",
-      aadhar_number: employee.aadhar_number ?? "",
-      passport_number: employee.passport_number ?? "",
-      driving_license_number: employee.driving_license_number ?? "",
-
-      // Permanent Address
-      permanent_address: employee.permanent_address ?? "",
-      permanent_city: employee.permanent_city ?? "",
-      permanent_state: employee.permanent_state ?? "",
-      permanent_pincode: employee.permanent_pincode ?? "",
-
-      // Temporary Address
-      temporary_address: employee.temporary_address ?? "",
-      temporary_city: employee.temporary_city ?? "",
-      temporary_state: employee.temporary_state ?? "",
-      temporary_pincode: employee.temporary_pincode ?? "",
-
-      // Emergency Contact 1
-      emergency_contact_name: employee.emergency_contact_name ?? "",
-      emergency_contact_relation:
-        employee.emergency_contact_relation ?? "",
-      emergency_contact_phone:
-        employee.emergency_contact_phone ?? "",
-
-      // Emergency Contact 2
-      emergency_contact_name_2:
-        employee.emergency_contact_name_2 ?? "",
-      emergency_contact_relation_2:
-        employee.emergency_contact_relation_2 ?? "",
-      emergency_contact_phone_2:
-        employee.emergency_contact_phone_2 ?? "",
-
-      // Emergency Contact 3
-      emergency_contact_name_3:
-        employee.emergency_contact_name_3 ?? "",
-      emergency_contact_relation_3:
-        employee.emergency_contact_relation_3 ?? "",
-      emergency_contact_phone_3:
-        employee.emergency_contact_phone_3 ?? "",
-
-        // Skills & Certification
-professional_certification_name:
-  employee.professional_certification_name ?? "",
-professional_certification_organization:
-  employee.professional_certification_organization ?? "",
-professional_certification_credential_id:
-  employee.professional_certification_credential_id ?? "",
-professional_certification_issue_date:
-  employee.professional_certification_issue_date
-    ? employee.professional_certification_issue_date.split("T")[0]
-    : "",
-professional_certification_expiry_date:
-  employee.professional_certification_expiry_date
-    ? employee.professional_certification_expiry_date.split("T")[0]
-    : "",
-technical_skills: employee.technical_skills ?? [],
-
-      // Accessories
-      accessory_type: employee.accessory_type ?? "",
-      accessory_serial: employee.accessory_serial ?? "",
-      peripherals: employee.peripherals ?? [],
-
-      // Statutory
-      esi_number: employee.esi_number ?? "",
-      uan_number: employee.uan_number ?? "",
-      // Education
-educational_details:
-  (employee as Employee & {
-    educational_details?: Record<string, string>;
-  }).educational_details || {},
-      // Status
-      status: employee.status ?? "active",
-
-      // Don't change this in edit
-      initial_password: "Employee@123",
-    } as Partial<Employee> & { initial_password?: string });
-  }, [employee]);
-
-
-
+      setFormData({
+        first_name: employee.first_name ?? "",
+        last_name: employee.last_name ?? "",
+        email: employee.email ?? "",
+        phone: employee.phone ?? "",
+        date_of_birth: employee.date_of_birth ? employee.date_of_birth.split("T")[0] : "",
+        gender: employee.gender ?? null,
+        blood_group: employee.blood_group ?? "",
+        marital_status: employee.marital_status ?? null,
+        mother_name: employee.mother_name ?? "",
+        father_name: employee.father_name ?? "",
+        nominee_name: employee.nominee_name ?? "",
+        employee_id: employee.employee_id ?? "",
+        department_id: employee.department_id ?? "",
+        project_id: employee.project_id ?? "",
+        designation: employee.designation ?? "",
+        employment_type: employee.employment_type ?? null,
+        experience_level: employee.experience_level ?? null,
+        total_experience_years: employee.total_experience_years ?? null,
+        total_experience_months: employee.total_experience_months ?? null,
+        joining_date: employee.joining_date ? employee.joining_date.split("T")[0] : "",
+        probation_duration: employee.probation_duration ?? 6,
+        appointment_date: employee.appointment_date ? employee.appointment_date.split("T")[0] : "",
+        probation_end_date: employee.probation_end_date ? employee.probation_end_date.split("T")[0] : "",
+        confirmation_date: employee.confirmation_date ? employee.confirmation_date.split("T")[0] : "",
+        reporting_manager: employee.reporting_manager ?? "",
+        work_location: employee.work_location ?? "",
+        client_type: employee.client_type ?? "",
+        company_name: employee.company_name ?? "",
+        salary: employee.salary ?? undefined,
+        bank_name: employee.bank_name ?? "",
+        bank_account_holder_name: employee.bank_account_holder_name ?? "",
+        bank_account_number: employee.bank_account_number ?? "",
+        ifsc_code: employee.ifsc_code ?? "",
+        pan_number: employee.pan_number ?? "",
+        aadhar_number: employee.aadhar_number ?? "",
+        passport_number: employee.passport_number ?? "",
+        driving_license_number: employee.driving_license_number ?? "",
+        permanent_address: employee.permanent_address ?? "",
+        permanent_city: employee.permanent_city ?? "",
+        permanent_state: employee.permanent_state ?? "",
+        permanent_pincode: employee.permanent_pincode ?? "",
+        temporary_address: employee.temporary_address ?? "",
+        temporary_city: employee.temporary_city ?? "",
+        temporary_state: employee.temporary_state ?? "",
+        temporary_pincode: employee.temporary_pincode ?? "",
+        emergency_contact_name: employee.emergency_contact_name ?? "",
+        emergency_contact_relation: employee.emergency_contact_relation ?? "",
+        emergency_contact_phone: employee.emergency_contact_phone ?? "",
+        emergency_contact_name_2: employee.emergency_contact_name_2 ?? "",
+        emergency_contact_relation_2: employee.emergency_contact_relation_2 ?? "",
+        emergency_contact_phone_2: employee.emergency_contact_phone_2 ?? "",
+        emergency_contact_name_3: employee.emergency_contact_name_3 ?? "",
+        emergency_contact_relation_3: employee.emergency_contact_relation_3 ?? "",
+        emergency_contact_phone_3: employee.emergency_contact_phone_3 ?? "",
+        professional_certification_name: employee.professional_certification_name ?? "",
+        professional_certification_organization: employee.professional_certification_organization ?? "",
+        professional_certification_credential_id: employee.professional_certification_credential_id ?? "",
+        professional_certification_issue_date: employee.professional_certification_issue_date
+          ? employee.professional_certification_issue_date.split("T")[0]
+          : "",
+        professional_certification_expiry_date: employee.professional_certification_expiry_date
+          ? employee.professional_certification_expiry_date.split("T")[0]
+          : "",
+        technical_skills: employee.technical_skills ?? [],
+        accessory_type: employee.accessory_type ?? "",
+        accessory_serial: employee.accessory_serial ?? "",
+        peripherals: employee.peripherals ?? [],
+        esi_number: employee.esi_number ?? "",
+        uan_number: employee.uan_number ?? "",
+        educational_details: educationDetails,
+        status: employee.status ?? "active",
+      } as Partial<Employee>);
+    }
+    }, [employee, employeeEducation]);
   
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
     const { name, value } = e.target;
     setFormData((prev) => ({ ...prev, [name]: value === "" ? null : value }));
   };
+
 
   const genrateEmail = (firstName: string, lastName: string)=>{
     const first = firstName.trim().toLowerCase().replace(/\s+/g, "");
@@ -475,46 +446,8 @@ educational_details:
      return date.toISOString().split("T")[0];
   }
 
-  const checkDuplicateName = async (
-  firstName: string,
-  lastName: string
-) => {
-  if (!firstName.trim() || !lastName.trim() || mode !== "add") {
-    setEmailWarning("");
-    return;
-  }
-
-  try {
-    const response = await fetch("/api/employees");
-    const data = await response.json();
-
-    const employees = data.employees || data;
-
-    const duplicate = employees.some((employee: Employee) => {
-      return (
-        employee.first_name?.trim().toLowerCase() ===
-          firstName.trim().toLowerCase() &&
-        employee.last_name?.trim().toLowerCase() ===
-          lastName.trim().toLowerCase()
-      );
-    });
-
-    if (duplicate) {
-      setEmailWarning(
-        "An employee with this Given Name and Surname already exists. Please edit the email."
-      );
-      setIsEmailEditing(true);
-    } else {
-      setEmailWarning("");
-      setIsEmailEditing(false);
-    }
-  } catch (error) {
-    console.error("Error checking employee name:", error);
-  }
-};
-
 const handleManagerPermission = async () => {
-  if (mode !== "edit" || !employee?.id) return;
+  if (!employee?.id) return;
 
   const nextValue = !isReportingManager;
 
@@ -562,132 +495,18 @@ const handleSubmit = async (e: React.FormEvent) => {
   setError([]);
 
   // ---------------------------------------------------------
-  // VALIDATION FOR ADD MODE
-  // ---------------------------------------------------------
-  if (mode === "add") {
-    const missingFields: string[] = [];
-
-    // Personal Info
-    if (!formData.first_name?.trim()) {
-      missingFields.push("First Name");
-    }
-
-    if (!formData.last_name?.trim()) {
-      missingFields.push("Last Name");
-    }
-
-    if (!formData.email?.trim()) {
-      missingFields.push("Email");
-    }
-
-    if (!formData.phone?.trim() || formData.phone.trim().length < 10) {
-      missingFields.push("Phone (10 digits)");
-    }
-
-    if (!formData.employee_id?.trim()) {
-      missingFields.push("Employee ID");
-    }
-
-    // Employment
-    if (!formData.department_id) {
-      missingFields.push("Department");
-    }
-
-    if (!formData.designation?.trim()) {
-      missingFields.push("Designation");
-    }
-
-    if (!formData.employment_type) {
-      missingFields.push("Employment Type");
-    }
-
-    if (!formData.joining_date) {
-      missingFields.push("Joining Date");
-    }
-
-    if (!formData.probation_end_date) {
-      missingFields.push("Probation End Date");
-    }
-
-    if (
-      formData.salary === undefined ||
-      formData.salary === null
-    ) {
-      missingFields.push("CTC");
-    }
-
-    // Statutory
-    if (esiEligible && !esiNumber.trim()) {
-      missingFields.push("ESI Number");
-    }
-
-    if (ptEligible && !ptNumber.trim()) {
-      missingFields.push("P.T Number");
-    }
-
-    // ---------------------------------------------------------
-    // SHOW VALIDATION ERRORS
-    // ---------------------------------------------------------
-    if (missingFields.length > 0) {
-      setError(missingFields);
-
-      const employmentFields = [
-        "Employee ID",
-        "Department",
-        "Designation",
-        "Employment Type",
-        "Joining Date",
-        "Probation End Date",
-        "Work Location",
-        "CTC",
-        "Client Type",
-        "Client Name",
-        "Project",
-      ];
-
-      const statutoryFields = [
-        "ESI Number",
-        "P.T Number",
-      ];
-
-      if (
-        missingFields.some((field) =>
-          statutoryFields.includes(field)
-        )
-      ) {
-        setActiveTab(2);
-      } else if (
-        missingFields.some((field) =>
-          employmentFields.includes(field)
-        )
-      ) {
-        setActiveTab(1);
-      } else {
-        setActiveTab(0);
-      }
-
-      return;
-    }
-  }
-
-  // ---------------------------------------------------------
   // SAVE
   // ---------------------------------------------------------
   setIsLoading(true);
 
   try {
-    const url =
-      mode === "add"
-        ? "/api/employees"
-        : `/api/employees/${employee?.id}`;
+    if (!employee?.id) {
+      throw new Error("Employee record not found");
+    }
 
-    const method = mode === "add" ? "POST" : "PUT";
-
-      const {
-        initial_password: _initial_password,
-        ...employeeData
-      } = formData;
-      void _initial_password;
+    const url = `/api/employees/${employee.id}`;
+    const method = "PUT";
+    const employeeData = formData;
 
     const payload: Record<string, unknown> = {
       ...employeeData,
@@ -715,9 +534,6 @@ const handleSubmit = async (e: React.FormEvent) => {
           
     };
 
-    if (mode === "add") {
-      payload.initial_password = formData.initial_password || "Employee@123";
-    }
 
     console.log("Saving employee:", payload);
 
@@ -743,13 +559,9 @@ const handleSubmit = async (e: React.FormEvent) => {
       );
     }
 
-    toast.success(
-      mode === "add"
-        ? "Employee created successfully"
-        : "Employee profile updated successfully"
-    );
+    toast.success("Employee profile updated successfully");
 
-    const employeeId = mode === "add" ? data.id : employee?.id;
+    const employeeId = employee.id;
     
     if (!employeeId) {
       throw new Error("Employee ID not found after saving");
@@ -776,16 +588,16 @@ const handleSubmit = async (e: React.FormEvent) => {
 };
 
   const tabs = [
-  { name: "personal", icon: User },
-  { name: "CurrentEmployment", icon: Briefcase },
-  { name: "Statutory", icon: File },
-  { name: "Education", icon: File },
-  { name: "Skills & Certifications", icon: KeyRound },
-  { name: "Bank & Identity", icon: CreditCard },
-  { name: "Address & Emergency", icon: MapPin },
-  { name: "Documentation", icon: FileText },
-  { name: "Accessory Management", icon: LaptopMinimal },
-];
+    { name: "Personal", icon: User },
+    { name: "Current Employment", icon: Briefcase },
+    { name: "Statutory", icon: File },
+    { name: "Education", icon: FileText },
+    { name: "Skills & Certification", icon: KeyRound },
+    { name: "Bank & Identity", icon: CreditCard },
+    { name: "Address", icon: MapPin },
+    { name: "Documentation", icon: FileText },
+    { name: "Accessory Management", icon: LaptopMinimal },
+  ];
   return (
     <div className="bg-white rounded-2xl shadow-sm border border-slate-200/90 overflow-hidden">
       {/* Tabs Bar */}
@@ -839,67 +651,60 @@ const handleSubmit = async (e: React.FormEvent) => {
         {/* Tab 0: Personal */}
         <div className={activeTab === 0 ? "block" : "hidden"}>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                  Given Name *
-                </label>
 
-                <input
-                  required
-                  type="text"
-                  name="first_name"
-                  value={formData.first_name || ""}
-                  onChange={(e) => {
-                    const firstName = e.target.value;
-
-                    setFormData((prev) => {
-                      const lastName = prev.last_name || "";
-
-                      return {
-                        ...prev,
-                        first_name: firstName,
-                        email: mode === "add" && !isEmailEditing ? genrateEmail(firstName, lastName) : prev.email,
-                      };
-                    });
-                    setEmailWarning("");
-                  }}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
-                />
-              </div>
+            {/* Given Name */}
             <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                  SurName *
-                </label>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                Given Name *
+              </label>
+              <input
+                required
+                type="text"
+                name="first_name"
+                value={formData.first_name || ""}
+                onChange={(e) => {
+                  const firstName = e.target.value;
 
-                <input
-                  required
-                  type="text"
-                  name="last_name"
-                  value={formData.last_name || ""}
-                  onChange={(e) => {
-                    const lastName = e.target.value;
+                  setFormData((prev) => ({
+                    ...prev,
+                    first_name: firstName,
+                  }));
 
-                    setFormData((prev) => {
-                      const firstName = prev.first_name || "";
-
-                      return {
-                        ...prev,
-                        last_name: lastName,
-                        email: mode === "add" && !isEmailEditing ? genrateEmail(firstName, lastName) : prev.email,
-                      };
-                    });
-                    setEmailWarning("");
-                      checkDuplicateName(
-                        formData.first_name || "",
-                        lastName,
-                      );
-                  }}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
-                />
+                }}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
+              />
             </div>
+
+            {/* Surname */}
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                Surname *
+              </label>
+              <input
+                required
+                type="text"
+                name="last_name"
+                value={formData.last_name || ""}
+                onChange={(e) => {
+                  const lastName = e.target.value;
+
+                  setFormData((prev) => ({
+                    ...prev,
+                    last_name: lastName,
+                  }));
+
+
+                }}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
+              />
+            </div>
+
+            {/* Email */}
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">Email *</label>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
+                  Email *
+                </label>
 
                 {isEmailEditing ? (
                   <button
@@ -949,82 +754,354 @@ const handleSubmit = async (e: React.FormEvent) => {
                 }`}
               />
 
-              {emailWarning && (
-                <p className="mt-1.5 text-xs font-medium text-amber-600">
-                  ⚠️ {emailWarning}
-                </p>
-              )}
             </div>
+
+            {/* Phone Number */}
             <div>
               <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
                 Phone Number
               </label>
-              <input type="tel" name="phone" value={formData.phone || ""}
+              <input
+                type="tel"
+                name="phone"
+                value={formData.phone || ""}
                 onChange={(e) => {
                   const value = e.target.value.replace(/\D/g, "").slice(0, 10);
+
                   setFormData((prev) => ({
                     ...prev,
                     phone: value,
                   }));
-                }} inputMode="numeric" maxLength={10} pattern="[0-9]{10}" required placeholder="Enter 10-digit phone number" className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
+                }}
+                inputMode="numeric"
+                maxLength={10}
+                pattern="[0-9]{10}"
+                required
+                placeholder="Enter 10-digit phone number"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
               />
             </div>
 
-            {mode === "add" && (
-              <div className="md:col-span-2 p-5 bg-gradient-to-r from-indigo-50 via-indigo-50/70 to-blue-50 border border-indigo-200/90 rounded-2xl">
-                <div className="flex items-center gap-2 mb-2 text-indigo-900">
-                  <KeyRound className="h-4 w-4 text-indigo-600" />
-                  <label className="text-xs font-extrabold uppercase tracking-wider">
-                    Initial Employee Login Credentials
-                  </label>
-                </div>
-                <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
-                  <input
-                    type="text"
-                    name="initial_password"
-                    value={formData.initial_password || "Employee@123"}
-                    onChange={handleChange}
-                    className="w-full max-w-xs rounded-xl border border-indigo-300 bg-white px-3.5 py-2 text-sm font-mono text-indigo-950 font-bold shadow-sm"
-                  />
-                  <span className="text-xs text-indigo-700 font-medium">
-                    Employee will use their email & this temporary password to log in and finish their KYC profile.
-                  </span>
-                </div>
-              </div>
-            )}
 
+            {/* Date of Birth */}
             <div>
-              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">Date of Birth</label>
-              <input type="date" name="date_of_birth" value={formData.date_of_birth || ""} onChange={handleChange} className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none" />
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                Date of Birth
+              </label>
+              <input
+                type="date"
+                name="date_of_birth"
+                value={formData.date_of_birth || ""}
+                onChange={handleChange}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
+              />
             </div>
+
+            {/* Calculated Age */}
             <div>
-              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">Gender</label>
-              <select name="gender" value={formData.gender || ""} onChange={handleChange} className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none">
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                Age
+              </label>
+              <input
+                type="text"
+                readOnly
+                value={
+                  formData.date_of_birth
+                    ? (() => {
+                        const dob = new Date(
+                          `${formData.date_of_birth}T00:00:00`
+                        );
+                        const today = new Date();
+
+                        let age = today.getFullYear() - dob.getFullYear();
+
+                        const birthdayPending =
+                          today.getMonth() < dob.getMonth() ||
+                          (today.getMonth() === dob.getMonth() &&
+                            today.getDate() < dob.getDate());
+
+                        if (birthdayPending) age--;
+
+                        return age >= 0 ? `${age} years` : "";
+                      })()
+                    : ""
+                }
+                placeholder="Calculated from date of birth"
+                className="w-full rounded-xl border border-slate-200 bg-slate-100 px-3.5 py-2.5 text-sm font-semibold text-slate-600 outline-none cursor-not-allowed"
+              />
+            </div>
+
+            {/* Gender */}
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                Gender
+              </label>
+              <select
+                name="gender"
+                value={formData.gender || ""}
+                onChange={handleChange}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
+              >
                 <option value="">Select Gender</option>
                 <option value="male">Male</option>
                 <option value="female">Female</option>
                 <option value="other">Other</option>
               </select>
             </div>
+
+            {/* Blood Group */}
             <div>
-              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">Blood Group</label>
-              <select name="blood_group" value={formData.blood_group || ""} onChange={handleChange} className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none">
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                Blood Group
+              </label>
+              <select
+                name="blood_group"
+                value={formData.blood_group || ""}
+                onChange={handleChange}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
+              >
                 <option value="">Select Blood Group</option>
-                <option value="A+">A+</option><option value="A-">A-</option>
-                <option value="B+">B+</option><option value="B-">B-</option>
-                <option value="AB+">AB+</option><option value="AB-">AB-</option>
-                <option value="O+">O+</option><option value="O-">O-</option>
+                <option value="A+">A+</option>
+                <option value="A-">A-</option>
+                <option value="B+">B+</option>
+                <option value="B-">B-</option>
+                <option value="AB+">AB+</option>
+                <option value="AB-">AB-</option>
+                <option value="O+">O+</option>
+                <option value="O-">O-</option>
               </select>
             </div>
+
+            {/* Marital Status */}
             <div>
-              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">Marital Status</label>
-              <select name="marital_status" value={formData.marital_status || ""} onChange={handleChange} className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none">
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                Marital Status
+              </label>
+              <select
+                name="marital_status"
+                value={formData.marital_status || ""}
+                onChange={handleChange}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
+              >
                 <option value="">Select Marital Status</option>
                 <option value="single">Single</option>
                 <option value="married">Married</option>
                 <option value="divorced">Divorced</option>
                 <option value="widowed">Widowed</option>
               </select>
+            </div>
+
+            {/* Mother's Name */}
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                Mother&apos;s Name
+              </label>
+              <input
+                type="text"
+                name="mother_name"
+                value={formData.mother_name || ""}
+                onChange={handleChange}
+                placeholder="Enter mother's full name"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
+              />
+            </div>
+
+            {/* Father's Name */}
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                Father&apos;s Name
+              </label>
+              <input
+                type="text"
+                name="father_name"
+                value={formData.father_name || ""}
+                onChange={handleChange}
+                placeholder="Enter father's full name"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
+              />
+            </div>
+
+            {/* Nominee Name */}
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                Nominee Name
+              </label>
+              <input
+                type="text"
+                name="nominee_name"
+                value={formData.nominee_name || ""}
+                onChange={handleChange}
+                placeholder="Enter nominee's full name"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
+              />
+            </div>
+          </div>
+
+          {/* Emergency Contacts */}
+          <div className="mt-8 border-t border-slate-200 pt-6">
+            <div className="mb-5">
+              <h3 className="text-sm font-extrabold text-slate-900 uppercase tracking-wider">
+                Emergency Contacts
+              </h3>
+              <p className="mt-1 text-xs text-slate-500">
+                Add people to contact in case of an emergency.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+
+              {/* Emergency Contact 1 */}
+              <div className="md:col-span-2">
+                <h4 className="text-xs font-bold text-indigo-700 uppercase tracking-wider">
+                  Primary Emergency Contact
+                </h4>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                  Contact Name
+                </label>
+                <input
+                  type="text"
+                  name="emergency_contact_name"
+                  value={formData.emergency_contact_name || ""}
+                  onChange={handleChange}
+                  placeholder="Enter contact name"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                  Relationship
+                </label>
+                <input
+                  type="text"
+                  name="emergency_contact_relation"
+                  value={formData.emergency_contact_relation || ""}
+                  onChange={handleChange}
+                  placeholder="e.g. Father, Mother, Spouse"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                  Phone Number
+                </label>
+                <input
+                  type="tel"
+                  name="emergency_contact_phone"
+                  value={formData.emergency_contact_phone || ""}
+                  onChange={handleChange}
+                  placeholder="Enter 10-digit phone number"
+                  inputMode="numeric"
+                  maxLength={10}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
+                />
+              </div>
+
+              {/* Emergency Contact 2 */}
+              <div className="md:col-span-2 mt-4">
+                <h4 className="text-xs font-bold text-indigo-700 uppercase tracking-wider">
+                  Secondary Emergency Contact
+                </h4>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                  Contact Name
+                </label>
+                <input
+                  type="text"
+                  name="emergency_contact_name_2"
+                  value={formData.emergency_contact_name_2 || ""}
+                  onChange={handleChange}
+                  placeholder="Enter contact name"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                  Relationship
+                </label>
+                <input
+                  type="text"
+                  name="emergency_contact_relation_2"
+                  value={formData.emergency_contact_relation_2 || ""}
+                  onChange={handleChange}
+                  placeholder="e.g. Brother, Sister, Friend"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                  Phone Number
+                </label>
+                <input
+                  type="tel"
+                  name="emergency_contact_phone_2"
+                  value={formData.emergency_contact_phone_2 || ""}
+                  onChange={handleChange}
+                  placeholder="Enter 10-digit phone number"
+                  inputMode="numeric"
+                  maxLength={10}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
+                />
+              </div>
+
+              {/* Emergency Contact 3 */}
+              <div className="md:col-span-2 mt-4">
+                <h4 className="text-xs font-bold text-indigo-700 uppercase tracking-wider">
+                  Additional Emergency Contact
+                </h4>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                  Contact Name
+                </label>
+                <input
+                  type="text"
+                  name="emergency_contact_name_3"
+                  value={formData.emergency_contact_name_3 || ""}
+                  onChange={handleChange}
+                  placeholder="Enter contact name"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                  Relationship
+                </label>
+                <input
+                  type="text"
+                  name="emergency_contact_relation_3"
+                  value={formData.emergency_contact_relation_3 || ""}
+                  onChange={handleChange}
+                  placeholder="e.g. Relative, Friend"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                  Phone Number
+                </label>
+                <input
+                  type="tel"
+                  name="emergency_contact_phone_3"
+                  value={formData.emergency_contact_phone_3 || ""}
+                  onChange={handleChange}
+                  placeholder="Enter 10-digit phone number"
+                  inputMode="numeric"
+                  maxLength={10}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
+                />
+              </div>
             </div>
           </div>
         </div>
@@ -1514,7 +1591,7 @@ const handleSubmit = async (e: React.FormEvent) => {
             )}
 
             {/* Status - Edit Only */}
-              {mode === "edit" && (role === "hr" || role === "ceo") && (
+              {(role === "hr" || role === "ceo") && (
                 <div className="md:col-span-2 rounded-xl border border-indigo-200 bg-indigo-50/50 p-4">
                   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                     <div>
@@ -1557,6 +1634,21 @@ const handleSubmit = async (e: React.FormEvent) => {
         {/* Tab 4:  Bank & Identity*/}
         <div className={activeTab === 5? "block" : "hidden"}>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            {/* Bank Account Name */}
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                Bank Account Name
+              </label>
+
+              <input
+                type="text"
+                name="bank_account_holder_name"
+                value={formData.bank_account_holder_name || ""}
+                onChange={handleChange}
+                placeholder="Enter name as per bank account"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
+              />
+            </div>
 
             {/* Bank Name */}
             <div>
@@ -1870,10 +1962,6 @@ const handleSubmit = async (e: React.FormEvent) => {
 
               </div>
             </section>
-{/* 
-              </div>
-            </section> */}
-
 
             {/* ================= EMERGENCY CONTACT ================= */}
             <section>
@@ -2118,334 +2206,334 @@ const handleSubmit = async (e: React.FormEvent) => {
         )}
 
         {/* Tab 3: Skills & Certification */}
-<div className={activeTab === 4 ? "block" : "hidden"}>
-  <div className="space-y-6">
+        <div className={activeTab === 4 ? "block" : "hidden"}>
+          <div className="space-y-6">
 
-    {/* Professional Certification */}
-    <section className="rounded-xl border border-slate-200 p-5">
-      <h3 className="mb-4 text-sm font-bold uppercase tracking-wider text-slate-900">
-        Professional Certification
-      </h3>
+            {/* Professional Certification */}
+            <section className="rounded-xl border border-slate-200 p-5">
+              <h3 className="mb-4 text-sm font-bold uppercase tracking-wider text-slate-900">
+                Professional Certification
+              </h3>
 
-      <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+              <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
 
-        <div>
-          <label className="mb-1.5 block text-xs font-bold text-slate-700">
-            Certification Name
-          </label>
-          <input
-            type="text"
-            name="professional_certification_name"
-            value={formData.professional_certification_name || ""}
-            onChange={handleChange}
-            placeholder="Enter certification name"
-            className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
-          />
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-slate-700">
+                    Certification Name
+                  </label>
+                  <input
+                    type="text"
+                    name="professional_certification_name"
+                    value={formData.professional_certification_name || ""}
+                    onChange={handleChange}
+                    placeholder="Enter certification name"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-slate-700">
+                    Organization
+                  </label>
+                  <input
+                    type="text"
+                    name="professional_certification_organization"
+                    value={formData.professional_certification_organization || ""}
+                    onChange={handleChange}
+                    placeholder="Enter organization"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-slate-700">
+                    Credential ID
+                  </label>
+                  <input
+                    type="text"
+                    name="professional_certification_credential_id"
+                    value={formData.professional_certification_credential_id || ""}
+                    onChange={handleChange}
+                    placeholder="Enter credential ID"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-slate-700">
+                    Issue Date
+                  </label>
+                  <input
+                    type="date"
+                    name="professional_certification_issue_date"
+                    value={formData.professional_certification_issue_date || ""}
+                    onChange={handleChange}
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-slate-700">
+                    Expiry Date
+                  </label>
+                  <input
+                    type="date"
+                    name="professional_certification_expiry_date"
+                    value={formData.professional_certification_expiry_date || ""}
+                    onChange={handleChange}
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+
+              </div>
+            </section>
+
+            {/* Technical Skills */}
+            <section className="rounded-xl border border-slate-200 p-5">
+              <h3 className="mb-4 text-sm font-bold uppercase tracking-wider text-slate-900">
+                Technical Skills
+              </h3>
+
+              <div className="flex gap-3">
+                <input
+                  type="text"
+                  value={skillInput}
+                  onChange={(e) => setSkillInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+
+                      const skill = skillInput.trim();
+                      const currentSkills = Array.isArray(formData.technical_skills)
+                        ? formData.technical_skills
+                        : [];
+
+                      if (
+                        skill &&
+                        !currentSkills.some(
+                          (item) => item.toLowerCase() === skill.toLowerCase()
+                        )
+                      ) {
+                        setFormData((prev) => ({
+                          ...prev,
+                          technical_skills: [
+                            ...(Array.isArray(prev.technical_skills)
+                              ? prev.technical_skills
+                              : []),
+                            skill,
+                          ],
+                        }));
+                      }
+
+                      setSkillInput("");
+                    }
+                  }}
+                  placeholder="Enter a skill, e.g. React"
+                  className="min-w-0 flex-1 rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
+                />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const skill = skillInput.trim();
+                    const currentSkills = Array.isArray(formData.technical_skills)
+                      ? formData.technical_skills
+                      : [];
+
+                    if (!skill) return;
+
+                    if (
+                      currentSkills.some(
+                        (item) => item.toLowerCase() === skill.toLowerCase()
+                      )
+                    ) {
+                      toast.error("Skill already added");
+                      return;
+                    }
+
+                    setFormData((prev) => ({
+                      ...prev,
+                      technical_skills: [
+                        ...(Array.isArray(prev.technical_skills)
+                          ? prev.technical_skills
+                          : []),
+                        skill,
+                      ],
+                    }));
+
+                    setSkillInput("");
+                  }}
+                  className="rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-indigo-700"
+                >
+                  + Add
+                </button>
+              </div>
+
+              <div className="mt-4 flex flex-wrap gap-2">
+                {Array.isArray(formData.technical_skills) &&
+                  formData.technical_skills.map((skill, index) => (
+                    <span
+                      key={`${skill}-${index}`}
+                      className="inline-flex items-center gap-2 rounded-full bg-indigo-50 px-3 py-2 text-sm font-medium text-indigo-700"
+                    >
+                      {skill}
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFormData((prev) => ({
+                            ...prev,
+                            technical_skills: (
+                              Array.isArray(prev.technical_skills)
+                                ? prev.technical_skills
+                                : []
+                            ).filter((_, i) => i !== index),
+                          }))
+                        }
+                        className="font-bold text-red-500"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+              </div>
+            </section>
+
+          </div>
         </div>
 
-        <div>
-          <label className="mb-1.5 block text-xs font-bold text-slate-700">
-            Organization
-          </label>
-          <input
-            type="text"
-            name="professional_certification_organization"
-            value={formData.professional_certification_organization || ""}
-            onChange={handleChange}
-            placeholder="Enter organization"
-            className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
-          />
-        </div>
+        {/* Tab 3: Education */}
+        <div className={activeTab === 3 ? "block" : "hidden"}>
+          <div className="space-y-6">
+            <div>
+              <h3 className="text-sm font-bold uppercase tracking-wider text-slate-900">
+                Education Details
+              </h3>
+              <p className="mt-1 text-xs text-slate-500">
+                Add the employee&aposs educational qualifications.
+              </p>
+            </div>
 
-        <div>
-          <label className="mb-1.5 block text-xs font-bold text-slate-700">
-            Credential ID
-          </label>
-          <input
-            type="text"
-            name="professional_certification_credential_id"
-            value={formData.professional_certification_credential_id || ""}
-            onChange={handleChange}
-            placeholder="Enter credential ID"
-            className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
-          />
-        </div>
+            {[
+              { key: "10th", label: "10th / SSC" },
+              { key: "12th", label: "Intermediate / 12th" },
+              { key: "graduation", label: "Graduation" },
+              { key: "post_graduation", label: "Post Graduation" },
+              { key: "diploma", label: "Diploma" },
+            ].map((education) => {
+              const details = formData.educational_details || {};
 
-        <div>
-          <label className="mb-1.5 block text-xs font-bold text-slate-700">
-            Issue Date
-          </label>
-          <input
-            type="date"
-            name="professional_certification_issue_date"
-            value={formData.professional_certification_issue_date || ""}
-            onChange={handleChange}
-            className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
-          />
-        </div>
-
-        <div>
-          <label className="mb-1.5 block text-xs font-bold text-slate-700">
-            Expiry Date
-          </label>
-          <input
-            type="date"
-            name="professional_certification_expiry_date"
-            value={formData.professional_certification_expiry_date || ""}
-            onChange={handleChange}
-            className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
-          />
-        </div>
-
-      </div>
-    </section>
-
-    {/* Technical Skills */}
-    <section className="rounded-xl border border-slate-200 p-5">
-      <h3 className="mb-4 text-sm font-bold uppercase tracking-wider text-slate-900">
-        Technical Skills
-      </h3>
-
-      <div className="flex gap-3">
-        <input
-          type="text"
-          value={skillInput}
-          onChange={(e) => setSkillInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-
-              const skill = skillInput.trim();
-              const currentSkills = Array.isArray(formData.technical_skills)
-                ? formData.technical_skills
-                : [];
-
-              if (
-                skill &&
-                !currentSkills.some(
-                  (item) => item.toLowerCase() === skill.toLowerCase()
-                )
-              ) {
+              const updateEducation = (
+                field: string,
+                value: string
+              ) => {
                 setFormData((prev) => ({
                   ...prev,
-                  technical_skills: [
-                    ...(Array.isArray(prev.technical_skills)
-                      ? prev.technical_skills
-                      : []),
-                    skill,
-                  ],
+                  educational_details: {
+                    ...(prev.educational_details || {}),
+                    [`education_${education.key}_${field}`]: value,
+                  },
                 }));
-              }
+              };
 
-              setSkillInput("");
-            }
-          }}
-          placeholder="Enter a skill, e.g. React"
-          className="min-w-0 flex-1 rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
-        />
+              return (
+                <section
+                  key={education.key}
+                  className="rounded-xl border border-slate-200 p-5 space-y-4"
+                >
+                  <h4 className="text-sm font-bold text-slate-900">
+                    {education.label}
+                  </h4>
 
-        <button
-          type="button"
-          onClick={() => {
-            const skill = skillInput.trim();
-            const currentSkills = Array.isArray(formData.technical_skills)
-              ? formData.technical_skills
-              : [];
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Institution Name
+                      </label>
+                      <input
+                        type="text"
+                        value={
+                          details[`education_${education.key}_institution`] || ""
+                        }
+                        onChange={(e) =>
+                          updateEducation("institution", e.target.value)
+                        }
+                        placeholder="Enter institution name"
+                        className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
+                      />
+                    </div>
 
-            if (!skill) return;
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Board / University
+                      </label>
+                      <input
+                        type="text"
+                        value={details[`education_${education.key}_board`] || ""}
+                        onChange={(e) =>
+                          updateEducation("board", e.target.value)
+                        }
+                        placeholder="Enter board or university"
+                        className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
+                      />
+                    </div>
 
-            if (
-              currentSkills.some(
-                (item) => item.toLowerCase() === skill.toLowerCase()
-              )
-            ) {
-              toast.error("Skill already added");
-              return;
-            }
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Passing Year
+                      </label>
+                      <input
+                        type="text"
+                        value={details[`education_${education.key}_year`] || ""}
+                        onChange={(e) =>
+                          updateEducation("year", e.target.value)
+                        }
+                        placeholder="e.g. 2022"
+                        maxLength={4}
+                        className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
+                      />
+                    </div>
 
-            setFormData((prev) => ({
-              ...prev,
-              technical_skills: [
-                ...(Array.isArray(prev.technical_skills)
-                  ? prev.technical_skills
-                  : []),
-                skill,
-              ],
-            }));
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Result Type
+                      </label>
+                      <select
+                        value={
+                          details[`education_${education.key}_result_type`] || ""
+                        }
+                        onChange={(e) =>
+                          updateEducation("result_type", e.target.value)
+                        }
+                        className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
+                      >
+                        <option value="">Select Result Type</option>
+                        <option value="Percentage">Percentage</option>
+                        <option value="CGPA">CGPA</option>
+                        <option value="Grade">Grade</option>
+                      </select>
+                    </div>
 
-            setSkillInput("");
-          }}
-          className="rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-indigo-700"
-        >
-          + Add
-        </button>
-      </div>
-
-      <div className="mt-4 flex flex-wrap gap-2">
-        {Array.isArray(formData.technical_skills) &&
-          formData.technical_skills.map((skill, index) => (
-            <span
-              key={`${skill}-${index}`}
-              className="inline-flex items-center gap-2 rounded-full bg-indigo-50 px-3 py-2 text-sm font-medium text-indigo-700"
-            >
-              {skill}
-
-              <button
-                type="button"
-                onClick={() =>
-                  setFormData((prev) => ({
-                    ...prev,
-                    technical_skills: (
-                      Array.isArray(prev.technical_skills)
-                        ? prev.technical_skills
-                        : []
-                    ).filter((_, i) => i !== index),
-                  }))
-                }
-                className="font-bold text-red-500"
-              >
-                ×
-              </button>
-            </span>
-          ))}
-      </div>
-    </section>
-
-  </div>
-</div>
-
-{/* Tab 3: Education */}
-<div className={activeTab === 3 ? "block" : "hidden"}>
-  <div className="space-y-6">
-    <div>
-      <h3 className="text-sm font-bold uppercase tracking-wider text-slate-900">
-        Education Details
-      </h3>
-      <p className="mt-1 text-xs text-slate-500">
-        Add the employee&aposs educational qualifications.
-      </p>
-    </div>
-
-    {[
-      { key: "10th", label: "10th / SSC" },
-      { key: "12th", label: "Intermediate / 12th" },
-      { key: "graduation", label: "Graduation" },
-      { key: "post_graduation", label: "Post Graduation" },
-      { key: "diploma", label: "Diploma" },
-    ].map((education) => {
-      const details = formData.educational_details || {};
-
-      const updateEducation = (
-        field: string,
-        value: string
-      ) => {
-        setFormData((prev) => ({
-          ...prev,
-          educational_details: {
-            ...(prev.educational_details || {}),
-            [`education_${education.key}_${field}`]: value,
-          },
-        }));
-      };
-
-      return (
-        <section
-          key={education.key}
-          className="rounded-xl border border-slate-200 p-5 space-y-4"
-        >
-          <h4 className="text-sm font-bold text-slate-900">
-            {education.label}
-          </h4>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                Institution Name
-              </label>
-              <input
-                type="text"
-                value={
-                  details[`education_${education.key}_institution`] || ""
-                }
-                onChange={(e) =>
-                  updateEducation("institution", e.target.value)
-                }
-                placeholder="Enter institution name"
-                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                Board / University
-              </label>
-              <input
-                type="text"
-                value={details[`education_${education.key}_board`] || ""}
-                onChange={(e) =>
-                  updateEducation("board", e.target.value)
-                }
-                placeholder="Enter board or university"
-                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                Passing Year
-              </label>
-              <input
-                type="text"
-                value={details[`education_${education.key}_year`] || ""}
-                onChange={(e) =>
-                  updateEducation("year", e.target.value)
-                }
-                placeholder="e.g. 2022"
-                maxLength={4}
-                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                Result Type
-              </label>
-              <select
-                value={
-                  details[`education_${education.key}_result_type`] || ""
-                }
-                onChange={(e) =>
-                  updateEducation("result_type", e.target.value)
-                }
-                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
-              >
-                <option value="">Select Result Type</option>
-                <option value="Percentage">Percentage</option>
-                <option value="CGPA">CGPA</option>
-                <option value="Grade">Grade</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                Result
-              </label>
-              <input
-                type="text"
-                value={details[`education_${education.key}_result`] || ""}
-                onChange={(e) =>
-                  updateEducation("result", e.target.value)
-                }
-                placeholder="Enter percentage, CGPA or grade"
-                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
-              />
-            </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Result
+                      </label>
+                      <input
+                        type="text"
+                        value={details[`education_${education.key}_result`] || ""}
+                        onChange={(e) =>
+                          updateEducation("result", e.target.value)
+                        }
+                        placeholder="Enter percentage, CGPA or grade"
+                        className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
+                      />
+                    </div>
+                  </div>
+                </section>
+              );
+            })}
           </div>
-        </section>
-      );
-    })}
-  </div>
-</div>
+        </div>
 
         {/* Tab 7: Accessory management*/}
         {activeTab === 8 && (
@@ -2758,188 +2846,14 @@ const handleSubmit = async (e: React.FormEvent) => {
           Cancel
         </button>
 
-        {/* ADD MODE - TAB 1 */}
-        {mode === "add" && activeTab === 0 && (
-          <button
-            type="button"
-            onClick={() => {
-              const missingFields: string[] = [];
-
-              if (!formData.first_name?.trim()) {
-                missingFields.push("First Name");
-              }
-
-              if (!formData.last_name?.trim()) {
-                missingFields.push("Last Name");
-              }
-
-              if (!formData.email?.trim()) {
-                missingFields.push("Email");
-              }
-
-              if (!formData.phone?.trim() || formData.phone.trim().length !== 10) {
-                missingFields.push("Phone (10 digits)");
-              }
-
-              if (missingFields.length > 0) {
-                setError(missingFields);
-                return;
-              }
-
-              setError([]);
-              setActiveTab(1);
-            }}
-            className="flex items-center gap-2 px-6 py-2.5 text-xs font-bold text-white bg-indigo-600 rounded-xl shadow-sm hover:bg-indigo-700 transition-all"
-          >
-            Next
-            <span>→</span>
-          </button>
-        )}
-
-        {/* ADD MODE - TAB 2-5 */}
-        {mode === "add" && activeTab >= 1 && activeTab < 6 && (
-          <>
-            <button
-              type="button"
-              onClick={() => setActiveTab(activeTab - 1)}
-              className="px-5 py-2.5 text-xs font-bold text-slate-700 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-all"
-            >
-              ← Back
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const missingFields: string[] = [];
-
-                // TAB 1 - Employment
-                if (activeTab === 1) {
-                  if (!formData.employee_id?.trim()) {
-                    missingFields.push("Employee ID");
-                  }
-
-                  if (!formData.department_id) {
-                    missingFields.push("Department");
-                  }
-
-                  if (!formData.designation?.trim()) {
-                    missingFields.push("Designation");
-                  }
-
-                  if (!formData.employment_type) {
-                    missingFields.push("Employment Type");
-                  }
-
-                  if (!formData.joining_date) {
-                    missingFields.push("Joining Date");
-                  }
-
-                  if (!formData.probation_end_date) {
-                    missingFields.push("Probation End Date");
-                  }
-
-                  if (!formData.work_location) {
-                    missingFields.push("Work Location");
-                  }
-
-                  if (formData.salary === undefined || formData.salary === null) {
-                    missingFields.push("CTC");
-                  }
-
-                  if (!formData.client_type) {
-                    missingFields.push("Client Type");
-                  }
-
-                  // Client Name required ONLY for Outsource
-                  if (
-                    formData.client_type === "outsource" &&
-                    !formData.company_name?.trim()
-                  ) {
-                    missingFields.push("Client Name");
-                  }
-
-                  // Project required ONLY for In-House
-                  // if (
-                  //   formData.client_type === "in-house" &&
-                  //   !formData.project_id
-                  // ) {
-                  //   missingFields.push("Project");
-                  // }
-                }
-
-                // TAB 5 - Statutory
-                if (activeTab === 5) {
-                  if (esiEligible && !esiNumber?.trim()) {
-                    missingFields.push("ESI Number");
-                  }
-
-                  if (ptEligible && !ptNumber?.trim()) {
-                    missingFields.push("PT Number");
-                  }
-                }
-
-                // No required validation for:
-                // TAB 2 - Personal
-                // TAB 3 - Bank & Identity
-                // TAB 4 - Address & Emergency
-                // Documents
-                // Accessories
-
-                if (missingFields.length > 0) {
-                  setError(missingFields);
-                  return;
-                }
-
-                setError([]);
-                setActiveTab(activeTab + 1);
-              }}
-              className="flex items-center gap-2 px-6 py-2.5 text-xs font-bold text-white bg-indigo-600 rounded-xl shadow-sm hover:bg-indigo-700 transition-all"
-            >
-              Next
-              <span>→</span>
-            </button>
-          </>
-        )}
-
-        {/* ADD MODE - TAB 6 */}
-        {mode === "add" && activeTab === 6 && (
-          <>
-            <button
-              type="button"
-              onClick={() => setActiveTab(4)}
-              className="px-5 py-2.5 text-xs font-bold text-slate-700 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-all"
-            >
-              ← Back
-            </button>
-
-            <button
-              type="submit"
-              formNoValidate
-              disabled={isLoading}
-              className="flex items-center gap-2 px-6 py-2.5 text-xs font-bold text-white bg-indigo-600 rounded-xl shadow-sm hover:bg-indigo-700 hover:shadow disabled:opacity-50 transition-all"
-            >
-              {isLoading && (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              )}
-
-              <span>Create Employee</span>
-            </button>
-          </>
-        )}
-
-        {/* EDIT MODE */}
-        {mode === "edit" && (
-          <button
-            type="submit"
-            disabled={isLoading}
-            className="flex items-center gap-2 px-6 py-2.5 text-xs font-bold text-white bg-indigo-600 rounded-xl shadow-sm hover:bg-indigo-700 hover:shadow disabled:opacity-50 transition-all"
-          >
-            {isLoading && (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            )}
-
-            <span>Update Profile</span>
-          </button>
-        )}
+        <button
+          type="submit"
+          disabled={isLoading}
+          className="flex items-center gap-2 px-6 py-2.5 text-xs font-bold text-white bg-indigo-600 rounded-xl shadow-sm hover:bg-indigo-700 hover:shadow disabled:opacity-50 transition-all"
+        >
+          {isLoading && <Loader2 className="w-4 h-4 animate-spin" />}
+          <span>Update Profile</span>
+        </button>
 
       </div>
       </form>

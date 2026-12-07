@@ -92,6 +92,11 @@ export default function ApprovalsHub({
   const [noticePeriodValue, setNoticePeriodValue] = useState("30");
   const [noticePeriodUnit, setNoticePeriodUnit] = useState<"days" | "months">("days");
   const [temporaryLoginDays] = useState("0");
+  const [hrResignationRemark, setHrResignationRemark] = useState("");
+  const [approvingRevertRequest, setApprovingRevertRequest] = useState<{
+    resignationRequestId: string;
+    revertRequestId: string;
+  } | null>(null);
   const [wfhRequests, setWfhRequests] = useState<WfhRequest[]>(initialWfhRequests);
 
 
@@ -390,15 +395,35 @@ export default function ApprovalsHub({
   };
 
 
+
   const handleResignationReview = async (
     id: string,
     status: "approved" | "rejected",
     rejectionReason?: string,
-    temporaryLoginDaysOverride?: number
+    temporaryLoginDaysOverride?: number,
+    hrRemark?: string
   ) => {
     // History is read-only: reviews are allowed only in the Approval submenu.
     if (isHistoryView) return;
+
     const reason = rejectionReason?.trim() ?? "";
+    const remark = hrRemark?.trim() ?? "";
+
+    if (!remark) {
+      setFeedback({
+        msg: "Please enter an HR resignation remark.",
+        type: "error",
+      });
+      return;
+    }
+
+    if (remark.length > 2000) {
+      setFeedback({
+        msg: "HR resignation remark cannot exceed 2000 characters.",
+        type: "error",
+      });
+      return;
+    }
 
     if (status === "rejected" && !reason) {
       setFeedback({
@@ -421,17 +446,16 @@ export default function ApprovalsHub({
         msg: "Enter a valid notice period.",
         type: "error",
       });
-      
-      if (status === "approved") {
-        setApprovingResignationId(null);
-        setApprovalTemporaryLoginDays("0");
-      }
+
+      setApprovingResignationId(null);
+      setApprovalTemporaryLoginDays("0");
       return;
     }
 
-
-
-    const loginDaysValue = temporaryLoginDaysOverride !== undefined ? temporaryLoginDaysOverride : Number(temporaryLoginDays);
+    const loginDaysValue =
+      temporaryLoginDaysOverride !== undefined
+        ? temporaryLoginDaysOverride
+        : Number(temporaryLoginDays);
 
     if (
       status === "approved" &&
@@ -462,6 +486,7 @@ export default function ApprovalsHub({
           noticePeriodUnit: status === "approved" ? noticePeriodUnit : null,
           temporaryLoginDays: status === "approved" ? loginDaysValue : null,
           rejectionReason: status === "rejected" ? reason : null,
+          hrResignationRemark: remark,
         }),
       });
 
@@ -478,6 +503,7 @@ export default function ApprovalsHub({
                 ...request,
                 status,
                 rejection_reason: status === "rejected" ? reason : null,
+                hr_resignation_remark: remark,
               }
             : request
         )
@@ -493,6 +519,9 @@ export default function ApprovalsHub({
 
       setRejectingRequest(null);
       setProfileRejectionReason("");
+      setHrResignationRemark("");
+      setApprovingResignationId(null);
+      setApprovalTemporaryLoginDays("0");
     } catch (error) {
       setFeedback({
         msg:
@@ -512,11 +541,29 @@ export default function ApprovalsHub({
     resignationRequestId: string,
     revertRequestId: string,
     status: "approved" | "rejected",
-    rejectionReason?: string
+    rejectionReason?: string,
+    hrRemark?: string
   ) => {
     if (isHistoryView) return;
 
     const reason = rejectionReason?.trim() ?? "";
+    const remark = hrRemark?.trim() ?? "";
+
+    if (!remark) {
+      setFeedback({
+        msg: "Please provide an HR review remark.",
+        type: "error",
+      });
+      return;
+    }
+
+    if (remark.length > 2000) {
+      setFeedback({
+        msg: "HR review remark cannot exceed 2000 characters.",
+        type: "error",
+      });
+      return;
+    }
 
     if (status === "rejected" && !reason) {
       setFeedback({
@@ -542,6 +589,7 @@ export default function ApprovalsHub({
             action: status === "approved" ? "approve" : "reject",
             revertRequestId,
             rejectionReason: status === "rejected" ? reason : null,
+            hrResignationRemark: remark,
           }),
         }
       );
@@ -569,9 +617,12 @@ export default function ApprovalsHub({
                           status,
                           rejection_reason:
                             status === "rejected" ? reason : null,
+                          hr_resignation_remark: remark,
                         }
                 ),
-                ...(status === "approved" ? { status: "reverted" as const } : {}),
+                ...(status === "approved"
+                  ? { status: "reverted" as const }
+                  : {}),
               }
         )
       );
@@ -586,6 +637,8 @@ export default function ApprovalsHub({
 
       setRejectingRequest(null);
       setProfileRejectionReason("");
+      setApprovingRevertRequest(null);
+      setHrResignationRemark("");
     } catch (error) {
       setFeedback({
         msg:
@@ -2517,6 +2570,7 @@ export default function ApprovalsHub({
                                       disabled={actionLoading === request.id}
                                       onClick={() => {
                                         setProfileRejectionReason("");
+                                        setHrResignationRemark("");
                                         setRejectingRequest({
                                           id: request.id,
                                           type: "resignation",
@@ -2799,18 +2853,18 @@ export default function ApprovalsHub({
 
                                   <button
                                     type="button"
-                                    onClick={() =>{
+                                    onClick={() => {
+                                      setHrResignationRemark("");
                                       setRejectingRequest(null);
-                                      setProfileRejectionReason("");
-                                      void handleResignationRevertReview(
-                                        original.id,
-                                        revert.id,
-                                        "approved"
-                                      )}
-                                    }
+                                      setApprovingRevertRequest({
+                                        resignationRequestId: original.id,
+                                        revertRequestId: revert.id,
+                                      });
+                                    }}
                                     disabled={actionLoading === revert.id}
                                     className="rounded-lg border border-emerald-200 px-3 py-2 font-semibold text-emerald-700 disabled:opacity-50"
                                   >
+
                                     {actionLoading === revert.id
                                       ? "Processing…"
                                       : "Approve"}
@@ -2980,7 +3034,9 @@ export default function ApprovalsHub({
                   void handleResignationReview(
                     rejectingRequest.id,
                     "rejected",
-                    reason
+                    reason,
+                    undefined,
+                    hrResignationRemark.trim()
                   );
                 } else if (rejectingRequest.type === "resignation_revert") {
                   const revert = allRevertRequests.find(
@@ -2999,7 +3055,8 @@ export default function ApprovalsHub({
                     revert.originalResignation.id,
                     revert.id,
                     "rejected",
-                    reason
+                    reason,
+                    hrResignationRemark.trim()
                   );
                 }
                 else if (rejectingRequest.type === "wfh") {
@@ -3055,6 +3112,38 @@ export default function ApprovalsHub({
                 </p>
               </div>
 
+              {(
+                rejectingRequest.type === "resignation" ||
+                rejectingRequest.type === "resignation_revert"
+              ) && (
+                <div>
+                  <label
+                    htmlFor="hr-resignation-remark-rejection"
+                    className="mb-2 block text-xs font-semibold text-slate-700"
+                  >
+                    HR Resignation Remark <span className="text-rose-600">*</span>
+                  </label>
+
+                  <textarea
+                    id="hr-resignation-remark-rejection"
+                    required
+                    maxLength={2000}
+                    rows={4}
+                    value={hrResignationRemark}
+                    onChange={(event) =>
+                      setHrResignationRemark(event.target.value)
+                    }
+                    placeholder="Enter HR's review remarks for this resignation..."
+                    disabled={actionLoading === rejectingRequest.id}
+                    className="w-full resize-y rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm text-slate-700 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-100"
+                  />
+
+                  <p className="mt-1 text-right text-[11px] text-slate-400">
+                    {hrResignationRemark.length}/2000 characters
+                  </p>
+                </div>
+              )}
+
               <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
                 <button
                   type="button"
@@ -3069,7 +3158,7 @@ export default function ApprovalsHub({
                   type="submit"
                   disabled={
                     !profileRejectionReason.trim() ||
-                    actionLoading === rejectingRequest.id
+                    (rejectingRequest.type === "resignation" && !hrResignationRemark.trim()) ||actionLoading === rejectingRequest.id
                   }
                   className="inline-flex items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
                 >
@@ -3128,6 +3217,30 @@ export default function ApprovalsHub({
               login days.
             </p>
 
+            <div className="mt-5">
+              <label
+                htmlFor="hr-resignation-remark-approval"
+                className="mb-2 block text-sm font-semibold text-slate-700"
+              >
+                HR Resignation Remark <span className="text-rose-500">*</span>
+              </label>
+
+              <textarea
+                id="hr-resignation-remark-approval"
+                value={hrResignationRemark}
+                onChange={(event) => setHrResignationRemark(event.target.value)}
+                maxLength={2000}
+                rows={3}
+                placeholder="Enter HR review remarks for this resignation..."
+                disabled={actionLoading === approvingResignationId}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 disabled:bg-slate-100"
+              />
+
+              <p className="mt-1 text-right text-xs text-slate-400">
+                {hrResignationRemark.length}/2000
+              </p>
+            </div>
+
             <div className="mt-6 flex justify-end gap-3">
               <button
                 type="button"
@@ -3145,6 +3258,7 @@ export default function ApprovalsHub({
                 type="button"
                 disabled={
                   approvalTemporaryLoginDays.trim() === "" ||
+                  hrResignationRemark.trim() === "" ||
                   !Number.isInteger(Number(approvalTemporaryLoginDays)) ||
                   Number(approvalTemporaryLoginDays) < 0 ||
                   Number(approvalTemporaryLoginDays) > 45 ||
@@ -3157,7 +3271,8 @@ export default function ApprovalsHub({
                     approvingResignationId,
                     "approved",
                     undefined,
-                    selectedDays
+                    selectedDays,
+                    hrResignationRemark.trim()
                   );
                 }}
                 className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
@@ -3171,6 +3286,87 @@ export default function ApprovalsHub({
         </div>
       )}
 
+      {approvingRevertRequest && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+            <h2 className="text-lg font-semibold text-slate-900">
+              Approve Resignation Reversal
+            </h2>
+
+            <p className="mt-2 text-sm text-slate-600">
+              Confirm approval of this reversal request. The employee&apos;s previous
+              employment state will be restored.
+            </p>
+
+            <div className="mt-5">
+              <label
+                htmlFor="hr-reversal-remark"
+                className="mb-2 block text-sm font-semibold text-slate-700"
+              >
+                HR Review Remark <span className="text-rose-500">*</span>
+              </label>
+
+              <textarea
+                id="hr-reversal-remark"
+                value={hrResignationRemark}
+                onChange={(event) =>
+                  setHrResignationRemark(event.target.value)
+                }
+                maxLength={2000}
+                rows={4}
+                placeholder="Enter HR remarks for approving this reversal..."
+                disabled={
+                  actionLoading === approvingRevertRequest.revertRequestId
+                }
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 disabled:bg-slate-100"
+              />
+
+              <p className="mt-1 text-right text-xs text-slate-400">
+                {hrResignationRemark.length}/2000
+              </p>
+            </div>
+
+            <div className="mt-6 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setApprovingRevertRequest(null);
+                  setHrResignationRemark("");
+                }}
+                disabled={
+                  actionLoading === approvingRevertRequest.revertRequestId
+                }
+                className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+
+              <button
+                type="button"
+                disabled={
+                  !hrResignationRemark.trim() ||
+                  hrResignationRemark.trim().length > 2000 ||
+                  actionLoading === approvingRevertRequest.revertRequestId
+                }
+                onClick={() => {
+                  void handleResignationRevertReview(
+                    approvingRevertRequest.resignationRequestId,
+                    approvingRevertRequest.revertRequestId,
+                    "approved",
+                    undefined,
+                    hrResignationRemark.trim()
+                  );
+                }}
+                className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {actionLoading === approvingRevertRequest.revertRequestId
+                  ? "Approving..."
+                  : "Confirm Approval"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

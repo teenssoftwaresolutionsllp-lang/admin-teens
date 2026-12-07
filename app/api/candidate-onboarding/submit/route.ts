@@ -812,6 +812,8 @@ export async function POST() {
       .from("joining_candidates")
       .select(`
         id,
+        first_name,
+        last_name,
         status,
         onboarding_verification_reopened_at,
         experience_level,
@@ -1179,6 +1181,68 @@ export async function POST() {
       );
     }
 
+    // =====================================================
+    // NOTIFY HR AND CEO AFTER SUCCESSFUL ONBOARDING SUBMISSION
+    // =====================================================
+
+    // Capture whether this was a correction resubmission.
+    // The candidate's status was loaded before the submission RPC.
+    const wasCorrectionResubmission =
+      candidate.onboarding_status === "correction_required";
+
+    const candidateName = [
+      candidate.first_name,
+      candidate.last_name,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .trim() || "A candidate";
+
+    // Fetch all HR and CEO users.
+    const { data: notificationRecipients, error: recipientsError } =
+      await admin
+        .from("profiles")
+        .select("id")
+        .in("role", ["hr", "ceo"]);
+
+    if (recipientsError) {
+      console.error(
+        "[Candidate Onboarding Submit] Failed to fetch HR/CEO notification recipients:",
+        recipientsError.message
+      );
+    } else if (
+      notificationRecipients &&
+      notificationRecipients.length > 0
+    ) {
+      const notificationRows = notificationRecipients.map((recipient) => ({
+        employee_id: null,
+        recipient_user_id: recipient.id,
+
+        title: wasCorrectionResubmission
+          ? "Candidate Onboarding Resubmitted"
+          : "Candidate Onboarding Submitted",
+
+        message: wasCorrectionResubmission
+          ? `${candidateName} has resubmitted their onboarding details after corrections. Please review the updated submission.`
+          : `${candidateName} has submitted their onboarding details. Please review the submission.`,
+
+        type: "joining",
+        is_read: false,
+      }));
+
+      const { error: notificationError } = await admin
+        .from("notifications")
+        .insert(notificationRows);
+
+      if (notificationError) {
+        console.error(
+          "[Candidate Onboarding Submit] HR/CEO notification insert failed:",
+          notificationError.message
+        );
+      }
+    }
+
+    // Notification failures must never undo a successful submission.
     return response(
       true,
       null,

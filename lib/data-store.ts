@@ -537,6 +537,9 @@ static async getEmployeeByUserId(userId: string): Promise<Employee | null> {
       gender: empData.gender || null,
       blood_group: empData.blood_group || null,
       marital_status: empData.marital_status || null,
+      mother_name: empData.mother_name || null,
+      father_name: empData.father_name || null,
+      nominee_name: empData.nominee_name || null,
 
       // =========================
       // ADDRESS INFORMATION
@@ -614,6 +617,7 @@ static async getEmployeeByUserId(userId: string): Promise<Employee | null> {
       // =========================
       // BANK & IDENTITY
       // =========================
+      bank_account_holder_name: empData.bank_account_holder_name || null,
       bank_name: empData.bank_name || null,
       bank_account_number: empData.bank_account_number || null,
       ifsc_code: empData.ifsc_code || null,

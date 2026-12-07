@@ -38,6 +38,8 @@ const DOCUMENT_TYPES = [
   "payslip_5",
   "payslip_6",
   "salary_hike_letter",
+  "bank_statement",
+  "form_16",
   "appraisal_letter",
   "bank_account_proof",
 ] as const;
@@ -55,6 +57,8 @@ const EMPLOYMENT_DOCUMENT_TYPES = [
   "payslip_5",
   "payslip_6",
   "salary_hike_letter",
+  "bank_statement",
+  "form_16",
   "appraisal_letter",
 ] as const;
 

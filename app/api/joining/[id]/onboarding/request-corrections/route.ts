@@ -102,10 +102,18 @@ export async function POST(
       );
     }
 
-    // 5. Load the candidate's current submission.
+    // 5. Load the candidate and determine the source submission.
     const { data: candidate, error: candidateError } = await admin
       .from("joining_candidates")
-      .select("id, onboarding_submission_id")
+      .select(`
+        id,
+        status,
+        onboarding_status,
+        onboarding_submission_id,
+        onboarding_verification_reopened_at,
+        conversion_status,
+        employee_record_id
+      `)
       .eq("id", candidateId)
       .maybeSingle();
 
@@ -118,9 +126,49 @@ export async function POST(
       return responseError("Unable to load candidate details.", 500);
     }
 
-    if (!candidate?.onboarding_submission_id) {
+    if (!candidate) {
+      return responseError("Candidate not found.", 404);
+    }
+
+    let expectedSubmissionId = candidate.onboarding_submission_id;
+
+    // Normal correction workflow uses the active submitted submission.
+    // Reopened verification has a NULL active pointer, so find the
+    // latest previous submitted version.
+    if (
+      !expectedSubmissionId &&
+      candidate.status === "offer_accepted" &&
+      candidate.onboarding_status === "correction_required" &&
+      candidate.onboarding_verification_reopened_at
+    ) {
+      const { data: previousSubmission, error: previousError } =
+        await admin
+          .from("joining_onboarding_submissions")
+          .select("id")
+          .eq("candidate_id", candidateId)
+          .eq("status", "submitted")
+          .order("version", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+      if (previousError) {
+        console.error(
+          "[Onboarding Corrections] Previous submission lookup failed:",
+          previousError
+        );
+
+        return responseError(
+          "Unable to load the previous onboarding submission.",
+          500
+        );
+      }
+
+      expectedSubmissionId = previousSubmission?.id ?? null;
+    }
+
+    if (!expectedSubmissionId) {
       return responseError(
-        "No active onboarding submission was found.",
+        "No previous submitted onboarding version was found.",
         409
       );
     }
@@ -130,12 +178,13 @@ export async function POST(
       "request_candidate_onboarding_corrections",
       {
         p_candidate_id: candidateId,
-        p_expected_submission_id: candidate.onboarding_submission_id,
+        p_expected_submission_id: expectedSubmissionId,
         p_actor_user_id: user.id,
         p_actor_type: role,
         p_instructions: instructions,
       }
     );
+
 
     if (rpcError) {
       console.error(
