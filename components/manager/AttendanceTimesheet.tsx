@@ -62,6 +62,7 @@ type DailyStatus =
   | "Absent"
   | "WFH"
   | "On Leave"
+  | "Pending"
   | "Not Checked In"
   | "Raise Ticket to Employee"
   | "Raise Ticket to HR";
@@ -164,139 +165,180 @@ function formatTime(value?: string | null) {
   });
 }
 
-function normalizeAttendance(item: any): Attendance {
-  const firstName =
-    item.firstName ??
-    item.first_name ??
-    item.employeeFirstName ??
-    item.employee_first_name ??
-    "";
+type ApiRecord = Record<string, unknown>;
 
-  const lastName =
-    item.lastName ??
-    item.last_name ??
-    item.employeeLastName ??
-    item.employee_last_name ??
-    "";
+function getApiValue(item: ApiRecord, ...keys: string[]): unknown {
+  for (const key of keys) {
+    if (item[key] !== undefined && item[key] !== null) {
+      return item[key];
+    }
+  }
+
+  return undefined;
+}
+
+function getApiString(item: ApiRecord, ...keys: string[]): string {
+  const value = getApiValue(item, ...keys);
+  return value === undefined ? "" : String(value);
+}
+
+function getApiListOrString(
+  item: ApiRecord,
+  ...keys: string[]
+): string[] | string {
+  const value = getApiValue(item, ...keys);
+
+  if (Array.isArray(value)) {
+    return value.map(String);
+  }
+
+  return typeof value === "string" ? value : [];
+}
+
+
+function normalizeAttendance(item: ApiRecord): Attendance {
+  const firstName = getApiString(
+    item,
+    "firstName",
+    "first_name",
+    "employeeFirstName",
+    "employee_first_name"
+  );
+
+  const lastName = getApiString(
+    item,
+    "lastName",
+    "last_name",
+    "employeeLastName",
+    "employee_last_name"
+  );
 
   const fullName =
-    item.employee ||
-    item.employeeName ||
-    item.employee_name ||
+    getApiString(item, "employee", "employeeName", "employee_name") ||
     `${firstName} ${lastName}`.trim() ||
     "Unknown employee";
 
-  const rawSkills =
-    item.skills ??
-    item.technicalSkills ??
-    item.technical_skills ??
-    item.employeeSkills ??
-    [];
-
-  const rawCertifications =
-    item.certifications ??
-    item.professionalCertifications ??
-    item.professional_certifications ??
-    item.professional_certification_name ??
-    [];
-
-  const shiftStartTime =
-    item.shiftStartTime ??
-    item.shift_start_time ??
-    item.shiftStart ??
-    item.shift_start ??
-    "";
-
-  const shiftEndTime =
-    item.shiftEndTime ??
-    item.shift_end_time ??
-    item.shiftEnd ??
-    item.shift_end ??
-    "";
-
-  const shiftName =
-    item.shiftName ??
-    item.shift_name ??
-    item.shift ??
-    item.shiftTitle ??
-    "";
+  const shiftName = getApiString(
+    item,
+    "shiftName",
+    "shift_name",
+    "shift",
+    "shiftTitle"
+  );
 
   return {
-    id: String(item.id ?? item.employeeUuid ?? item.employeeId),
+    id: getApiString(item, "id", "employeeUuid", "employeeId"),
     employee: fullName,
-    employeeId: item.employeeId || item.employee_id_display || "-",
-    employeeUuid: String(
-      item.employeeUuid ?? item.employee_id ?? item.employeeId ?? ""
-    ),
-    date: String(item.date ?? item.attendance_date ?? "").slice(0, 10),
+    employeeId:
+      getApiString(item, "employeeId", "employee_id_display") || "-",
+    employeeUuid:
+      getApiString(item, "employeeUuid", "employee_id", "employeeId"),
+    date: getApiString(item, "date", "attendance_date").slice(0, 10),
     checkIn:
-      item.checkInFormatted ||
-      item.checkIn ||
-      formatTime(item.check_in_time),
+      getApiString(item, "checkInFormatted", "checkIn") ||
+      formatTime(getApiString(item, "check_in_time") || null),
     checkOut:
-      item.checkOutFormatted ||
-      item.checkOut ||
-      formatTime(item.check_out_time),
+      getApiString(item, "checkOutFormatted", "checkOut") ||
+      formatTime(getApiString(item, "check_out_time") || null),
     hours: Number(
-      item.workingHours ?? item.hours ?? item.total_hours ?? 0
+      getApiValue(item, "workingHours", "hours", "total_hours") ?? 0
     ),
-    status: item.status || "Not Checked In",
-    workMode: item.workMode || item.work_mode || "WFO",
-    isLate: Boolean(item.isLate ?? item.is_late),
-    isRegularized: Boolean(item.isRegularized ?? item.is_regularized),
-
-    firstName: String(firstName || ""),
-    lastName: String(lastName || ""),
-    skills: rawSkills,
-    certifications: rawCertifications,
+    status: getApiString(item, "status") || "Not Checked In",
+    workMode: getApiString(item, "workMode", "work_mode") || "WFO",
+    isLate: Boolean(getApiValue(item, "isLate", "is_late")),
+    isRegularized: Boolean(
+      getApiValue(item, "isRegularized", "is_regularized")
+    ),
+    firstName,
+    lastName,
+    skills: getApiListOrString(
+      item,
+      "skills",
+      "technicalSkills",
+      "technical_skills",
+      "employeeSkills"
+    ),
+    certifications: getApiListOrString(
+      item,
+      "certifications",
+      "professionalCertifications",
+      "professional_certifications",
+      "professional_certification_name"
+    ),
     designation:
-      item.designation ??
-      item.job_title ??
-      item.position ??
-      item.employeeDesignation ??
-      item.employee_designation ??
-      "",
-    shift: String(shiftName || ""),
-    shiftName: String(shiftName || ""),
-    shiftStartTime: String(shiftStartTime || ""),
-    shiftEndTime: String(shiftEndTime || ""),
+      getApiString(
+        item,
+        "designation",
+        "job_title",
+        "position",
+        "employeeDesignation",
+        "employee_designation"
+      ),
+    shift: shiftName,
+    shiftName,
+    shiftStartTime: getApiString(
+      item,
+      "shiftStartTime",
+      "shift_start_time",
+      "shiftStart",
+      "shift_start"
+    ),
+    shiftEndTime: getApiString(
+      item,
+      "shiftEndTime",
+      "shift_end_time",
+      "shiftEnd",
+      "shift_end"
+    ),
   };
 }
 
-function normalizeTimesheet(item: any): Timesheet {
+function normalizeTimesheet(item: ApiRecord): Timesheet {
   return {
-    id: String(item.id),
-    timesheetId: String(item.timesheetId ?? item.id),
-    employee: item.employee || "Unknown employee",
-    employeeId: item.employeeId || "-",
-    employeeUuid: String(item.employeeUuid ?? item.employee_id ?? ""),
-    date: String(item.date ?? item.work_date ?? "").slice(0, 10),
-    weekStartDate: item.weekStartDate || item.week_start_date || "",
-    project: item.project || "",
-    task: item.task || "",
-    hours: Number(item.hours ?? 0),
-    status: item.status || "submitted",
-    submittedAt: item.submittedAt ?? item.submitted_at ?? null,
-    managerComments: item.managerComments ?? item.manager_comments ?? null,
-    billable: Boolean(item.billable),
+    id: getApiString(item, "id"),
+    timesheetId: getApiString(item, "timesheetId", "id"),
+    employee: getApiString(item, "employee") || "Unknown employee",
+    employeeId: getApiString(item, "employeeId") || "-",
+    employeeUuid: getApiString(item, "employeeUuid", "employee_id"),
+    date: getApiString(item, "date", "work_date").slice(0, 10),
+    weekStartDate: getApiString(item, "weekStartDate", "week_start_date"),
+    project: getApiString(item, "project"),
+    task: getApiString(item, "task"),
+    hours: Number(getApiValue(item, "hours") ?? 0),
+    status: getApiString(item, "status") || "submitted",
+    submittedAt:
+      getApiString(item, "submittedAt", "submitted_at") || null,
+    managerComments:
+      getApiString(item, "managerComments", "manager_comments") || null,
+    billable: Boolean(getApiValue(item, "billable")),
   };
 }
 
-function normalizeTicket(item: any): CorrectionTicket {
+function normalizeTicket(item: ApiRecord): CorrectionTicket {
   return {
-    id: String(item.id),
-    employee: item.employee || "Unknown employee",
-    employeeId: item.employeeId || "-",
-    employeeUuid: String(item.employeeUuid ?? item.employee_id ?? ""),
-    date: String(item.date ?? item.attendance_date ?? "").slice(0, 10),
-    reason: item.reason || "",
-    proposedCheckIn: item.proposedCheckIn ?? item.proposed_check_in ?? "",
-    proposedCheckOut: item.proposedCheckOut ?? item.proposed_check_out ?? "",
-    status: item.status || "pending",
-    rejectionReason: item.rejectionReason ?? item.rejection_reason ?? null,
-    createdAt: item.createdAt ?? item.created_at ?? null,
+    id: getApiString(item, "id"),
+    employee: getApiString(item, "employee") || "Unknown employee",
+    employeeId: getApiString(item, "employeeId") || "-",
+    employeeUuid: getApiString(item, "employeeUuid", "employee_id"),
+    date: getApiString(item, "date", "attendance_date").slice(0, 10),
+    reason: getApiString(item, "reason"),
+    proposedCheckIn: getApiString(
+      item,
+      "proposedCheckIn",
+      "proposed_check_in"
+    ),
+    proposedCheckOut: getApiString(
+      item,
+      "proposedCheckOut",
+      "proposed_check_out"
+    ),
+    status: getApiString(item, "status") || "pending",
+    rejectionReason:
+      getApiString(item, "rejectionReason", "rejection_reason") || null,
+    createdAt: getApiString(item, "createdAt", "created_at") || null,
   };
 }
+
 
 function isSubmitted(status?: string) {
   return (
@@ -311,22 +353,22 @@ function hasTime(value?: string | null) {
   return Boolean(value && value !== "-");
 }
 
-function isLeave(item: Attendance) {
-  const status = String(item.status || "").toLowerCase();
-  return status.includes("leave");
-}
+// function isLeave(item: Attendance) {
+//   const status = String(item.status || "").toLowerCase();
+//   return status.includes("leave");
+// }
 
-function isWfh(item: Attendance) {
-  const status = String(item.status || "").toLowerCase();
-  const mode = String(item.workMode || "").toLowerCase();
+// function isWfh(item: Attendance) {
+//   const status = String(item.status || "").toLowerCase();
+//   const mode = String(item.workMode || "").toLowerCase();
 
-  return (
-    status === "wfh" ||
-    status.includes("work from home") ||
-    mode === "wfh" ||
-    mode.includes("work from home")
-  );
-}
+//   return (
+//     status === "wfh" ||
+//     status.includes("work from home") ||
+//     mode === "wfh" ||
+//     mode.includes("work from home")
+//   );
+// }
 
 function formatProfileList(value?: string[] | string | null) {
   if (!value) return [];
@@ -517,32 +559,31 @@ export default function AttendanceTimesheet() {
         }
 
       setTimesheets(
-  (result.timesheets ?? []).map(normalizeTimesheet)
-);
+        (result.timesheets ?? []).map(normalizeTimesheet)
+      );
 
-setTimesheets(
-  (result.timesheets ?? []).map(normalizeTimesheet)
-);
+      setTimesheets(
+        (result.timesheets ?? []).map(normalizeTimesheet)
+      );
 
-setEmployeeStatuses(result.employeeStatuses ?? []);
+      setEmployeeStatuses(result.employeeStatuses ?? []);
+    } catch (error) {
+      if (error instanceof Error && error.name === "AbortError") return;
 
-} catch (error) {
-  if (error instanceof Error && error.name === "AbortError") return;
+      setTimesheets([]);
+      setEmployeeStatuses([]);
 
-  setTimesheets([]);
-  setEmployeeStatuses([]);
-
-  setTimesheetError(
-    error instanceof Error
-      ? error.message
-      : "Unable to load timesheets."
-  );
-} finally {
-  if (!controller.signal.aborted) {
-    setLoadingTimesheets(false);
+      setTimesheetError(
+        error instanceof Error
+          ? error.message
+          : "Unable to load timesheets."
+      );
+    } finally {
+      if (!controller.signal.aborted) {
+        setLoadingTimesheets(false);
+      }
+    }
   }
-}
-}
 
     loadTimesheets();
 
@@ -645,149 +686,151 @@ setEmployeeStatuses(result.employeeStatuses ?? []);
     return map;
   }, [timesheets, selectedDate]);
 
-  function getAttendanceTimesheets(item: Attendance) {
-    const key = item.employeeUuid || item.employeeId;
+  // const getAttendanceTimesheets = useCallback(
+  //   (item: Attendance): Timesheet[] => {
+  //     const key = item.employeeUuid || item.employeeId;
+  //     return attendanceTimesheetMap.get(key) ?? [];
+  //   },
+  //   [attendanceTimesheetMap]
+  // );
 
-    return attendanceTimesheetMap.get(key) ?? [];
-  }
+  const getSubmittedTimesheets = useCallback(
+    (item: Attendance): Timesheet[] => {
+      const key = item.employeeUuid || item.employeeId;
 
-function getSubmittedTimesheets(item: Attendance) {
-  return getAttendanceTimesheets(item).filter((entry) =>
-    isSubmitted(entry.status)
-  );
-}
-
-function hasAttendanceLogs(item: Attendance) {
-  return (
-    Boolean(item.checkIn) &&
-    item.checkIn !== "-" &&
-    Boolean(item.checkOut) &&
-    item.checkOut !== "-"
-  );
-}
-
-function hasSubmittedTimesheet(item: Attendance) {
-  const employeeStatus = employeeStatuses.find(
-    (status) =>
-      status.employeeUuid === item.employeeUuid ||
-      status.employeeId === item.employeeId
+      return (attendanceTimesheetMap.get(key) ?? []).filter(
+        (entry: Timesheet) => isSubmitted(entry.status)
+      );
+    },
+    [attendanceTimesheetMap]
   );
 
-  const submittedForSelectedDate =
-    employeeStatus?.submittedDates?.some(
-      (date) => date.slice(0, 10) === item.date.slice(0, 10)
-    ) ?? false;
-
-  return (
-    getSubmittedTimesheets(item).length > 0 ||
-    submittedForSelectedDate
-  );
-}
-
-function getTimesheetStatus(item: Attendance) {
-  return hasAttendanceLogs(item) && hasSubmittedTimesheet(item)
-    ? "Submitted"
-    : "Pending";
-}
-
-  function getTimesheetHours(item: Attendance) {
-    return getSubmittedTimesheets(item).reduce(
-      (total, entry) => total + entry.hours,
-      0
+  function hasAttendanceLogs(item: Attendance) {
+    return (
+      Boolean(item.checkIn) &&
+      item.checkIn !== "-" &&
+      Boolean(item.checkOut) &&
+      item.checkOut !== "-"
     );
   }
 
+  function hasSubmittedTimesheet(item: Attendance) {
+    const employeeStatus = employeeStatuses.find(
+      (status) =>
+        status.employeeUuid === item.employeeUuid ||
+        status.employeeId === item.employeeId
+    );
 
-function getDailyReportStatus(
-  item: Attendance,
-  timesheetStatus: string
-) {
-  const attendanceComplete = hasAttendanceLogs(item);
-  const submitted = timesheetStatus === "Submitted";
+    const submittedForSelectedDate =
+      employeeStatus?.submittedDates?.some(
+        (date) => date.slice(0, 10) === item.date.slice(0, 10)
+      ) ?? false;
 
-  // Preserve leave status
-  if (item.status?.toLowerCase().includes("leave")) {
-    return "On Leave";
+    return (
+      getSubmittedTimesheets(item).length > 0 ||
+      submittedForSelectedDate
+    );
   }
 
-  // Neither attendance nor timesheet submitted
-  if (!attendanceComplete && !submitted) {
-    return "Absent";
+  function getTimesheetStatus(item: Attendance) {
+    return hasAttendanceLogs(item) && hasSubmittedTimesheet(item)
+      ? "Submitted"
+      : "Pending";
   }
 
-  // Only attendance or timesheet is completed
-  if (attendanceComplete !== submitted) {
-    return "Pending";
+  function getTimesheetHours(item: Attendance) {
+      return getSubmittedTimesheets(item).reduce(
+        (total, entry) => total + entry.hours,
+        0
+      );
   }
 
-  // Both attendance and timesheet completed
-  if (item.workMode?.toUpperCase() === "WFH") {
-    return "WFH";
-  }
 
-  return "Present";
-}
+  const getDailyReportStatus = useCallback(
+    (item: Attendance, timesheetStatus: string) => {
+      const attendanceComplete = hasAttendanceLogs(item);
+      const submitted = timesheetStatus === "Submitted";
 
+      if (item.status?.toLowerCase().includes("leave")) {
+        return "On Leave";
+      }
 
-const dailyAttendanceRows = useMemo<DailyAttendanceRow[]>(() => {
-  return attendance
-    .filter((item) => item.date === selectedDate)
-    .map((item) => {
-      const timesheetStatus = getSubmittedTimesheets(item).length
-        ? "Submitted"
-        : "Not Submitted";
+      if (!attendanceComplete && !submitted) {
+        return "Absent";
+      }
 
-      return {
-        employeeUuid: item.employeeUuid,
-        employeeId: item.employeeId,
-        employee: item.employee,
-        date: item.date,
-        checkIn: item.checkIn || "",
-        checkOut: item.checkOut || "",
-        hours: Number(item.hours) || 0,
-        workMode: item.workMode || "-",
-        timesheetStatus,
-        status: getDailyReportStatus(item, timesheetStatus),
-        remarks: "",
-      };
-    });
-}, [
-  attendance,
-  selectedDate,
-  timesheets,
-  attendanceTimesheetMap,
-]);
+      if (attendanceComplete !== submitted) {
+        return "Pending";
+      }
 
-const dailySummary = useMemo(
-  () => ({
-    total: dailyAttendanceRows.length,
+      if (item.workMode?.toUpperCase() === "WFH") {
+        return "WFH";
+      }
 
-    present: dailyAttendanceRows.filter(
-      (item) => item.status === "Present"
-    ).length,
+      return "Present";
+    },
+    []
+  );
 
-    absent: dailyAttendanceRows.filter(
-      (item) => item.status === "Absent"
-    ).length,
+  const dailyAttendanceRows = useMemo<DailyAttendanceRow[]>(() => {
+    return attendance
+      .filter((item) => item.date === selectedDate)
+      .map((item) => {
+        const timesheetStatus = getSubmittedTimesheets(item).length
+          ? "Submitted"
+          : "Not Submitted";
 
-    wfh: dailyAttendanceRows.filter(
-      (item) => item.status === "WFH"
-    ).length,
+        return {
+          employeeUuid: item.employeeUuid,
+          employeeId: item.employeeId,
+          employee: item.employee,
+          date: item.date,
+          checkIn: item.checkIn || "",
+          checkOut: item.checkOut || "",
+          hours: Number(item.hours) || 0,
+          workMode: item.workMode || "-",
+          timesheetStatus,
+          status: getDailyReportStatus(item, timesheetStatus),
+          remarks: "",
+        };
+      });
+  }, [
+    attendance,
+    selectedDate,
+    getSubmittedTimesheets,
+    getDailyReportStatus,
+  ]);
 
-    leave: dailyAttendanceRows.filter(
-      (item) => item.status === "On Leave"
-    ).length,
+  const dailySummary = useMemo(
+    () => ({
+      total: dailyAttendanceRows.length,
 
-    raiseTicketToEmployee: dailyAttendanceRows.filter(
-      (item) => item.status === "Raise Ticket to Employee"
-    ).length,
+      present: dailyAttendanceRows.filter(
+        (item) => item.status === "Present"
+      ).length,
 
-    raiseTicketToHR: dailyAttendanceRows.filter(
-      (item) => item.status === "Raise Ticket to HR"
-    ).length,
-  }),
-  [dailyAttendanceRows]
-);
+      absent: dailyAttendanceRows.filter(
+        (item) => item.status === "Absent"
+      ).length,
+
+      wfh: dailyAttendanceRows.filter(
+        (item) => item.status === "WFH"
+      ).length,
+
+      leave: dailyAttendanceRows.filter(
+        (item) => item.status === "On Leave"
+      ).length,
+
+      raiseTicketToEmployee: dailyAttendanceRows.filter(
+        (item) => item.status === "Raise Ticket to Employee"
+      ).length,
+
+      raiseTicketToHR: dailyAttendanceRows.filter(
+        (item) => item.status === "Raise Ticket to HR"
+      ).length,
+    }),
+    [dailyAttendanceRows]
+  );
 
   const filteredDailyAttendance = useMemo(
     () =>
@@ -1225,14 +1268,14 @@ async function submitDailyAttendanceToHR() {
     setTimesheetTicketError("");
   }
 
-  function dailyEmployeeAttendance(row: DailyAttendanceRow) {
-    return attendance.find(
-      (item) =>
-        item.date === row.date &&
-        (item.employeeUuid === row.employeeUuid ||
-          item.employeeId === row.employeeId)
-    );
-  }
+  // function dailyEmployeeAttendance(row: DailyAttendanceRow) {
+  //   return attendance.find(
+  //     (item) =>
+  //       item.date === row.date &&
+  //       (item.employeeUuid === row.employeeUuid ||
+  //         item.employeeId === row.employeeId)
+  //   );
+  // }
 
   // Get project names from submitted timesheet entries for this employee.
   function getEmployeeProjects(item: Attendance) {
@@ -1907,7 +1950,7 @@ async function submitDailyAttendanceToHR() {
                   </h2>
 
                   <p className="mt-1 text-sm text-gray-500">
-                    Review your team's attendance for{" "}
+                    Review your team&apos;s attendance for{" "}
                     <span className="font-medium text-gray-700">
                       {formatDate(selectedDate)}
                     </span>
@@ -2241,11 +2284,11 @@ async function submitDailyAttendanceToHR() {
                 employee.shiftEndTime
               );
 
-              const shiftDisplay =
-                shiftName ||
-                (shiftStart || shiftEnd
-                  ? `${shiftStart || "-"} - ${shiftEnd || "-"}`
-                  : "-");
+              // const shiftDisplay =
+              //   shiftName ||
+              //   (shiftStart || shiftEnd
+              //     ? `${shiftStart || "-"} - ${shiftEnd || "-"}`
+              //     : "-");
 
               return (
                 <div className="space-y-5">

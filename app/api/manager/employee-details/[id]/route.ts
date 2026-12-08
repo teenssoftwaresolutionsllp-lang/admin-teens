@@ -15,7 +15,7 @@ export async function GET(
     const { id } = await params;
 
     const supabase = await createClient();
-    const admin = createAdminClient();
+    const admin = await createAdminClient();
 
     const {
       data: { user },

@@ -4,6 +4,7 @@ import {
 } from "@/lib/supabase-server";
 import { redirect } from "next/navigation";
 import Link from "next/link";
+import Image from "next/image";
 
 import AddEmployeeButton from "@/components/manager/AddEmployeeButton";
 import ManagerLeaveActions from "@/components/manager/ApprovalManagerLeave";
@@ -101,11 +102,12 @@ function EmployeeAvatar({
 }) {
   if (photoUrl) {
     return (
-      <img
+      <Image
         src={photoUrl}
         alt={`${firstName || ""} ${lastName || ""}`.trim() || "Employee"}
         width={size}
         height={size}
+        unoptimized
         className="shrink-0 rounded-full object-cover"
         style={{
           width: size,
@@ -411,7 +413,7 @@ export default async function ManagerPage() {
     data: notificationsData,
     error: notificationsError,
   } = await admin
-    .from("notifications" as any)
+    .from("notifications" as never)
     .select("id, title, message, type, is_read, created_at")
     .eq("recipient_user_id", user.id)
     .order("created_at", { ascending: false })
@@ -424,7 +426,36 @@ export default async function ManagerPage() {
     );
   }
 
-  const notifications: any[] = notificationsData || [];
+  type ManagerNotificationRow = {
+    id: string;
+    title: string | null;
+    message: string | null;
+    type: string | null;
+    is_read: boolean | null;
+    created_at: string;
+  };
+
+  type ManagerNotification = {
+    id: string;
+    title: string;
+    message: string;
+    type: string;
+    is_read: boolean;
+    created_at: string;
+  };
+
+  const notificationRows = (notificationsData ?? []) as unknown as ManagerNotificationRow[];
+
+  const notifications: ManagerNotification[] = notificationRows.map(
+    (item) => ({
+      id: item.id,
+      title: item.title ?? "",
+      message: item.message ?? "",
+      type: item.type ?? "",
+      is_read: item.is_read ?? false,
+      created_at: item.created_at,
+    })
+  );
 
   // STATISTICS
   const stats = [
@@ -638,7 +669,7 @@ export default async function ManagerPage() {
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm xl:col-span-2">
             <div className="mb-5 flex items-center justify-between">
               <h2 className="text-sm font-bold">
-                Today's Attendance
+                Today&apos;s Attendance
               </h2>
 
               <span className="text-[10px] text-slate-400">
@@ -757,7 +788,7 @@ export default async function ManagerPage() {
             </div>
 
             {/* TEAM MEMBERS */}
-            <div
+            {/* <div
               id="team-members"
               className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm xl:col-span-2"
             >
@@ -771,8 +802,8 @@ export default async function ManagerPage() {
                   View All
                 </Link>
               </div>
-            )}
-          </div>
+            )} */}
+          {/* </div> */}
         </div>
 
         {/* LEAVE REQUESTS AND TEAM MEMBERS */}
@@ -802,7 +833,7 @@ export default async function ManagerPage() {
                   No leave requests
                 </p>
                 <p className="mt-1 text-xs text-slate-400">
-                  Your team's leave requests will appear here.
+                  Your team&apos;s leave requests will appear here.
                 </p>
               </div>
             ) : (
