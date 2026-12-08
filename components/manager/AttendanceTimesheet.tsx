@@ -4,7 +4,6 @@ import {
   AlertCircle,
   CalendarDays,
   CheckCircle2,
-  Clock3,
   FileText,
   GitCompareArrows,
   Plus,
@@ -14,20 +13,18 @@ import {
   Users,
   X,
   Laptop,
+  Eye,
+  Clock3,
+  UserRound,
+  BriefcaseBusiness,
+  GraduationCap,
+  Award,
+  Clock,
 } from "lucide-react";
 
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-} from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
-type Tab =
-  | "attendance"
-  | "timesheets"
-  | "reconciliation"
-  | "tickets";
+type Tab = "attendance" | "reconciliation" | "tickets";
 
 type Attendance = {
   id: string;
@@ -42,7 +39,33 @@ type Attendance = {
   workMode?: string;
   isLate?: boolean;
   isRegularized?: boolean;
+
+  // Employee profile details returned by the attendance API
+  firstName?: string;
+  lastName?: string;
+  skills?: string[] | string;
+  certifications?: string[] | string;
+  designation?: string;
+  shift?: string;
+  shiftName?: string;
+  shiftStartTime?: string;
+  shiftEndTime?: string;
 };
+type EmployeeSubmissionStatus = {
+  employeeUuid: string;
+  employeeId: string;
+  submittedDates: string[];
+};
+
+type DailyStatus =
+  | "Present"
+  | "Absent"
+  | "WFH"
+  | "On Leave"
+  | "Not Checked In"
+  | "Raise Ticket to Employee"
+  | "Raise Ticket to HR";
+
 
 type DailyAttendanceRow = {
   employeeUuid: string;
@@ -53,9 +76,11 @@ type DailyAttendanceRow = {
   checkOut: string;
   hours: number;
   workMode: string;
-  status: "Present" | "Absent" | "WFH" | "On Leave";
+  status: DailyStatus;
+  timesheetStatus: "Submitted" | "Not Submitted";
   remarks: string;
 };
+
 
 type Timesheet = {
   id: string;
@@ -127,7 +152,7 @@ function formatDate(value: string) {
 }
 
 function formatTime(value?: string | null) {
-  if (!value) return "-";
+  if (!value || value === "-") return "-";
 
   const date = new Date(value);
 
@@ -139,25 +164,70 @@ function formatTime(value?: string | null) {
   });
 }
 
-function getWeekStart(value: string) {
-  const date = new Date(`${value}T00:00:00`);
-  const day = date.getDay();
-
-  date.setDate(date.getDate() + (day === 0 ? -6 : 1 - day));
-
-  return [
-    date.getFullYear(),
-    String(date.getMonth() + 1).padStart(2, "0"),
-    String(date.getDate()).padStart(2, "0"),
-  ].join("-");
-}
-
 function normalizeAttendance(item: any): Attendance {
+  const firstName =
+    item.firstName ??
+    item.first_name ??
+    item.employeeFirstName ??
+    item.employee_first_name ??
+    "";
+
+  const lastName =
+    item.lastName ??
+    item.last_name ??
+    item.employeeLastName ??
+    item.employee_last_name ??
+    "";
+
+  const fullName =
+    item.employee ||
+    item.employeeName ||
+    item.employee_name ||
+    `${firstName} ${lastName}`.trim() ||
+    "Unknown employee";
+
+  const rawSkills =
+    item.skills ??
+    item.technicalSkills ??
+    item.technical_skills ??
+    item.employeeSkills ??
+    [];
+
+  const rawCertifications =
+    item.certifications ??
+    item.professionalCertifications ??
+    item.professional_certifications ??
+    item.professional_certification_name ??
+    [];
+
+  const shiftStartTime =
+    item.shiftStartTime ??
+    item.shift_start_time ??
+    item.shiftStart ??
+    item.shift_start ??
+    "";
+
+  const shiftEndTime =
+    item.shiftEndTime ??
+    item.shift_end_time ??
+    item.shiftEnd ??
+    item.shift_end ??
+    "";
+
+  const shiftName =
+    item.shiftName ??
+    item.shift_name ??
+    item.shift ??
+    item.shiftTitle ??
+    "";
+
   return {
     id: String(item.id ?? item.employeeUuid ?? item.employeeId),
-    employee: item.employee || "Unknown employee",
-    employeeId: item.employeeId || "-",
-    employeeUuid: String(item.employeeUuid ?? item.employee_id ?? ""),
+    employee: fullName,
+    employeeId: item.employeeId || item.employee_id_display || "-",
+    employeeUuid: String(
+      item.employeeUuid ?? item.employee_id ?? item.employeeId ?? ""
+    ),
     date: String(item.date ?? item.attendance_date ?? "").slice(0, 10),
     checkIn:
       item.checkInFormatted ||
@@ -173,9 +243,23 @@ function normalizeAttendance(item: any): Attendance {
     status: item.status || "Not Checked In",
     workMode: item.workMode || item.work_mode || "WFO",
     isLate: Boolean(item.isLate ?? item.is_late),
-    isRegularized: Boolean(
-      item.isRegularized ?? item.is_regularized
-    ),
+    isRegularized: Boolean(item.isRegularized ?? item.is_regularized),
+
+    firstName: String(firstName || ""),
+    lastName: String(lastName || ""),
+    skills: rawSkills,
+    certifications: rawCertifications,
+    designation:
+      item.designation ??
+      item.job_title ??
+      item.position ??
+      item.employeeDesignation ??
+      item.employee_designation ??
+      "",
+    shift: String(shiftName || ""),
+    shiftName: String(shiftName || ""),
+    shiftStartTime: String(shiftStartTime || ""),
+    shiftEndTime: String(shiftEndTime || ""),
   };
 }
 
@@ -186,15 +270,14 @@ function normalizeTimesheet(item: any): Timesheet {
     employee: item.employee || "Unknown employee",
     employeeId: item.employeeId || "-",
     employeeUuid: String(item.employeeUuid ?? item.employee_id ?? ""),
-    date: String(item.date ?? "").slice(0, 10),
+    date: String(item.date ?? item.work_date ?? "").slice(0, 10),
     weekStartDate: item.weekStartDate || item.week_start_date || "",
     project: item.project || "",
     task: item.task || "",
     hours: Number(item.hours ?? 0),
     status: item.status || "submitted",
     submittedAt: item.submittedAt ?? item.submitted_at ?? null,
-    managerComments:
-      item.managerComments ?? item.manager_comments ?? null,
+    managerComments: item.managerComments ?? item.manager_comments ?? null,
     billable: Boolean(item.billable),
   };
 }
@@ -207,64 +290,102 @@ function normalizeTicket(item: any): CorrectionTicket {
     employeeUuid: String(item.employeeUuid ?? item.employee_id ?? ""),
     date: String(item.date ?? item.attendance_date ?? "").slice(0, 10),
     reason: item.reason || "",
-    proposedCheckIn:
-      item.proposedCheckIn ?? item.proposed_check_in ?? "",
-    proposedCheckOut:
-      item.proposedCheckOut ?? item.proposed_check_out ?? "",
+    proposedCheckIn: item.proposedCheckIn ?? item.proposed_check_in ?? "",
+    proposedCheckOut: item.proposedCheckOut ?? item.proposed_check_out ?? "",
     status: item.status || "pending",
-    rejectionReason:
-      item.rejectionReason ?? item.rejection_reason ?? null,
+    rejectionReason: item.rejectionReason ?? item.rejection_reason ?? null,
     createdAt: item.createdAt ?? item.created_at ?? null,
   };
 }
 
-function getDailyStatus(item: Attendance): DailyAttendanceRow["status"] {
-  const status = String(item.status || "")
-    .toLowerCase()
-    .replace(/[_-]/g, " ")
-    .trim();
+function isSubmitted(status?: string) {
+  return (
+    String(status || "")
+      .toLowerCase()
+      .replace(/[_-]/g, " ")
+      .trim() === "submitted"
+  );
+}
 
-  const workMode = String(item.workMode || "")
-    .toLowerCase()
-    .replace(/[_-]/g, " ")
-    .trim();
+function hasTime(value?: string | null) {
+  return Boolean(value && value !== "-");
+}
 
-  if (status.includes("leave")) return "On Leave";
+function isLeave(item: Attendance) {
+  const status = String(item.status || "").toLowerCase();
+  return status.includes("leave");
+}
 
-  if (
+function isWfh(item: Attendance) {
+  const status = String(item.status || "").toLowerCase();
+  const mode = String(item.workMode || "").toLowerCase();
+
+  return (
     status === "wfh" ||
     status.includes("work from home") ||
-    workMode === "wfh" ||
-    workMode.includes("work from home")
-  ) {
-    return "WFH";
+    mode === "wfh" ||
+    mode.includes("work from home")
+  );
+}
+
+function formatProfileList(value?: string[] | string | null) {
+  if (!value) return [];
+
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => String(item).trim())
+      .filter(Boolean);
   }
 
-  if (status === "absent" || status === "not checked in") {
-    return "Absent";
+  const text = String(value).trim();
+
+  if (!text) return [];
+
+  // Support JSON arrays stored as strings.
+  try {
+    const parsed = JSON.parse(text);
+
+    if (Array.isArray(parsed)) {
+      return parsed
+        .map((item) => String(item).trim())
+        .filter(Boolean);
+    }
+  } catch {
+    // Continue with normal text.
   }
 
-  if (
-    status === "present" ||
-    status === "half day" ||
-    status === "checked in" ||
-    status === "checked out" ||
-    Boolean(item.checkIn && item.checkIn !== "-")
-  ) {
-    return "Present";
+  return text
+    .split(/[,;\n]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function formatShiftTime(value?: string) {
+  if (!value) return "";
+
+  if (/^\d{2}:\d{2}(:\d{2})?$/.test(value)) {
+    const [hours, minutes] = value.split(":");
+    const date = new Date();
+    date.setHours(Number(hours), Number(minutes), 0, 0);
+
+    return date.toLocaleTimeString("en-IN", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
   }
 
-  return "Absent";
+  return formatTime(value);
 }
 
 export default function AttendanceTimesheet() {
   const [activeTab, setActiveTab] = useState<Tab>("attendance");
-
   const [selectedDate, setSelectedDate] = useState(localDate());
   const [searchTerm, setSearchTerm] = useState("");
 
   const [attendance, setAttendance] = useState<Attendance[]>([]);
   const [timesheets, setTimesheets] = useState<Timesheet[]>([]);
+  const [employeeStatuses, setEmployeeStatuses] =
+  useState<EmployeeSubmissionStatus[]>([]);
   const [tickets, setTickets] = useState<CorrectionTicket[]>([]);
 
   const [loadingAttendance, setLoadingAttendance] = useState(false);
@@ -274,14 +395,16 @@ export default function AttendanceTimesheet() {
   const [attendanceError, setAttendanceError] = useState("");
   const [timesheetError, setTimesheetError] = useState("");
   const [ticketError, setTicketError] = useState("");
-
   const [refreshKey, setRefreshKey] = useState(0);
 
-  const [selectedTimesheet, setSelectedTimesheet] =
-    useState<Timesheet | null>(null);
-
-  const [ticketEmployee, setTicketEmployee] =
+  const [selectedAttendanceTimesheet, setSelectedAttendanceTimesheet] =
     useState<Attendance | null>(null);
+
+  // Employee details popup state
+  const [selectedEmployeeDetails, setSelectedEmployeeDetails] =
+    useState<Attendance | null>(null);
+
+  const [ticketEmployee, setTicketEmployee] = useState<Attendance | null>(null);
 
   const [ticketReason, setTicketReason] = useState("");
   const [proposedCheckIn, setProposedCheckIn] = useState("");
@@ -290,26 +413,36 @@ export default function AttendanceTimesheet() {
   const [ticketFormError, setTicketFormError] = useState("");
   const [ticketSuccess, setTicketSuccess] = useState("");
 
-  // Daily attendance popup state
-
   const [showDailyAttendanceModal, setShowDailyAttendanceModal] =
     useState(false);
-
-  const [submittingDailyReport, setSubmittingDailyReport] =
-    useState(false);
-
-  const [dailyReportSubmitted, setDailyReportSubmitted] =
-    useState(false);
-
+  const [submittingDailyReport, setSubmittingDailyReport] = useState(false);
+  const [dailyReportSubmitted, setDailyReportSubmitted] = useState(false);
   const [dailyReportMessage, setDailyReportMessage] = useState("");
   const [dailyReportError, setDailyReportError] = useState("");
   const [submittedReportId, setSubmittedReportId] = useState("");
+
+  const [creatingTimesheetTicket, setCreatingTimesheetTicket] =
+    useState<string | null>(null);
+
+  const [timesheetTicketMessage, setTimesheetTicketMessage] = useState("");
+  const [timesheetTicketError, setTimesheetTicketError] = useState("");
 
   const refresh = useCallback(() => {
     setRefreshKey((value) => value + 1);
   }, []);
 
-  // Load team attendance
+  // Refresh attendance and timesheets automatically.
+// This picks up employee timesheet submissions without requiring
+// the manager to reload the page manually.
+// useEffect(() => {
+//   const interval = window.setInterval(() => {
+//     if (document.visibilityState === "visible") {
+//       refresh();
+//     }
+//   }, 30000);
+
+//   return () => window.clearInterval(interval);
+// }, [refresh]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -336,14 +469,10 @@ export default function AttendanceTimesheet() {
         }
 
         const rows = result.attendance ?? result.records ?? [];
+
         setAttendance(rows.map(normalizeAttendance));
       } catch (error) {
-        if (
-          error instanceof Error &&
-          error.name === "AbortError"
-        ) {
-          return;
-        }
+        if (error instanceof Error && error.name === "AbortError") return;
 
         setAttendance([]);
         setAttendanceError(
@@ -362,8 +491,6 @@ export default function AttendanceTimesheet() {
 
     return () => controller.abort();
   }, [selectedDate, refreshKey]);
-
-  // Load timesheets
 
   useEffect(() => {
     const controller = new AbortController();
@@ -389,36 +516,38 @@ export default function AttendanceTimesheet() {
           );
         }
 
-        setTimesheets(
-          (result.timesheets ?? []).map(normalizeTimesheet)
-        );
-      } catch (error) {
-        if (
-          error instanceof Error &&
-          error.name === "AbortError"
-        ) {
-          return;
-        }
+      setTimesheets(
+  (result.timesheets ?? []).map(normalizeTimesheet)
+);
 
-        setTimesheets([]);
-        setTimesheetError(
-          error instanceof Error
-            ? error.message
-            : "Unable to load timesheets."
-        );
-      } finally {
-        if (!controller.signal.aborted) {
-          setLoadingTimesheets(false);
-        }
-      }
-    }
+setTimesheets(
+  (result.timesheets ?? []).map(normalizeTimesheet)
+);
+
+setEmployeeStatuses(result.employeeStatuses ?? []);
+
+} catch (error) {
+  if (error instanceof Error && error.name === "AbortError") return;
+
+  setTimesheets([]);
+  setEmployeeStatuses([]);
+
+  setTimesheetError(
+    error instanceof Error
+      ? error.message
+      : "Unable to load timesheets."
+  );
+} finally {
+  if (!controller.signal.aborted) {
+    setLoadingTimesheets(false);
+  }
+}
+}
 
     loadTimesheets();
 
     return () => controller.abort();
   }, [selectedDate, refreshKey]);
-
-  // Load regularization tickets
 
   useEffect(() => {
     const controller = new AbortController();
@@ -448,12 +577,7 @@ export default function AttendanceTimesheet() {
           (result.tickets ?? []).map(normalizeTicket)
         );
       } catch (error) {
-        if (
-          error instanceof Error &&
-          error.name === "AbortError"
-        ) {
-          return;
-        }
+        if (error instanceof Error && error.name === "AbortError") return;
 
         setTickets([]);
         setTicketError(
@@ -487,20 +611,6 @@ export default function AttendanceTimesheet() {
     [attendance, selectedDate, search]
   );
 
-  const filteredTimesheets = useMemo(
-    () =>
-      timesheets.filter(
-        (item) =>
-          item.date === selectedDate &&
-          (!search ||
-            item.employee.toLowerCase().includes(search) ||
-            item.employeeId.toLowerCase().includes(search) ||
-            item.project.toLowerCase().includes(search) ||
-            item.task.toLowerCase().includes(search))
-      ),
-    [timesheets, selectedDate, search]
-  );
-
   const filteredTickets = useMemo(
     () =>
       tickets.filter(
@@ -515,61 +625,169 @@ export default function AttendanceTimesheet() {
     [tickets, selectedDate, search]
   );
 
-  // Daily attendance data
+  // Group timesheet entries by employee for the selected date.
+  const attendanceTimesheetMap = useMemo(() => {
+    const map = new Map<string, Timesheet[]>();
 
-  const dailyAttendanceRows = useMemo<DailyAttendanceRow[]>(() => {
-    return attendance
+    timesheets
       .filter((item) => item.date === selectedDate)
-      .map((item) => {
-        const status = getDailyStatus(item);
+      .forEach((item) => {
+        const key = item.employeeUuid || item.employeeId;
 
-        let remarks = "-";
+        if (!key) return;
 
-        if (status === "Absent") {
-          remarks = "No attendance recorded";
-        } else if (status === "On Leave") {
-          remarks = "Leave recorded";
-        } else if (status === "WFH") {
-          remarks = "Working from home";
-        } else if (item.isLate) {
-          remarks = "Late check-in";
-        } else if (item.isRegularized) {
-          remarks = "Attendance regularized";
-        }
+        const rows = map.get(key) ?? [];
 
-        return {
-          employeeUuid: item.employeeUuid,
-          employeeId: item.employeeId,
-          employee: item.employee,
-          date: item.date,
-          checkIn: item.checkIn,
-          checkOut: item.checkOut,
-          hours: item.hours,
-          workMode: item.workMode || "-",
-          status,
-          remarks,
-        };
+        rows.push(item);
+        map.set(key, rows);
       });
-  }, [attendance, selectedDate]);
 
-  const dailySummary = useMemo(
-    () => ({
-      total: dailyAttendanceRows.length,
-      present: dailyAttendanceRows.filter(
-        (item) => item.status === "Present"
-      ).length,
-      absent: dailyAttendanceRows.filter(
-        (item) => item.status === "Absent"
-      ).length,
-      wfh: dailyAttendanceRows.filter(
-        (item) => item.status === "WFH"
-      ).length,
-      leave: dailyAttendanceRows.filter(
-        (item) => item.status === "On Leave"
-      ).length,
-    }),
-    [dailyAttendanceRows]
+    return map;
+  }, [timesheets, selectedDate]);
+
+  function getAttendanceTimesheets(item: Attendance) {
+    const key = item.employeeUuid || item.employeeId;
+
+    return attendanceTimesheetMap.get(key) ?? [];
+  }
+
+function getSubmittedTimesheets(item: Attendance) {
+  return getAttendanceTimesheets(item).filter((entry) =>
+    isSubmitted(entry.status)
   );
+}
+
+function hasAttendanceLogs(item: Attendance) {
+  return (
+    Boolean(item.checkIn) &&
+    item.checkIn !== "-" &&
+    Boolean(item.checkOut) &&
+    item.checkOut !== "-"
+  );
+}
+
+function hasSubmittedTimesheet(item: Attendance) {
+  const employeeStatus = employeeStatuses.find(
+    (status) =>
+      status.employeeUuid === item.employeeUuid ||
+      status.employeeId === item.employeeId
+  );
+
+  const submittedForSelectedDate =
+    employeeStatus?.submittedDates?.some(
+      (date) => date.slice(0, 10) === item.date.slice(0, 10)
+    ) ?? false;
+
+  return (
+    getSubmittedTimesheets(item).length > 0 ||
+    submittedForSelectedDate
+  );
+}
+
+function getTimesheetStatus(item: Attendance) {
+  return hasAttendanceLogs(item) && hasSubmittedTimesheet(item)
+    ? "Submitted"
+    : "Pending";
+}
+
+  function getTimesheetHours(item: Attendance) {
+    return getSubmittedTimesheets(item).reduce(
+      (total, entry) => total + entry.hours,
+      0
+    );
+  }
+
+
+function getDailyReportStatus(
+  item: Attendance,
+  timesheetStatus: string
+) {
+  const attendanceComplete = hasAttendanceLogs(item);
+  const submitted = timesheetStatus === "Submitted";
+
+  // Preserve leave status
+  if (item.status?.toLowerCase().includes("leave")) {
+    return "On Leave";
+  }
+
+  // Neither attendance nor timesheet submitted
+  if (!attendanceComplete && !submitted) {
+    return "Absent";
+  }
+
+  // Only attendance or timesheet is completed
+  if (attendanceComplete !== submitted) {
+    return "Pending";
+  }
+
+  // Both attendance and timesheet completed
+  if (item.workMode?.toUpperCase() === "WFH") {
+    return "WFH";
+  }
+
+  return "Present";
+}
+
+
+const dailyAttendanceRows = useMemo<DailyAttendanceRow[]>(() => {
+  return attendance
+    .filter((item) => item.date === selectedDate)
+    .map((item) => {
+      const timesheetStatus = getSubmittedTimesheets(item).length
+        ? "Submitted"
+        : "Not Submitted";
+
+      return {
+        employeeUuid: item.employeeUuid,
+        employeeId: item.employeeId,
+        employee: item.employee,
+        date: item.date,
+        checkIn: item.checkIn || "",
+        checkOut: item.checkOut || "",
+        hours: Number(item.hours) || 0,
+        workMode: item.workMode || "-",
+        timesheetStatus,
+        status: getDailyReportStatus(item, timesheetStatus),
+        remarks: "",
+      };
+    });
+}, [
+  attendance,
+  selectedDate,
+  timesheets,
+  attendanceTimesheetMap,
+]);
+
+const dailySummary = useMemo(
+  () => ({
+    total: dailyAttendanceRows.length,
+
+    present: dailyAttendanceRows.filter(
+      (item) => item.status === "Present"
+    ).length,
+
+    absent: dailyAttendanceRows.filter(
+      (item) => item.status === "Absent"
+    ).length,
+
+    wfh: dailyAttendanceRows.filter(
+      (item) => item.status === "WFH"
+    ).length,
+
+    leave: dailyAttendanceRows.filter(
+      (item) => item.status === "On Leave"
+    ).length,
+
+    raiseTicketToEmployee: dailyAttendanceRows.filter(
+      (item) => item.status === "Raise Ticket to Employee"
+    ).length,
+
+    raiseTicketToHR: dailyAttendanceRows.filter(
+      (item) => item.status === "Raise Ticket to HR"
+    ).length,
+  }),
+  [dailyAttendanceRows]
+);
 
   const filteredDailyAttendance = useMemo(
     () =>
@@ -578,12 +796,11 @@ export default function AttendanceTimesheet() {
           !search ||
           item.employee.toLowerCase().includes(search) ||
           item.employeeId.toLowerCase().includes(search) ||
-          item.status.toLowerCase().includes(search)
+          item.status.toLowerCase().includes(search) ||
+          item.timesheetStatus.toLowerCase().includes(search)
       ),
     [dailyAttendanceRows, search]
   );
-
-  // Reconciliation
 
   const reconciliation = useMemo<ReconciliationRow[]>(() => {
     const team = new Map<string, Attendance>();
@@ -592,18 +809,24 @@ export default function AttendanceTimesheet() {
       .filter((item) => item.date === selectedDate)
       .forEach((item) => {
         const key = item.employeeUuid || item.employeeId;
+
         if (key) team.set(key, item);
       });
 
     const timesheetByEmployee = new Map<string, Timesheet[]>();
 
     timesheets
-      .filter((item) => item.date === selectedDate)
+      .filter(
+        (item) =>
+          item.date === selectedDate && isSubmitted(item.status)
+      )
       .forEach((item) => {
         const key = item.employeeUuid || item.employeeId;
+
         if (!key) return;
 
         const rows = timesheetByEmployee.get(key) ?? [];
+
         rows.push(item);
         timesheetByEmployee.set(key, rows);
       });
@@ -621,9 +844,11 @@ export default function AttendanceTimesheet() {
 
         const attendanceAvailable =
           Boolean(attendanceRecord) &&
-          attendanceRecord!.status.toLowerCase() !== "not checked in";
+          hasTime(attendanceRecord!.checkIn) &&
+          hasTime(attendanceRecord!.checkOut);
 
-        const timesheetAvailable = employeeTimesheets.length > 0;
+        const timesheetAvailable =
+          employeeTimesheets.length > 0;
 
         const attendanceHours = attendanceAvailable
           ? attendanceRecord!.hours
@@ -678,97 +903,215 @@ export default function AttendanceTimesheet() {
       );
   }, [attendance, timesheets, selectedDate, search]);
 
-  const presentCount = filteredAttendance.filter((item) =>
-    ["present", "wfh", "half day"].includes(
-      item.status.toLowerCase()
-    )
-  ).length;
+const presentCount = filteredAttendance.filter(
+  (item) =>
+    Boolean(item.checkIn) &&
+    item.checkIn !== "-"
+).length;
 
-  const totalAttendanceHours = filteredAttendance.reduce(
-    (sum, item) => sum + item.hours,
-    0
-  );
+ const absentCount = filteredAttendance.filter(
+  (item) => item.status === "Absent"
+).length;
 
-  const totalTimesheetHours = filteredTimesheets.reduce(
-    (sum, item) => sum + item.hours,
-    0
-  );
+  // const mismatchCount = reconciliation.filter(
+  //   (item) => item.result !== "Matched"
+  // ).length;
 
-  const mismatchCount = reconciliation.filter(
-    (item) => item.result !== "Matched"
-  ).length;
+ 
+async function raiseAttendanceTimesheetTicket(
+  item: Attendance,
+  ticketType:
+    | "timesheet_not_submitted"
+    | "attendance_missing"
+) {
+  const key = `${item.employeeUuid}-${item.date}-${ticketType}`;
 
-  // Submit daily attendance to HR
+  if (creatingTimesheetTicket) return;
 
-  async function submitDailyAttendanceToHR() {
-    if (dailyReportSubmitted || submittingDailyReport) return;
+  setCreatingTimesheetTicket(key);
+  setTimesheetTicketError("");
+  setTimesheetTicketMessage("");
 
-    if (loadingAttendance) {
-      setDailyReportError(
-        "Please wait until attendance loading is complete."
-      );
-      return;
-    }
-
-    if (attendanceError) {
-      setDailyReportError(attendanceError);
-      return;
-    }
-
-    if (dailyAttendanceRows.length === 0) {
-      setDailyReportError(
-        "No team attendance records are available for this date."
-      );
-      return;
-    }
-
-    setSubmittingDailyReport(true);
-    setDailyReportError("");
-    setDailyReportMessage("");
-
-    try {
-      const response = await fetch(
-        "/api/manager/daily-attendance",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            attendanceDate: selectedDate,
-            summary: dailySummary,
-            employees: dailyAttendanceRows,
-          }),
-        }
-      );
-
-      const result = await response.json();
-
-      if (!response.ok || !result.success) {
-        throw new Error(
-          result.error ||
-            "Unable to submit daily attendance to HR."
-        );
+  try {
+    const response = await fetch(
+      "/api/manager/attendance-timesheet-tickets",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          employeeId: item.employeeUuid,
+          attendanceDate: item.date,
+          ticketType,
+          attendanceHours: Number(item.hours) || 0,
+          timesheetHours: Number(getTimesheetHours(item)) || 0,
+        }),
       }
+    );
 
+    const result = await response.json();
+
+    if (!response.ok || !result.success) {
+      throw new Error(
+        result.message ||
+          result.error ||
+          "Unable to raise attendance/timesheet ticket."
+      );
+    }
+
+    setTimesheetTicketMessage(
+      ticketType === "timesheet_not_submitted"
+        ? `Ticket raised successfully for ${item.employee}. Employee notification sent.`
+        : `Ticket raised successfully for ${item.employee}. HR notification sent.`
+    );
+
+    // Refresh team attendance and ticket information.
+    await refresh();
+
+  } catch (error) {
+    setTimesheetTicketError(
+      error instanceof Error
+        ? error.message
+        : "Unable to raise ticket."
+    );
+  } finally {
+    setCreatingTimesheetTicket(null);
+  }
+}
+
+
+
+async function submitDailyAttendanceToHR() {
+  if (dailyReportSubmitted || submittingDailyReport) {
+    return;
+  }
+
+  if (loadingAttendance || loadingTimesheets) {
+    setDailyReportError(
+      "Please wait until attendance and timesheets finish loading."
+    );
+    return;
+  }
+
+  if (attendanceError || timesheetError) {
+    setDailyReportError(
+      [attendanceError, timesheetError]
+        .filter(Boolean)
+        .join(" ")
+    );
+    return;
+  }
+
+  if (dailyAttendanceRows.length === 0) {
+    setDailyReportError(
+      "No team attendance records are available for this date."
+    );
+    return;
+  }
+
+  // Validate employee IDs before submitting.
+  const invalidEmployee = dailyAttendanceRows.find(
+    (employee) =>
+      !employee.employeeUuid ||
+      !employee.employeeId
+  );
+
+  if (invalidEmployee) {
+    setDailyReportError(
+      `Employee ID is missing for ${invalidEmployee.employee || "an employee"}. Please refresh attendance data.`
+    );
+    return;
+  }
+
+  // Prevent duplicate employee records.
+  const employeeIds = dailyAttendanceRows.map(
+    (employee) => employee.employeeUuid
+  );
+
+  if (new Set(employeeIds).size !== employeeIds.length) {
+    setDailyReportError(
+      "Duplicate employee records found. Please refresh attendance data."
+    );
+    return;
+  }
+
+  setSubmittingDailyReport(true);
+  setDailyReportError("");
+  setDailyReportMessage("");
+
+  try {
+    const employees = dailyAttendanceRows.map((employee) => ({
+      employeeUuid: String(employee.employeeUuid).trim(),
+      employeeId: String(employee.employeeId).trim(),
+      employee: employee.employee || "",
+      date: selectedDate,
+      checkIn: employee.checkIn || "",
+      checkOut: employee.checkOut || "",
+      hours: Number(employee.hours) || 0,
+      workMode: employee.workMode || "",
+      status: employee.status,
+      remarks: employee.remarks || "",
+    }));
+
+    const response = await fetch(
+      "/api/manager/daily-attendance",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        cache: "no-store",
+        body: JSON.stringify({
+          attendanceDate: selectedDate,
+          employees,
+        }),
+      }
+    );
+
+    const result = await response.json();
+
+    if (response.status === 409) {
       setDailyReportSubmitted(true);
       setSubmittedReportId(result.report?.id || "");
 
-      setDailyReportMessage(
-        "Daily attendance report successfully submitted to HR."
+      throw new Error(
+        result.error ||
+          "Daily attendance has already been submitted to HR."
       );
-    } catch (error) {
-      setDailyReportError(
-        error instanceof Error
-          ? error.message
-          : "Unable to submit daily attendance."
-      );
-    } finally {
-      setSubmittingDailyReport(false);
     }
-  }
 
-  // Regularization ticket
+    if (!response.ok || !result.success) {
+      console.error(
+        "Daily attendance submission failed:",
+        result
+      );
+
+      throw new Error(
+        result.error ||
+          "Unable to submit daily attendance to HR."
+      );
+    }
+
+    setDailyReportSubmitted(true);
+    setSubmittedReportId(result.report?.id || "");
+
+    setDailyReportMessage(
+      result.notificationSent === false
+        ? "Attendance report saved, but HR notification was not sent."
+        : "Daily attendance report successfully submitted to HR."
+    );
+  } catch (error) {
+    setDailyReportError(
+      error instanceof Error
+        ? error.message
+        : "Unable to submit daily attendance."
+    );
+  } finally {
+    setSubmittingDailyReport(false);
+  }
+}
+
 
   function openTicket(row: ReconciliationRow) {
     if (!row.attendance) {
@@ -840,6 +1183,7 @@ export default function AttendanceTimesheet() {
       setTicketSuccess(
         "HR regularization ticket raised successfully."
       );
+
       setActiveTab("tickets");
       refresh();
     } catch (error) {
@@ -860,11 +1204,6 @@ export default function AttendanceTimesheet() {
       icon: CalendarDays,
     },
     {
-      id: "timesheets" as Tab,
-      label: "Team Timesheets",
-      icon: FileText,
-    },
-    {
       id: "reconciliation" as Tab,
       label: "Reconciliation",
       icon: GitCompareArrows,
@@ -878,968 +1217,1549 @@ export default function AttendanceTimesheet() {
 
   function changeDate(value: string) {
     setSelectedDate(value);
-
     setDailyReportSubmitted(false);
     setSubmittedReportId("");
     setDailyReportMessage("");
     setDailyReportError("");
+    setTimesheetTicketMessage("");
+    setTimesheetTicketError("");
+  }
+
+  function dailyEmployeeAttendance(row: DailyAttendanceRow) {
+    return attendance.find(
+      (item) =>
+        item.date === row.date &&
+        (item.employeeUuid === row.employeeUuid ||
+          item.employeeId === row.employeeId)
+    );
+  }
+
+  // Get project names from submitted timesheet entries for this employee.
+  function getEmployeeProjects(item: Attendance) {
+    const entries = getSubmittedTimesheets(item);
+
+    return Array.from(
+      new Set(
+        entries
+          .map((entry) => entry.project.trim())
+          .filter(Boolean)
+      )
+    );
   }
 
   return (
-    <div className="space-y-6">
-      {/* Page heading */}
+    <div className="h-full min-h-0 max-h-[calc(100vh-2rem)] overflow-y-auto overflow-x-hidden manager-scrollbar pr-2">
+      <div className="space-y-6 pb-6">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h1 className="text-2xl font-semibold text-gray-900">
+              Attendance & Timesheet
+            </h1>
 
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold text-gray-900">
-            Attendance & Timesheet
-          </h1>
+            <p className="mt-1 text-sm text-gray-500">
+              Manage your assigned team attendance, timesheets,
+              reconciliation, and HR regularization tickets.
+            </p>
+          </div>
 
-          <p className="mt-1 text-sm text-gray-500">
-            Manage your assigned team attendance, timesheets,
-            reconciliation, and HR regularization tickets.
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={refresh}
-          disabled={
-            loadingAttendance ||
-            loadingTimesheets ||
-            loadingTickets
-          }
-          className="inline-flex items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
-        >
-          <RefreshCw
-            size={16}
-            className={
+          <button
+            type="button"
+            onClick={refresh}
+            disabled={
               loadingAttendance ||
               loadingTimesheets ||
               loadingTickets
-                ? "animate-spin"
-                : ""
             }
-          />
-          Refresh
-        </button>
-      </div>
-
-      {ticketSuccess && (
-        <div className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700">
-          {ticketSuccess}
-
-          <button
-            type="button"
-            className="ml-3 font-semibold underline"
-            onClick={() => setTicketSuccess("")}
+            className="inline-flex items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
           >
-            Dismiss
+            <RefreshCw
+              size={16}
+              className={
+                loadingAttendance ||
+                loadingTimesheets ||
+                loadingTickets
+                  ? "animate-spin"
+                  : ""
+              }
+            />
+            Refresh
           </button>
         </div>
-      )}
 
-      {/* Summary cards */}
+        {ticketSuccess && (
+          <div className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700">
+            {ticketSuccess}
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
-        <StatCard
-          title="Assigned Team"
-          value={loadingAttendance ? "..." : String(attendance.length)}
-          description="Employees returned by manager attendance API"
-          icon={<Users size={20} />}
-        />
+            <button
+              type="button"
+              className="ml-3 font-semibold underline"
+              onClick={() => setTicketSuccess("")}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
 
-        <StatCard
-          title="Present Employees"
-          value={loadingAttendance ? "..." : String(presentCount)}
-          description="Present / WFH / half day"
-          icon={<CheckCircle2 size={20} />}
-        />
+        {timesheetTicketMessage && (
+          <div className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700">
+            <div className="flex items-center justify-between gap-3">
+              <span>{timesheetTicketMessage}</span>
 
-        <StatCard
-          title="Attendance Hours"
-          value={`${totalAttendanceHours.toFixed(1)} hrs`}
-          description="Recorded team hours"
-          icon={<Clock3 size={20} />}
-        />
-
-        <StatCard
-          title="Timesheet Hours"
-          value={`${totalTimesheetHours.toFixed(1)} hrs`}
-          description="Submitted daily hours"
-          icon={<FileText size={20} />}
-        />
-
-        <StatCard
-          title="Mismatches"
-          value={String(mismatchCount)}
-          description="Missing or different records"
-          icon={<GitCompareArrows size={20} />}
-        />
-      </div>
-
-      {/* Search, date and Daily Attendance button */}
-
-      <div className="flex flex-col gap-3 rounded-xl border border-gray-200 bg-white p-4 md:flex-row md:items-center md:justify-between">
-        <div className="relative w-full md:max-w-sm">
-          <Search
-            size={18}
-            className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
-          />
-
-          <input
-            value={searchTerm}
-            onChange={(event) => setSearchTerm(event.target.value)}
-            placeholder="Search employee, project or task..."
-            className="w-full rounded-lg border border-gray-300 py-2 pl-10 pr-3 text-sm outline-none focus:border-blue-500"
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <CalendarDays size={18} className="text-gray-500" />
-
-          <input
-            type="date"
-            value={selectedDate}
-            onChange={(event) => changeDate(event.target.value)}
-            className="rounded-lg border border-gray-300 px-3 py-2 text-sm"
-          />
-
-          <button
-            type="button"
-            onClick={() => {
-              setDailyReportError("");
-              setShowDailyAttendanceModal(true);
-            }}
-            className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700"
-          >
-            <CalendarDays size={16} />
-            Daily Attendance
-          </button>
-        </div>
-      </div>
-
-      {/* Navigation tabs */}
-
-      <div className="overflow-x-auto border-b border-gray-200">
-        <div className="flex min-w-max gap-6">
-          {tabs.map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-
-            return (
               <button
-                key={tab.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-2 border-b-2 px-1 pb-3 text-sm font-medium ${
-                  active
-                    ? "border-blue-600 text-blue-600"
-                    : "border-transparent text-gray-500 hover:text-gray-800"
-                }`}
+                onClick={() => setTimesheetTicketMessage("")}
+                aria-label="Dismiss"
               >
-                <Icon size={17} />
-                {tab.label}
+                <X size={16} />
               </button>
-            );
-          })}
+            </div>
+          </div>
+        )}
+
+        {timesheetTicketError && (
+          <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+            {timesheetTicketError}
+          </div>
+        )}
+
+<div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">          <StatCard
+            title="Assigned Team"
+            value={
+              loadingAttendance
+                ? "..."
+                : String(attendance.length)
+            }
+            description="Employees assigned to you"
+            icon={<Users size={20} />}
+          />
+
+          <StatCard
+            title="Present Employees"
+            value={
+              loadingAttendance || loadingTimesheets
+                ? "..."
+                : String(presentCount)
+            }
+            description="Present / WFH employees"
+            icon={<CheckCircle2 size={20} />}
+          />
+
+          <StatCard
+            title="Absent"
+            value={
+              loadingAttendance
+                ? "..."
+                : String(absentCount)
+            }
+            description="Employees absent on selected date"
+            icon={<AlertCircle size={20} />}
+          />
+
+          {/* <StatCard
+            title="Mismatches"
+            value={String(mismatchCount)}
+            description="Missing or different records"
+            icon={<GitCompareArrows size={20} />}
+          /> */}
         </div>
-      </div>
 
-      {/* Team Attendance */}
-
-      {activeTab === "attendance" && (
-        <section className="overflow-hidden rounded-xl border border-gray-200 bg-white">
-          <SectionHeader
-            title="Assigned Team Attendance"
-            description={`Attendance and team status for ${formatDate(selectedDate)}.`}
-          />
-
-          {loadingAttendance ? (
-            <LoadingState label="Loading team attendance..." />
-          ) : attendanceError ? (
-            <ErrorState message={attendanceError} />
-          ) : filteredAttendance.length === 0 ? (
-            <EmptyState
-              title="No team members or attendance returned"
-              description="Check that the manager attendance API returns all assigned employees, including employees who have not checked in."
+        <div className="flex flex-col gap-3 rounded-xl border border-gray-200 bg-white p-4 md:flex-row md:items-center md:justify-between">
+          <div className="relative w-full md:max-w-sm">
+            <Search
+              size={18}
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
             />
-          ) : (
-            <div className="max-h-[500px] overflow-auto">
-              <table className="w-full min-w-[950px] text-left text-sm">
-                <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600">
-                  <tr>
-                    {[
-                      "Employee",
-                      "Employee ID",
-                      "Date",
-                      "Clock In",
-                      "Clock Out",
-                      "Hours",
-                      "Work Mode",
-                      "Status",
-                    ].map((label) => (
-                      <th key={label} className="px-5 py-3 font-medium">
-                        {label}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
 
-                <tbody className="divide-y divide-gray-100">
-                  {filteredAttendance.map((item) => (
-                    <tr key={item.id} className="hover:bg-gray-50">
-                      <td className="px-5 py-3 font-medium text-gray-900">
-                        {item.employee}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {item.employeeId}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {formatDate(item.date)}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {item.checkIn}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {item.checkOut}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {item.hours.toFixed(2)} hrs
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {item.workMode || "-"}
-                      </td>
-                      <td className="px-5 py-3">
-                        <div className="flex flex-col items-start gap-1">
-                          <StatusBadge status={item.status} />
-
-                          {item.isLate && (
-                            <span className="text-xs text-amber-600">
-                              Late check-in
-                            </span>
-                          )}
-
-                          {item.isRegularized && (
-                            <span className="text-xs text-blue-600">
-                              Regularized
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          <FooterCount
-            count={filteredAttendance.length}
-            label="team members"
-          />
-        </section>
-      )}
-
-      {/* Team Timesheets */}
-
-      {activeTab === "timesheets" && (
-        <section className="overflow-hidden rounded-xl border border-gray-200 bg-white">
-          <SectionHeader
-            title="Employee Timesheets"
-            description={`Submitted timesheet entries for ${formatDate(selectedDate)}. Week starts ${formatDate(getWeekStart(selectedDate))}.`}
-          />
-
-          {loadingTimesheets ? (
-            <LoadingState label="Loading team timesheets..." />
-          ) : timesheetError ? (
-            <ErrorState message={timesheetError} />
-          ) : filteredTimesheets.length === 0 ? (
-            <EmptyState
-              title="No submitted timesheets found"
-              description="No submitted timesheet entries were returned for your assigned team on this date."
+            <input
+              value={searchTerm}
+              onChange={(event) =>
+                setSearchTerm(event.target.value)
+              }
+              placeholder="Search employee, project or task..."
+              className="w-full rounded-lg border border-gray-300 py-2 pl-10 pr-3 text-sm outline-none focus:border-blue-500"
             />
-          ) : (
-            <div className="max-h-[500px] overflow-auto">
-              <table className="w-full min-w-[950px] text-left text-sm">
-                <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600">
-                  <tr>
-                    {[
-                      "Employee",
-                      "Employee ID",
-                      "Date",
-                      "Project",
-                      "Task",
-                      "Hours",
-                      "Billable",
-                      "Status",
-                      "Action",
-                    ].map((label) => (
-                      <th key={label} className="px-5 py-3 font-medium">
-                        {label}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
+          </div>
 
-                <tbody className="divide-y divide-gray-100">
-                  {filteredTimesheets.map((item) => (
-                    <tr key={item.id} className="hover:bg-gray-50">
-                      <td className="px-5 py-3 font-medium text-gray-900">
-                        {item.employee}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {item.employeeId}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {formatDate(item.date)}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {item.project || "-"}
-                      </td>
-                      <td className="max-w-[220px] truncate px-5 py-3 text-gray-600">
-                        {item.task || "-"}
-                      </td>
-                      <td className="px-5 py-3 font-medium">
-                        {item.hours.toFixed(1)} hrs
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {item.billable ? "Yes" : "No"}
-                      </td>
-                      <td className="px-5 py-3">
-                        <StatusBadge status={item.status} />
-                      </td>
-                      <td className="px-5 py-3">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedTimesheet(item)}
-                          className="font-medium text-blue-600 hover:text-blue-800"
+          <div className="flex flex-wrap items-center gap-2">
+            <CalendarDays size={18} className="text-gray-500" />
+
+            <input
+              type="date"
+              value={selectedDate}
+              onChange={(event) =>
+                changeDate(event.target.value)
+              }
+              className="rounded-lg border border-gray-300 px-3 py-2 text-sm"
+            />
+
+            <button
+              type="button"
+              onClick={() => {
+                setDailyReportError("");
+                setShowDailyAttendanceModal(true);
+              }}
+              className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700"
+            >
+              <CalendarDays size={16} />
+              Daily Attendance
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto manager-scrollbar border-b border-gray-200">
+          <div className="flex min-w-max gap-6">
+            {tabs.map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`inline-flex items-center gap-2 border-b-2 px-1 pb-3 text-sm font-medium ${
+                    active
+                      ? "border-blue-600 text-blue-600"
+                      : "border-transparent text-gray-500 hover:text-gray-800"
+                  }`}
+                >
+                  <Icon size={17} />
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {activeTab === "attendance" && (
+          <section className="overflow-hidden rounded-xl border border-gray-200 bg-white">
+            <SectionHeader
+              title="Assigned Team Attendance"
+              description={`Attendance and timesheet status for ${formatDate(selectedDate)}.`}
+            />
+
+            {loadingAttendance || loadingTimesheets ? (
+              <LoadingState label="Loading team attendance and timesheets..." />
+            ) : attendanceError || timesheetError ? (
+              <ErrorState
+                message={[attendanceError, timesheetError]
+                  .filter(Boolean)
+                  .join(" ")}
+              />
+            ) : filteredAttendance.length === 0 ? (
+              <EmptyState
+                title="No team members found"
+                description="No employees were returned by the manager attendance API."
+              />
+            ) : (
+              <div className="max-h-[550px] overflow-auto manager-scrollbar">
+                <table className="w-full min-w-[1450px] text-left text-sm">
+                  <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600">
+                    <tr>
+                      {[
+                        "Employee",
+                        "Employee ID",
+                        "Date",
+                        "LogIn",
+                        "LogOut",
+                        "Total Hours",
+                        "Timesheet Hours",
+                        "Work Mode",
+                        // "Attendance Status",
+                        " Status",
+                        "Action",
+                      ].map((label) => (
+                        <th
+                          key={label}
+                          className="whitespace-nowrap px-5 py-3 font-medium"
                         >
-                          View details
-                        </button>
-                      </td>
+                          {label}
+                        </th>
+                      ))}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+                  </thead>
 
-          <FooterCount
-            count={filteredTimesheets.length}
-            label="timesheet entries"
-          />
-        </section>
-      )}
+                  <tbody className="divide-y divide-gray-100">
+                    {filteredAttendance.map((item) => {
+                      const timesheetStatus =
+                        getTimesheetStatus(item);
 
-      {/* Reconciliation */}
+                      const timesheetHours =
+                        getTimesheetHours(item);
 
-      {activeTab === "reconciliation" && (
-        <section className="overflow-hidden rounded-xl border border-gray-200 bg-white">
-          <SectionHeader
-            title="Attendance & Timesheet Reconciliation"
-            description="Compare actual attendance hours with employee-submitted timesheet hours."
-          />
+                      const submitted =
+                        timesheetStatus === "Submitted";
 
-          {loadingAttendance || loadingTimesheets ? (
-            <LoadingState label="Comparing attendance and timesheets..." />
-          ) : attendanceError || timesheetError ? (
-            <ErrorState
-              message={[attendanceError, timesheetError]
-                .filter(Boolean)
-                .join(" ")}
-            />
-          ) : reconciliation.length === 0 ? (
-            <EmptyState
-              title="No assigned team records available"
-              description="The attendance API must return all employees assigned to this reporting manager."
-            />
-          ) : (
-            <div className="max-h-[500px] overflow-auto">
-              <table className="w-full min-w-[1000px] text-left text-sm">
-                <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600">
-                  <tr>
-                    {[
-                      "Employee",
-                      "Employee ID",
-                      "Attendance",
-                      "Attendance Hours",
-                      "Timesheet Hours",
-                      "Difference",
-                      "Result",
-                      "Action",
-                    ].map((label) => (
-                      <th key={label} className="px-5 py-3 font-medium">
-                        {label}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
+                      const attendanceComplete =
+                        hasTime(item.checkIn) &&
+                        hasTime(item.checkOut);
 
-                <tbody className="divide-y divide-gray-100">
-                  {reconciliation.map((item) => {
-                    const existingTicket = tickets.some(
-                      (ticket) =>
-                        ticket.employeeUuid === item.employeeUuid &&
-                        ticket.date === selectedDate &&
-                        !["rejected", "resolved"].includes(
-                          ticket.status.toLowerCase()
-                        )
-                    );
+                      const attendanceMissing =
+                        !attendanceComplete;
 
-                    return (
-                      <tr
-                        key={item.employeeUuid}
-                        className="hover:bg-gray-50"
-                      >
-                        <td className="px-5 py-3 font-medium text-gray-900">
-                          {item.employee}
-                        </td>
-                        <td className="px-5 py-3 text-gray-600">
-                          {item.employeeId}
-                        </td>
-                        <td className="px-5 py-3">
-                          <StatusBadge status={item.attendanceStatus} />
-                        </td>
-                        <td className="px-5 py-3 text-gray-600">
-                          {item.attendanceAvailable
-                            ? `${item.attendanceHours.toFixed(2)} hrs`
-                            : "Not available"}
-                        </td>
-                        <td className="px-5 py-3 text-gray-600">
-                          {item.timesheetAvailable
-                            ? `${item.timesheetHours.toFixed(2)} hrs`
-                            : "Not available"}
-                        </td>
-                        <td className="px-5 py-3 text-gray-600">
-                          {item.attendanceAvailable &&
-                          item.timesheetAvailable
-                            ? `${Math.abs(item.difference).toFixed(2)} hrs`
-                            : "-"}
-                        </td>
-                        <td className="px-5 py-3">
-                          <StatusBadge status={item.result} />
-                        </td>
-                        <td className="px-5 py-3">
-                          {item.result === "Matched" ||
-                          item.result === "No Records" ? (
-                            <span className="text-xs text-gray-400">
-                              No action
-                            </span>
-                          ) : existingTicket ? (
-                            <span className="text-xs font-medium text-amber-700">
-                              Ticket already raised
-                            </span>
-                          ) : !item.attendance ? (
-                            <span className="text-xs text-gray-400">
-                              Attendance required
-                            </span>
-                          ) : (
+                      const ticketType =
+                        attendanceComplete && !submitted
+                          ? "timesheet_not_submitted"
+                          : submitted && attendanceMissing
+                            ? "attendance_missing"
+                            : null;
+
+                      const ticketKey =
+                        `${item.employeeUuid}-${ticketType}`;
+
+                      return (
+                        <tr
+                          key={`${item.employeeUuid}-${item.date}`}
+                          className="hover:bg-gray-50"
+                        >
+                          <td className="px-5 py-3 font-medium">
                             <button
                               type="button"
-                              onClick={() => openTicket(item)}
-                              className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700"
+                              onClick={() =>
+                                setSelectedEmployeeDetails(item)
+                              }
+                              className="text-left font-semibold text-blue-700 underline-offset-2 hover:text-blue-900 hover:underline"
+                              title="View employee details"
                             >
-                              <Plus size={14} />
-                              Raise HR Ticket
+                              {item.employee}
                             </button>
-                          )}
+                          </td>
+
+                          <td className="px-5 py-3 text-gray-600">
+                            {item.employeeId}
+                          </td>
+
+                          <td className="whitespace-nowrap px-5 py-3 text-gray-600">
+                            {formatDate(item.date)}
+                          </td>
+
+                          <td className="whitespace-nowrap px-5 py-3 text-gray-600">
+                            {item.checkIn}
+                          </td>
+
+                          <td className="whitespace-nowrap px-5 py-3 text-gray-600">
+                            {item.checkOut}
+                          </td>
+
+                          <td className="whitespace-nowrap px-5 py-3 font-medium text-gray-700">
+                            {item.hours.toFixed(2)} hrs
+                          </td>
+
+                          <td className="whitespace-nowrap px-5 py-3 font-medium text-gray-700">
+                            {timesheetHours.toFixed(2)} hrs
+                          </td>
+
+                          <td className="px-5 py-3 text-gray-600">
+                            {item.workMode || "-"}
+                          </td>
+
+                          {/* <td className="px-5 py-3">
+                            <div className="flex flex-col items-start gap-1">
+                              <StatusBadge
+                              status={getDailyReportStatus(item, timesheetStatus)}
+                            />
+                              {item.isLate && (
+                                <span className="text-xs text-amber-600">
+                                  Late check-in
+                                </span>
+                              )}
+
+                              {item.isRegularized && (
+                                <span className="text-xs text-blue-600">
+                                  Regularized
+                                </span>
+                              )}
+                            </div>
+                          </td> */}
+
+                          <td className="px-5 py-3">
+                            <div className="flex flex-col items-start gap-2">
+                              <StatusBadge status={timesheetStatus} />
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSelectedAttendanceTimesheet(item)
+                                }
+                                className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-600 hover:bg-blue-100"
+                              >
+                                <Eye size={14} />
+                                View
+                              </button>
+                            </div>
+                          </td>
+
+    <td className="px-5 py-3">
+  {hasAttendanceLogs(item) && !hasSubmittedTimesheet(item) ? (
+    // Attendance completed, but timesheet not submitted
+    <button
+      type="button"
+      disabled={creatingTimesheetTicket !== null}
+      onClick={() =>
+        raiseAttendanceTimesheetTicket(
+          item,
+          "timesheet_not_submitted"
+        )
+      }
+      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-amber-600 px-3 py-2 text-xs font-medium text-white hover:bg-amber-700 disabled:opacity-50"
+    >
+      {creatingTimesheetTicket === ticketKey ? (
+        <RefreshCw
+          size={14}
+          className="animate-spin"
+        />
+      ) : (
+        <Send size={14} />
+      )}
+
+      Raise Ticket to Employee
+    </button>
+  ) : !hasAttendanceLogs(item) && hasSubmittedTimesheet(item) ? (
+    // Timesheet submitted, but attendance missing
+    <button
+      type="button"
+      disabled={creatingTimesheetTicket !== null}
+      onClick={() =>
+        raiseAttendanceTimesheetTicket(
+          item,
+          "attendance_missing"
+        )
+      }
+      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+    >
+      {creatingTimesheetTicket === ticketKey ? (
+        <RefreshCw
+          size={14}
+          className="animate-spin"
+        />
+      ) : (
+        <Send size={14} />
+      )}
+
+      Raise Ticket to HR
+    </button>
+  ) : hasAttendanceLogs(item) && hasSubmittedTimesheet(item) ? (
+    // Attendance and timesheet both completed
+    <CheckCircle2
+      size={20}
+      className="text-green-600"
+    />
+  ) : (
+    // Both attendance and timesheet missing
+    <span className="text-xs text-gray-400">
+      No Action Required
+    </span>
+  )}
+</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <FooterCount
+              count={filteredAttendance.length}
+              label="team members"
+            />
+          </section>
+        )}
+
+        {activeTab === "reconciliation" && (
+          <section className="overflow-hidden rounded-xl border border-gray-200 bg-white">
+            <SectionHeader
+              title="Attendance & Timesheet Reconciliation"
+              description="Compare actual attendance hours with employee-submitted timesheet hours."
+            />
+
+            {loadingAttendance || loadingTimesheets ? (
+              <LoadingState label="Comparing attendance and timesheets..." />
+            ) : attendanceError || timesheetError ? (
+              <ErrorState
+                message={[attendanceError, timesheetError]
+                  .filter(Boolean)
+                  .join(" ")}
+              />
+            ) : reconciliation.length === 0 ? (
+              <EmptyState
+                title="No assigned team records available"
+                description="No attendance or timesheet records were returned for the selected date."
+              />
+            ) : (
+              <div className="max-h-[500px] overflow-auto manager-scrollbar">
+                <table className="w-full min-w-[1000px] text-left text-sm">
+                  <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600">
+                    <tr>
+                      {[
+                        "Employee",
+                        "Employee ID",
+                        "Attendance",
+                        "Attendance Hours",
+                        "Timesheet Hours",
+                        "Difference",
+                        "Result",
+                        "Action",
+                      ].map((label) => (
+                        <th
+                          key={label}
+                          className="px-5 py-3 font-medium"
+                        >
+                          {label}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+
+                  <tbody className="divide-y divide-gray-100">
+                    {reconciliation.map((item) => {
+                      const existingTicket = tickets.some(
+                        (ticket) =>
+                          ticket.employeeUuid === item.employeeUuid &&
+                          ticket.date === selectedDate &&
+                          !["rejected", "resolved"].includes(
+                            ticket.status.toLowerCase()
+                          )
+                      );
+
+                      return (
+                        <tr
+                          key={item.employeeUuid}
+                          className="hover:bg-gray-50"
+                        >
+                          <td className="px-5 py-3 font-medium text-gray-900">
+                            {item.employee}
+                          </td>
+
+                          <td className="px-5 py-3 text-gray-600">
+                            {item.employeeId}
+                          </td>
+
+                          <td className="px-5 py-3">
+                            <StatusBadge status={item.attendanceStatus} />
+                          </td>
+
+                          <td className="px-5 py-3 text-gray-600">
+                            {item.attendanceAvailable
+                              ? `${item.attendanceHours.toFixed(2)} hrs`
+                              : "Not available"}
+                          </td>
+
+                          <td className="px-5 py-3 text-gray-600">
+                            {item.timesheetAvailable
+                              ? `${item.timesheetHours.toFixed(2)} hrs`
+                              : "Not available"}
+                          </td>
+
+                          <td className="px-5 py-3 text-gray-600">
+                            {item.attendanceAvailable &&
+                            item.timesheetAvailable
+                              ? `${Math.abs(item.difference).toFixed(2)} hrs`
+                              : "-"}
+                          </td>
+
+                          <td className="px-5 py-3">
+                            <StatusBadge status={item.result} />
+                          </td>
+
+                          <td className="px-5 py-3">
+                            {item.result === "Matched" ||
+                            item.result === "No Records" ? (
+                              <span className="text-xs text-gray-400">
+                                No action
+                              </span>
+                            ) : existingTicket ? (
+                              <span className="text-xs font-medium text-amber-700">
+                                Ticket already raised
+                              </span>
+                            ) : !item.attendance ? (
+                              <span className="text-xs text-gray-400">
+                                Attendance required
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => openTicket(item)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700"
+                              >
+                                <Plus size={14} />
+                                Raise HR Ticket
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        )}
+
+        {activeTab === "tickets" && (
+          <section className="overflow-hidden rounded-xl border border-gray-200 bg-white">
+            <SectionHeader
+              title="HR Regularization Tickets"
+              description="Track tickets raised by you for attendance corrections and review HR decisions."
+            />
+
+            {loadingTickets ? (
+              <LoadingState label="Loading HR regularization tickets..." />
+            ) : ticketError ? (
+              <ErrorState message={ticketError} />
+            ) : filteredTickets.length === 0 ? (
+              <EmptyState
+                title="No HR regularization tickets found"
+                description="Tickets raised for the selected date will appear here with their latest HR status."
+              />
+            ) : (
+              <div className="max-h-[500px] overflow-auto manager-scrollbar">
+                <table className="w-full min-w-[950px] text-left text-sm">
+                  <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600">
+                    <tr>
+                      {[
+                        "Employee",
+                        "Employee ID",
+                        "Date",
+                        "Proposed Check In",
+                        "Proposed Check Out",
+                        "Reason",
+                        "Status",
+                        "HR Remarks",
+                      ].map((label) => (
+                        <th
+                          key={label}
+                          className="px-5 py-3 font-medium"
+                        >
+                          {label}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+
+                  <tbody className="divide-y divide-gray-100">
+                    {filteredTickets.map((ticket) => (
+                      <tr key={ticket.id}>
+                        <td className="px-5 py-3 font-medium text-gray-900">
+                          {ticket.employee}
+                        </td>
+
+                        <td className="px-5 py-3 text-gray-600">
+                          {ticket.employeeId}
+                        </td>
+
+                        <td className="px-5 py-3 text-gray-600">
+                          {formatDate(ticket.date)}
+                        </td>
+
+                        <td className="px-5 py-3 text-gray-600">
+                          {ticket.proposedCheckIn || "-"}
+                        </td>
+
+                        <td className="px-5 py-3 text-gray-600">
+                          {ticket.proposedCheckOut || "-"}
+                        </td>
+
+                        <td className="max-w-[240px] px-5 py-3 text-gray-600">
+                          {ticket.reason}
+                        </td>
+
+                        <td className="px-5 py-3">
+                          <StatusBadge status={ticket.status} />
+                        </td>
+
+                        <td className="max-w-[220px] px-5 py-3 text-gray-600">
+                          {ticket.rejectionReason || "-"}
                         </td>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* HR Regularization Tickets */}
-
-      {activeTab === "tickets" && (
-        <section className="overflow-hidden rounded-xl border border-gray-200 bg-white">
-          <SectionHeader
-            title="HR Regularization Tickets"
-            description="Track tickets raised by you for attendance corrections and review HR decisions."
-          />
-
-          {loadingTickets ? (
-            <LoadingState label="Loading HR regularization tickets..." />
-          ) : ticketError ? (
-            <ErrorState message={ticketError} />
-          ) : filteredTickets.length === 0 ? (
-            <EmptyState
-              title="No HR regularization tickets found"
-              description="Tickets raised for the selected date will appear here with their latest HR status."
-            />
-          ) : (
-            <div className="max-h-[500px] overflow-auto">
-              <table className="w-full min-w-[950px] text-left text-sm">
-                <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600">
-                  <tr>
-                    {[
-                      "Employee",
-                      "Employee ID",
-                      "Date",
-                      "Proposed Check In",
-                      "Proposed Check Out",
-                      "Reason",
-                      "Status",
-                      "HR Remarks",
-                    ].map((label) => (
-                      <th key={label} className="px-5 py-3 font-medium">
-                        {label}
-                      </th>
                     ))}
-                  </tr>
-                </thead>
+                  </tbody>
+                </table>
+              </div>
+            )}
 
-                <tbody className="divide-y divide-gray-100">
-                  {filteredTickets.map((ticket) => (
-                    <tr key={ticket.id}>
-                      <td className="px-5 py-3 font-medium text-gray-900">
-                        {ticket.employee}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {ticket.employeeId}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {formatDate(ticket.date)}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {ticket.proposedCheckIn || "-"}
-                      </td>
-                      <td className="px-5 py-3 text-gray-600">
-                        {ticket.proposedCheckOut || "-"}
-                      </td>
-                      <td className="max-w-[240px] px-5 py-3 text-gray-600">
-                        {ticket.reason}
-                      </td>
-                      <td className="px-5 py-3">
-                        <StatusBadge status={ticket.status} />
-                      </td>
-                      <td className="max-w-[220px] px-5 py-3 text-gray-600">
-                        {ticket.rejectionReason || "-"}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+            <FooterCount
+              count={filteredTickets.length}
+              label="HR tickets"
+            />
+          </section>
+        )}
 
-          <FooterCount
-            count={filteredTickets.length}
-            label="HR tickets"
-          />
-        </section>
-      )}
-
-      {/* Daily Attendance Popup */}
-
-      {showDailyAttendanceModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-5"
-          onClick={() => {
-            if (!submittingDailyReport) {
-              setShowDailyAttendanceModal(false);
-            }
-          }}
-        >
+        {/* Daily Attendance Modal */}
+        {showDailyAttendanceModal && (
           <div
-            className="flex max-h-[95vh] w-full max-w-7xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
-            onClick={(event) => event.stopPropagation()}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-5"
+            onClick={() => {
+              if (!submittingDailyReport) {
+                setShowDailyAttendanceModal(false);
+              }
+            }}
           >
-            {/* Popup header */}
+            <div
+              className="flex max-h-[95vh] w-full max-w-7xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-4 border-b border-gray-200 px-5 py-4 sm:px-6">
+                <div>
+                  <h2 className="text-xl font-semibold text-gray-900">
+                    Daily Attendance Report
+                  </h2>
 
-            <div className="flex items-start justify-between gap-4 border-b border-gray-200 px-5 py-4 sm:px-6">
-              <div>
-                <h2 className="text-xl font-semibold text-gray-900">
-                  Daily Attendance Report
-                </h2>
+                  <p className="mt-1 text-sm text-gray-500">
+                    Review your team's attendance for{" "}
+                    <span className="font-medium text-gray-700">
+                      {formatDate(selectedDate)}
+                    </span>
+                    .
+                  </p>
+                </div>
 
-                <p className="mt-1 text-sm text-gray-500">
-                  Review your team's attendance for{" "}
-                  <span className="font-medium text-gray-700">
-                    {formatDate(selectedDate)}
-                  </span>
-                  .
-                </p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setShowDailyAttendanceModal(false)
+                  }
+                  disabled={submittingDailyReport}
+                  aria-label="Close daily attendance"
+                  className="rounded-lg p-2 text-gray-500 hover:bg-gray-100 disabled:opacity-50"
+                >
+                  <X size={22} />
+                </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setShowDailyAttendanceModal(false)}
-                disabled={submittingDailyReport}
-                aria-label="Close daily attendance"
-                className="rounded-lg p-2 text-gray-500 hover:bg-gray-100 disabled:opacity-50"
-              >
-                <X size={22} />
-              </button>
-            </div>
+              <div className="flex-1 space-y-5 overflow-y-auto manager-scrollbar p-5 sm:p-6">
+                {dailyReportMessage && (
+                  <div className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 size={18} />
+                      <span>{dailyReportMessage}</span>
+                    </div>
 
-            {/* Popup body */}
-
-            <div className="flex-1 space-y-5 overflow-y-auto p-5 sm:p-6">
-              {dailyReportMessage && (
-                <div className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700">
-                  <div className="flex items-center gap-2">
-                    <CheckCircle2 size={18} />
-                    <span>{dailyReportMessage}</span>
-                  </div>
-
-                  {submittedReportId && (
-                    <p className="mt-1 text-xs">
-                      Report ID: {submittedReportId}
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {dailyReportError && (
-                <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
-                  {dailyReportError}
-                </div>
-              )}
-
-              {/* Daily attendance summary */}
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-                <DailyStatCard
-                  title="Total Team Members"
-                  value={dailySummary.total}
-                  icon={<Users size={22} />}
-                  color="blue"
-                />
-
-                <DailyStatCard
-                  title="Present"
-                  value={dailySummary.present}
-                  icon={<CheckCircle2 size={22} />}
-                  color="green"
-                />
-
-                <DailyStatCard
-                  title="Absent"
-                  value={dailySummary.absent}
-                  icon={<AlertCircle size={22} />}
-                  color="orange"
-                />
-
-                <DailyStatCard
-                  title="Working From Home"
-                  value={dailySummary.wfh}
-                  icon={<Laptop size={22} />}
-                  color="purple"
-                />
-
-                <DailyStatCard
-                  title="On Leave"
-                  value={dailySummary.leave}
-                  icon={<CalendarDays size={22} />}
-                  color="cyan"
-                />
-              </div>
-
-              {/* Employee attendance table */}
-
-              <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
-                <SectionHeader
-                  title="Employee Daily Attendance"
-                  description={`Employee-wise attendance for ${formatDate(selectedDate)}.`}
-                />
-
-                {loadingAttendance ? (
-                  <LoadingState label="Loading daily attendance..." />
-                ) : attendanceError ? (
-                  <ErrorState message={attendanceError} />
-                ) : filteredDailyAttendance.length === 0 ? (
-                  <EmptyState
-                    title="No team attendance data"
-                    description="No employee records were returned by the manager attendance API for this date."
-                  />
-                ) : (
-                  <div className="max-h-[420px] overflow-auto">
-                    <table className="w-full min-w-[950px] text-left text-sm">
-                      <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600">
-                        <tr>
-                          {[
-                            "S.No",
-                            "Employee ID",
-                            "Employee Name",
-                            "Check In",
-                            "Check Out",
-                            "Work Mode",
-                            "Status",
-                            "Remarks",
-                          ].map((label) => (
-                            <th
-                              key={label}
-                              className="px-5 py-3 font-medium"
-                            >
-                              {label}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-
-                      <tbody className="divide-y divide-gray-100">
-                        {filteredDailyAttendance.map((item, index) => (
-                          <tr
-                            key={`${item.employeeUuid || item.employeeId}-${item.date}`}
-                            className="hover:bg-gray-50"
-                          >
-                            <td className="px-5 py-3">
-                              {index + 1}
-                            </td>
-
-                            <td className="px-5 py-3 text-gray-600">
-                              {item.employeeId}
-                            </td>
-
-                            <td className="px-5 py-3 font-medium text-gray-900">
-                              {item.employee}
-                            </td>
-
-                            <td className="px-5 py-3 text-gray-600">
-                              {item.checkIn}
-                            </td>
-
-                            <td className="px-5 py-3 text-gray-600">
-                              {item.checkOut}
-                            </td>
-
-                            <td className="px-5 py-3 text-gray-600">
-                              {item.workMode}
-                            </td>
-
-                            <td className="px-5 py-3">
-                              <StatusBadge status={item.status} />
-                            </td>
-
-                            <td className="px-5 py-3 text-gray-600">
-                              {item.remarks}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                    {submittedReportId && (
+                      <p className="mt-1 text-xs">
+                        Report ID: {submittedReportId}
+                      </p>
+                    )}
                   </div>
                 )}
 
-                <FooterCount
-                  count={filteredDailyAttendance.length}
-                  label="team members"
-                />
-              </div>
-            </div>
+                {dailyReportError && (
+                  <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                    {dailyReportError}
+                  </div>
+                )}
 
-            {/* Popup footer */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                  <DailyStatCard
+                    title="Total Team Members"
+                    value={dailySummary.total}
+                    icon={<Users size={22} />}
+                    color="blue"
+                  />
 
-            <div className="flex flex-col-reverse gap-3 border-t border-gray-200 bg-gray-50 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-              <p className="text-xs text-gray-500">
-                Review the attendance details before submitting this report to HR.
-              </p>
+                  <DailyStatCard
+                    title="Present"
+                    value={dailySummary.present}
+                    icon={<CheckCircle2 size={22} />}
+                    color="green"
+                  />
 
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowDailyAttendanceModal(false)}
-                  disabled={submittingDailyReport}
-                  className="rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-100 disabled:opacity-50"
-                >
-                  Close
-                </button>
+                  <DailyStatCard
+                    title="Absent"
+                    value={dailySummary.absent}
+                    icon={<AlertCircle size={22} />}
+                    color="orange"
+                  />
 
-                <button
-                  type="button"
-                  onClick={submitDailyAttendanceToHR}
-                  disabled={
-                    submittingDailyReport ||
-                    loadingAttendance ||
-                    Boolean(attendanceError) ||
-                    dailyAttendanceRows.length === 0 ||
-                    dailyReportSubmitted
-                  }
-                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {dailyReportSubmitted ? (
-                    <CheckCircle2 size={17} />
+                  <DailyStatCard
+                    title="Working From Home"
+                    value={dailySummary.wfh}
+                    icon={<Laptop size={22} />}
+                    color="purple"
+                  />
+
+                  <DailyStatCard
+                    title="On Leave"
+                    value={dailySummary.leave}
+                    icon={<CalendarDays size={22} />}
+                    color="cyan"
+                  />
+                </div>
+
+                <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
+                  <SectionHeader
+                    title="Employee Daily Attendance"
+                    description={`Employee-wise attendance for ${formatDate(selectedDate)}.`}
+                  />
+
+                  {loadingAttendance || loadingTimesheets ? (
+                    <LoadingState label="Loading daily attendance and timesheets..." />
+                  ) : attendanceError || timesheetError ? (
+                    <ErrorState
+                      message={[attendanceError, timesheetError]
+                        .filter(Boolean)
+                        .join(" ")}
+                    />
+                  ) : filteredDailyAttendance.length === 0 ? (
+                    <EmptyState
+                      title="No team attendance data"
+                      description="No employee records were returned for this date."
+                    />
                   ) : (
-                    <Send size={17} />
+                    <div className="max-h-[420px] overflow-auto manager-scrollbar">
+                      <table className="w-full min-w-[1150px] text-left text-sm">
+                        <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600">
+                          <tr>
+                            {[
+                              "S.No",
+                              "Employee ID",
+                              "Employee Name",
+                              "Login",
+                              "Logout",
+                              "Work Mode",
+                              "Timesheet",
+                              "Status",
+                              // "Action",
+                            ].map((label) => (
+                              <th
+                                key={label}
+                                className="whitespace-nowrap px-5 py-3 font-medium"
+                              >
+                                {label}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+
+                        <tbody className="divide-y divide-gray-100">
+                          {filteredDailyAttendance.map(
+                            (item, index) => {
+                              // const employeeAttendance =
+                              //   dailyEmployeeAttendance(item);
+                              //   const ticketType =
+                              //     item.status === "Raise Ticket to Employee"
+                              //       ? "timesheet_not_submitted"
+                              //       : item.status === "Raise Ticket to HR"
+                              //         ? "attendance_missing"
+                              //         : null;
+
+                              // const ticketKey = employeeAttendance
+                              //   ? `${employeeAttendance.employeeUuid}-${ticketType}`
+                              //   : "";
+
+                              return (
+                                <tr
+                                  key={`${item.employeeUuid || item.employeeId}-${item.date}`}
+                                  className="hover:bg-gray-50"
+                                >
+                                  <td className="px-5 py-3">
+                                    {index + 1}
+                                  </td>
+
+                                  <td className="px-5 py-3 text-gray-600">
+                                    {item.employeeId}
+                                  </td>
+
+                                  <td className="px-5 py-3 font-medium text-gray-900">
+                                    {item.employee}
+                                  </td>
+
+                                  <td className="whitespace-nowrap px-5 py-3 text-gray-600">
+                                    {item.checkIn}
+                                  </td>
+
+                                  <td className="whitespace-nowrap px-5 py-3 text-gray-600">
+                                    {item.checkOut}
+                                  </td>
+
+                                  <td className="px-5 py-3 text-gray-600">
+                                    {item.workMode}
+                                  </td>
+
+                                  <td className="px-5 py-3">
+                                    <StatusBadge
+                                      status={item.timesheetStatus}
+                                    />
+                                  </td>
+
+                                  <td className="px-5 py-3">
+                                    <StatusBadge status={item.status} />
+                                  </td>
+
+                                  {/* <td className="px-5 py-3">
+                                    {ticketType &&
+                                    employeeAttendance ? (
+                                      <button
+                                        type="button"
+                                        disabled={
+                                          creatingTimesheetTicket !== null
+                                        }
+                                        onClick={() =>
+                                          raiseAttendanceTimesheetTicket(
+                                            employeeAttendance,
+                                            ticketType
+                                          )
+                                        }
+                                        className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium text-white disabled:opacity-50 ${
+                                          ticketType ===
+                                          "timesheet_not_submitted"
+                                            ? "bg-amber-600 hover:bg-amber-700"
+                                            : "bg-blue-600 hover:bg-blue-700"
+                                        }`}
+                                      >
+                                        {creatingTimesheetTicket ===
+                                        ticketKey ? (
+                                          <RefreshCw
+                                            size={14}
+                                            className="animate-spin"
+                                          />
+                                        ) : (
+                                          <Send size={14} />
+                                        )}
+
+                                        {ticketType ===
+                                        "timesheet_not_submitted"
+                                          ? "Raise Ticket to Employee"
+                                          : "Raise Ticket to HR"}
+                                      </button>
+                                    ) : item.status === "Present" ||
+                                      item.status === "WFH" ? (
+                                      <span className="text-xs font-medium text-green-700">
+                                        Completed
+                                      </span>
+                                    ) : (
+                                      <span className="text-xs text-gray-400">
+                                        -
+                                      </span>
+                                    )}
+                                  </td> */}
+                                </tr>
+                              );
+                            }
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
                   )}
 
-                  {submittingDailyReport
-                    ? "Submitting..."
-                    : dailyReportSubmitted
-                      ? "Submitted to HR"
-                      : "Submit to HR"}
-                </button>
+                  <FooterCount
+                    count={filteredDailyAttendance.length}
+                    label="team members"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col-reverse gap-3 border-t border-gray-200 bg-gray-50 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+                <p className="text-xs text-gray-500">
+                  Review the attendance details before submitting this
+                  report to HR.
+                </p>
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setShowDailyAttendanceModal(false)
+                    }
+                    disabled={submittingDailyReport}
+                    className="rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-100 disabled:opacity-50"
+                  >
+                    Close
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={submitDailyAttendanceToHR}
+                    disabled={
+                      submittingDailyReport ||
+                      loadingAttendance ||
+                      loadingTimesheets ||
+                      Boolean(attendanceError) ||
+                      Boolean(timesheetError) ||
+                      dailyAttendanceRows.length === 0 ||
+                      dailyReportSubmitted
+                    }
+                    className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {dailyReportSubmitted ? (
+                      <CheckCircle2 size={17} />
+                    ) : (
+                      <Send size={17} />
+                    )}
+
+                    {submittingDailyReport
+                      ? "Submitting..."
+                      : dailyReportSubmitted
+                        ? "Submitted to HR"
+                        : "Submit to HR"}
+                  </button>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Timesheet details modal */}
+        {/* Employee Details Modal */}
+        {selectedEmployeeDetails && (
+          <Modal
+            onClose={() => setSelectedEmployeeDetails(null)}
+            title="Employee Details"
+          >
+            {(() => {
+              const employee = selectedEmployeeDetails;
 
-      {selectedTimesheet && (
-        <Modal
-          onClose={() => setSelectedTimesheet(null)}
-          title="Timesheet Details"
-        >
-          <div className="space-y-4">
-            <DetailRow
-              label="Employee"
-              value={selectedTimesheet.employee}
-            />
-            <DetailRow
-              label="Employee ID"
-              value={selectedTimesheet.employeeId}
-            />
-            <DetailRow
-              label="Date"
-              value={formatDate(selectedTimesheet.date)}
-            />
-            <DetailRow
-              label="Project"
-              value={selectedTimesheet.project || "-"}
-            />
-            <DetailRow
-              label="Task"
-              value={selectedTimesheet.task || "-"}
-            />
-            <DetailRow
-              label="Hours"
-              value={`${selectedTimesheet.hours.toFixed(2)} hrs`}
-            />
-            <DetailRow
-              label="Billable"
-              value={selectedTimesheet.billable ? "Yes" : "No"}
-            />
-            <DetailRow
-              label="Status"
-              value={selectedTimesheet.status}
-            />
-            <DetailRow
-              label="Submitted At"
-              value={formatTime(selectedTimesheet.submittedAt)}
-            />
-            <DetailRow
-              label="Manager Comments"
-              value={
-                selectedTimesheet.managerComments || "No comments"
-              }
-            />
-          </div>
-        </Modal>
-      )}
+              const skills = formatProfileList(employee.skills);
+              const certifications = formatProfileList(
+                employee.certifications
+              );
 
-      {/* Raise HR ticket modal */}
+              const projects = getEmployeeProjects(employee);
 
-      {ticketEmployee && (
-        <Modal
-          onClose={() => setTicketEmployee(null)}
-          title="Raise HR Regularization Ticket"
-        >
-          <form onSubmit={submitTicket} className="space-y-4">
-            <div className="rounded-lg bg-gray-50 p-3">
-              <p className="text-sm font-medium text-gray-900">
-                {ticketEmployee.employee}
-              </p>
+              const firstName =
+                employee.firstName ||
+                employee.employee.trim().split(/\s+/)[0] ||
+                "";
 
-              <p className="mt-1 text-xs text-gray-500">
-                {ticketEmployee.employeeId} ·{" "}
-                {formatDate(ticketEmployee.date)}
-              </p>
+              const lastName =
+                employee.lastName ||
+                employee.employee
+                  .trim()
+                  .split(/\s+/)
+                  .slice(1)
+                  .join(" ") ||
+                "";
 
-              <p className="mt-1 text-xs text-gray-500">
-                Recorded time: {ticketEmployee.checkIn} –{" "}
-                {ticketEmployee.checkOut}
-              </p>
-            </div>
+              const shiftName =
+                employee.shiftName || employee.shift || "";
 
-            <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700">
-                Proposed Check In
-              </label>
+              const shiftStart = formatShiftTime(
+                employee.shiftStartTime
+              );
 
-              <input
-                type="time"
-                required
-                value={proposedCheckIn}
-                onChange={(event) =>
-                  setProposedCheckIn(event.target.value)
-                }
-                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
-              />
-            </div>
+              const shiftEnd = formatShiftTime(
+                employee.shiftEndTime
+              );
 
-            <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700">
-                Proposed Check Out
-              </label>
+              const shiftDisplay =
+                shiftName ||
+                (shiftStart || shiftEnd
+                  ? `${shiftStart || "-"} - ${shiftEnd || "-"}`
+                  : "-");
 
-              <input
-                type="time"
-                required
-                value={proposedCheckOut}
-                onChange={(event) =>
-                  setProposedCheckOut(event.target.value)
-                }
-                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
-              />
-            </div>
+              return (
+                <div className="space-y-5">
+                  {/* Employee heading */}
+                  <div className="flex items-center gap-4 rounded-xl border border-blue-100 bg-blue-50 p-4">
+                    <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-blue-600 text-xl font-semibold text-white">
+                      {firstName?.charAt(0)?.toUpperCase() || "E"}
+                      {lastName?.charAt(0)?.toUpperCase() || ""}
+                    </div>
 
-            <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700">
-                Reason for Regularization
-              </label>
+                    <div className="min-w-0">
+                      <h3 className="text-lg font-semibold text-gray-900">
+                        {employee.employee}
+                      </h3>
 
-              <textarea
-                required
-                rows={4}
-                value={ticketReason}
-                onChange={(event) =>
-                  setTicketReason(event.target.value)
-                }
-                placeholder="Explain why attendance needs correction..."
-                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
-              />
-            </div>
+                      <p className="mt-1 text-sm text-gray-600">
+                        {employee.designation || "Designation not available"}
+                      </p>
 
-            {ticketFormError && (
-              <p className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
-                {ticketFormError}
-              </p>
-            )}
+                      <p className="mt-1 text-xs text-gray-500">
+                        Employee ID: {employee.employeeId}
+                      </p>
+                    </div>
+                  </div>
 
-            <div className="flex justify-end gap-2 border-t pt-4">
-              <button
-                type="button"
-                onClick={() => setTicketEmployee(null)}
-                className="rounded-lg border px-4 py-2 text-sm"
-              >
-                Cancel
-              </button>
+                  {/* Basic details */}
+                  <div>
+                    <div className="mb-3 flex items-center gap-2">
+                      <UserRound
+                        size={18}
+                        className="text-blue-600"
+                      />
 
-              <button
-                type="submit"
-                disabled={savingTicket}
-                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-              >
-                {savingTicket ? "Submitting..." : "Submit HR Ticket"}
-              </button>
-            </div>
-          </form>
-        </Modal>
-      )}
+                      <h3 className="text-sm font-semibold text-gray-900">
+                        Basic Information
+                      </h3>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <InfoCard
+                        label="Employee ID"
+                        value={employee.employeeId || "-"}
+                      />
+
+                      <InfoCard
+                        label="First Name"
+                        value={firstName || "-"}
+                      />
+
+                      <InfoCard
+                        label="Last Name"
+                        value={lastName || "-"}
+                      />
+
+                      <InfoCard
+                        label="Designation"
+                        value={employee.designation || "-"}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Skills */}
+                  <div>
+                    <div className="mb-3 flex items-center gap-2">
+                      <GraduationCap
+                        size={18}
+                        className="text-blue-600"
+                      />
+
+                      <h3 className="text-sm font-semibold text-gray-900">
+                        Skills
+                      </h3>
+                    </div>
+
+                    {skills.length > 0 ? (
+                      <div className="flex flex-wrap gap-2">
+                        {skills.map((skill, index) => (
+                          <span
+                            key={`${skill}-${index}`}
+                            className="rounded-full border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700"
+                          >
+                            {skill}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <EmptyProfileValue message="No skills available." />
+                    )}
+                  </div>
+
+                  {/* Certifications */}
+                  <div>
+                    <div className="mb-3 flex items-center gap-2">
+                      <Award
+                        size={18}
+                        className="text-blue-600"
+                      />
+
+                      <h3 className="text-sm font-semibold text-gray-900">
+                        Certifications
+                      </h3>
+                    </div>
+
+                    {certifications.length > 0 ? (
+                      <div className="space-y-2">
+                        {certifications.map(
+                          (certification, index) => (
+                            <div
+                              key={`${certification}-${index}`}
+                              className="flex items-start gap-3 rounded-lg border border-gray-200 bg-white p-3"
+                            >
+                              <Award
+                                size={17}
+                                className="mt-0.5 shrink-0 text-amber-600"
+                              />
+
+                              <p className="text-sm font-medium text-gray-800">
+                                {certification}
+                              </p>
+                            </div>
+                          )
+                        )}
+                      </div>
+                    ) : (
+                      <EmptyProfileValue message="No certifications available." />
+                    )}
+                  </div>
+
+                  {/* Projects */}
+                  <div>
+                    <div className="mb-3 flex items-center gap-2">
+                      <BriefcaseBusiness
+                        size={18}
+                        className="text-blue-600"
+                      />
+
+                      <h3 className="text-sm font-semibold text-gray-900">
+                        Projects Worked On
+                      </h3>
+                    </div>
+
+                    {projects.length > 0 ? (
+                      <div className="space-y-2">
+                        {projects.map((project, index) => (
+                          <div
+                            key={`${project}-${index}`}
+                            className="flex items-center gap-3 rounded-lg border border-gray-200 bg-white p-3"
+                          >
+                            <BriefcaseBusiness
+                              size={17}
+                              className="shrink-0 text-blue-600"
+                            />
+
+                            <span className="text-sm font-medium text-gray-800">
+                              {project}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <EmptyProfileValue message="No submitted project entries found for the selected date." />
+                    )}
+                  </div>
+
+                  {/* Shift */}
+                  <div>
+                    <div className="mb-3 flex items-center gap-2">
+                      <Clock
+                        size={18}
+                        className="text-blue-600"
+                      />
+
+                      <h3 className="text-sm font-semibold text-gray-900">
+                        Shift Details
+                      </h3>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <InfoCard
+                        label="Shift"
+                        value={shiftName || "-"}
+                      />
+
+                      <InfoCard
+                        label="Shift Timing"
+                        value={
+                          shiftStart || shiftEnd
+                            ? `${shiftStart || "-"} - ${shiftEnd || "-"}`
+                            : "-"
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end border-t border-gray-200 pt-4">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedEmployeeDetails(null)
+                      }
+                      className="rounded-lg border border-gray-300 bg-white px-5 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+          </Modal>
+        )}
+
+        {/* Timesheet Details Modal */}
+        {selectedAttendanceTimesheet && (
+          <Modal
+            onClose={() =>
+              setSelectedAttendanceTimesheet(null)
+            }
+            title={`Timesheet Details - ${selectedAttendanceTimesheet.employee}`}
+          >
+            {(() => {
+              const entries = getSubmittedTimesheets(
+                selectedAttendanceTimesheet
+              );
+
+              const totalHours = entries.reduce(
+                (sum, entry) => sum + entry.hours,
+                0
+              );
+
+              const overallStatus =
+                entries.length > 0
+                  ? "Submitted"
+                  : "Not Submitted";
+
+              return (
+                <div className="space-y-5">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <InfoCard
+                      label="Employee ID"
+                      value={selectedAttendanceTimesheet.employeeId}
+                    />
+
+                    <InfoCard
+                      label="Employee"
+                      value={selectedAttendanceTimesheet.employee}
+                    />
+
+                    <InfoCard
+                      label="Date"
+                      value={formatDate(selectedDate)}
+                    />
+
+                    <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+                      <p className="text-xs text-gray-500">
+                        Timesheet Status
+                      </p>
+
+                      <div className="mt-2">
+                        <StatusBadge status={overallStatus} />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="mb-3 flex items-center justify-between">
+                      <h3 className="text-sm font-semibold text-gray-900">
+                        Submitted Project and Task Details
+                      </h3>
+
+                      <span className="text-xs text-gray-500">
+                        {entries.length} submitted entries
+                      </span>
+                    </div>
+
+                    {entries.length === 0 ? (
+                      <div className="rounded-lg border border-dashed border-gray-300 px-4 py-8 text-center">
+                        <Clock3
+                          size={28}
+                          className="mx-auto mb-2 text-gray-400"
+                        />
+
+                        <p className="text-sm font-semibold text-gray-700">
+                          Not Submitted
+                        </p>
+
+                        <p className="mt-1 text-xs text-gray-500">
+                          This employee has not submitted a timesheet
+                          for the selected date.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="max-h-[350px] overflow-auto rounded-lg border border-gray-200">
+                        <table className="w-full min-w-[600px] text-left text-sm">
+                          <thead className="sticky top-0 bg-gray-50 text-gray-600">
+                            <tr>
+                              {[
+                                "Employee ID",
+                                "Project",
+                                "Task",
+                                "Hours",
+                                "Status",
+                              ].map((label) => (
+                                <th
+                                  key={label}
+                                  className="whitespace-nowrap px-4 py-3 font-medium"
+                                >
+                                  {label}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+
+                          <tbody className="divide-y divide-gray-100">
+                            {entries.map((entry) => (
+                              <tr
+                                key={entry.id}
+                                className="hover:bg-gray-50"
+                              >
+                                <td className="whitespace-nowrap px-4 py-3 text-gray-600">
+                                  {entry.employeeId ||
+                                    selectedAttendanceTimesheet.employeeId}
+                                </td>
+
+                                <td className="px-4 py-3 font-medium text-gray-900">
+                                  {entry.project || "-"}
+                                </td>
+
+                                <td className="px-4 py-3 text-gray-600">
+                                  {entry.task || "-"}
+                                </td>
+
+                                <td className="whitespace-nowrap px-4 py-3 font-medium text-gray-900">
+                                  {entry.hours.toFixed(2)} hrs
+                                </td>
+
+                                <td className="px-4 py-3">
+                                  <StatusBadge status={entry.status} />
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+
+                          <tfoot className="border-t border-gray-200 bg-gray-50">
+                            <tr>
+                              <td
+                                colSpan={3}
+                                className="px-4 py-3 text-right font-semibold text-gray-700"
+                              >
+                                Total
+                              </td>
+
+                              <td className="whitespace-nowrap px-4 py-3 font-semibold text-gray-900">
+                                {totalHours.toFixed(2)} hrs
+                              </td>
+
+                              <td />
+                            </tr>
+                          </tfoot>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex justify-end border-t border-gray-200 pt-4">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedAttendanceTimesheet(null)
+                      }
+                      className="rounded-lg border border-gray-300 bg-white px-5 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+          </Modal>
+        )}
+
+        {/* HR Regularization Ticket Modal */}
+        {ticketEmployee && (
+          <Modal
+            onClose={() => setTicketEmployee(null)}
+            title="Raise HR Regularization Ticket"
+          >
+            <form
+              onSubmit={submitTicket}
+              className="space-y-4"
+            >
+              <div className="rounded-lg bg-gray-50 p-3">
+                <p className="text-sm font-medium text-gray-900">
+                  {ticketEmployee.employee}
+                </p>
+
+                <p className="mt-1 text-xs text-gray-500">
+                  {ticketEmployee.employeeId} ·{" "}
+                  {formatDate(ticketEmployee.date)}
+                </p>
+
+                <p className="mt-1 text-xs text-gray-500">
+                  Recorded time: {ticketEmployee.checkIn} –{" "}
+                  {ticketEmployee.checkOut}
+                </p>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-sm font-medium text-gray-700">
+                  Proposed Check In
+                </label>
+
+                <input
+                  type="time"
+                  required
+                  value={proposedCheckIn}
+                  onChange={(event) =>
+                    setProposedCheckIn(event.target.value)
+                  }
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-sm font-medium text-gray-700">
+                  Proposed Check Out
+                </label>
+
+                <input
+                  type="time"
+                  required
+                  value={proposedCheckOut}
+                  onChange={(event) =>
+                    setProposedCheckOut(event.target.value)
+                  }
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-sm font-medium text-gray-700">
+                  Reason for Regularization
+                </label>
+
+                <textarea
+                  required
+                  rows={4}
+                  value={ticketReason}
+                  onChange={(event) =>
+                    setTicketReason(event.target.value)
+                  }
+                  placeholder="Explain why attendance needs correction..."
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              {ticketFormError && (
+                <p className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
+                  {ticketFormError}
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2 border-t pt-4">
+                <button
+                  type="button"
+                  onClick={() => setTicketEmployee(null)}
+                  className="rounded-lg border px-4 py-2 text-sm"
+                >
+                  Cancel
+                </button>
+
+                <button
+                  type="submit"
+                  disabled={savingTicket}
+                  className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {savingTicket
+                    ? "Submitting..."
+                    : "Submit HR Ticket"}
+                </button>
+              </div>
+            </form>
+          </Modal>
+        )}
+      </div>
+
+      <style jsx global>{`
+        .manager-scrollbar {
+          scrollbar-width: auto;
+          scrollbar-color: #94a3b8 #f1f5f9;
+        }
+
+        .manager-scrollbar::-webkit-scrollbar {
+          width: 10px;
+          height: 10px;
+        }
+
+        .manager-scrollbar::-webkit-scrollbar-track {
+          background: #f1f5f9;
+          border-radius: 9999px;
+        }
+
+        .manager-scrollbar::-webkit-scrollbar-thumb {
+          background: #94a3b8;
+          border: 2px solid #f1f5f9;
+          border-radius: 9999px;
+        }
+
+        .manager-scrollbar::-webkit-scrollbar-thumb:hover {
+          background: #64748b;
+        }
+      `}</style>
     </div>
   );
 }
-
-/* Summary card */
 
 function StatCard({
   title,
@@ -1874,8 +2794,6 @@ function StatCard({
     </div>
   );
 }
-
-/* Daily attendance summary card */
 
 function DailyStatCard({
   title,
@@ -1915,6 +2833,36 @@ function DailyStatCard({
   );
 }
 
+function InfoCard({
+  label,
+  value,
+}: {
+  label: string;
+  value: string;
+}) {
+  return (
+    <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+      <p className="text-xs text-gray-500">{label}</p>
+
+      <p className="mt-1 text-sm font-semibold text-gray-900">
+        {value || "-"}
+      </p>
+    </div>
+  );
+}
+
+function EmptyProfileValue({
+  message,
+}: {
+  message: string;
+}) {
+  return (
+    <div className="rounded-lg border border-dashed border-gray-300 bg-gray-50 px-4 py-5 text-center">
+      <p className="text-sm text-gray-500">{message}</p>
+    </div>
+  );
+}
+
 function SectionHeader({
   title,
   description,
@@ -1924,7 +2872,9 @@ function SectionHeader({
 }) {
   return (
     <div className="border-b border-gray-200 px-5 py-4">
-      <h2 className="font-semibold text-gray-900">{title}</h2>
+      <h2 className="font-semibold text-gray-900">
+        {title}
+      </h2>
 
       <p className="mt-1 text-sm text-gray-500">
         {description}
@@ -1933,7 +2883,11 @@ function SectionHeader({
   );
 }
 
-function LoadingState({ label }: { label: string }) {
+function LoadingState({
+  label,
+}: {
+  label: string;
+}) {
   return (
     <div className="flex items-center justify-center gap-2 px-5 py-12 text-sm text-gray-500">
       <RefreshCw size={18} className="animate-spin" />
@@ -1942,7 +2896,11 @@ function LoadingState({ label }: { label: string }) {
   );
 }
 
-function ErrorState({ message }: { message: string }) {
+function ErrorState({
+  message,
+}: {
+  message: string;
+}) {
   return (
     <div className="m-5 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
       <AlertCircle size={18} className="mt-0.5 shrink-0" />
@@ -1964,7 +2922,9 @@ function EmptyState({
         <FileText size={28} />
       </div>
 
-      <h3 className="font-medium text-gray-900">{title}</h3>
+      <h3 className="font-medium text-gray-900">
+        {title}
+      </h3>
 
       <p className="mt-1 max-w-md text-sm text-gray-500">
         {description}
@@ -1987,7 +2947,11 @@ function FooterCount({
   );
 }
 
-function StatusBadge({ status }: { status: string }) {
+function StatusBadge({
+  status,
+}: {
+  status: string;
+}) {
   const normalized = status
     .toLowerCase()
     .replace(/[_-]/g, " ");
@@ -2001,49 +2965,35 @@ function StatusBadge({ status }: { status: string }) {
     normalized === "wfh" ||
     normalized === "leave" ||
     normalized === "on leave" ||
-    normalized === "resolved"
+    normalized === "resolved" ||
+    normalized === "submitted" ||
+    normalized === "completed"
   ) {
     styles = "bg-green-100 text-green-700";
   } else if (
     normalized.includes("mismatch") ||
     normalized.includes("missing") ||
     normalized.includes("rejected") ||
-    normalized === "absent"
+    normalized === "absent" ||
+    normalized.includes("raise ticket to hr")
   ) {
     styles = "bg-red-100 text-red-700";
   } else if (
     normalized.includes("pending") ||
-    normalized.includes("submitted") ||
     normalized.includes("incomplete") ||
-    normalized.includes("not checked")
+    normalized.includes("not checked") ||
+    normalized.includes("not submitted") ||
+    normalized.includes("raise ticket to employee")
   ) {
     styles = "bg-amber-100 text-amber-700";
   }
 
   return (
     <span
-      className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${styles}`}
+      className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-medium ${styles}`}
     >
       {status}
     </span>
-  );
-}
-
-function DetailRow({
-  label,
-  value,
-}: {
-  label: string;
-  value: string;
-}) {
-  return (
-    <div className="flex items-start justify-between gap-4">
-      <p className="text-sm text-gray-500">{label}</p>
-
-      <p className="max-w-[65%] break-words text-right text-sm font-medium text-gray-900">
-        {value}
-      </p>
-    </div>
   );
 }
 
@@ -2062,11 +3012,13 @@ function Modal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg rounded-xl bg-white shadow-xl"
+        className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-xl bg-white shadow-xl"
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-gray-200 px-5 py-4">
-          <h2 className="font-semibold text-gray-900">{title}</h2>
+        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-gray-200 bg-white px-5 py-4">
+          <h2 className="font-semibold text-gray-900">
+            {title}
+          </h2>
 
           <button
             type="button"

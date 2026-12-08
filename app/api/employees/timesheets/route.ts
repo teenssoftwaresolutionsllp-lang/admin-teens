@@ -21,14 +21,20 @@ type TimesheetEntry = {
   [key: string]: unknown;
 };
 
+type TimesheetData = {
+  version?: number;
+  entries?: TimesheetEntry[];
+  comments?: Record<string, string> | string;
+  submittedDates?: string[];
+  [key: string]: unknown;
+};
+
 type TimesheetBody = {
   weekStartDate?: string;
-  timesheetData?: {
-    version?: number;
-    entries?: TimesheetEntry[];
-    comments?: Record<string, string>;
-    [key: string]: unknown;
-  };
+  viewMode?: "day" | "week";
+  selectedDate?: string;
+  date?: string;
+  timesheetData?: TimesheetData;
   action?: "save" | "submit";
 };
 
@@ -48,7 +54,8 @@ function jsonResponse(
   return NextResponse.json(data, {
     status,
     headers: {
-      "Cache-Control": "no-store, no-cache, must-revalidate",
+      "Cache-Control":
+        "no-store, no-cache, must-revalidate",
       Pragma: "no-cache",
       Expires: "0",
     },
@@ -83,6 +90,39 @@ function isMonday(value: string) {
   return date.getUTCDay() === 1;
 }
 
+function getMonday(value: string) {
+  const date = new Date(`${value}T00:00:00.000Z`);
+  const day = date.getUTCDay();
+
+  date.setUTCDate(
+    date.getUTCDate() + (day === 0 ? -6 : 1 - day)
+  );
+
+  return date.toISOString().slice(0, 10);
+}
+
+function getWeekDates(weekStartDate: string) {
+  const dates: string[] = [];
+  const date = new Date(`${weekStartDate}T00:00:00.000Z`);
+
+  for (let index = 0; index < 7; index++) {
+    const current = new Date(date);
+    current.setUTCDate(date.getUTCDate() + index);
+    dates.push(current.toISOString().slice(0, 10));
+  }
+
+  return dates;
+}
+
+function getTodayIndia() {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
 async function getLoggedInEmployee(
   userId: string
 ): Promise<EmployeeProfile | null> {
@@ -97,7 +137,10 @@ async function getLoggedInEmployee(
     .maybeSingle();
 
   if (error) {
-    console.error("Employee profile lookup failed:", error);
+    console.error(
+      "Employee profile lookup failed:",
+      error
+    );
     throw error;
   }
 
@@ -113,14 +156,298 @@ function getEmployeeName(employee: EmployeeProfile) {
     .join(" ")
     .trim();
 
-  return (
-    fullName ||
-    employee.employee_id ||
-    "An employee"
-  );
+  return fullName || employee.employee_id || "An employee";
 }
 
-// GET: Fetch the logged-in employee's weekly timesheet.
+function getEntryKey(
+  entry: TimesheetEntry,
+  index: number
+) {
+  return entry.id !== undefined && entry.id !== null
+    ? String(entry.id)
+    : `entry-${index}`;
+}
+
+/**
+ * Merge daily or weekly entries without overwriting
+ * already-submitted dates.
+ */
+function mergeTimesheetEntries(
+  existingEntries: TimesheetEntry[],
+  incomingEntries: TimesheetEntry[],
+  protectedDates: Set<string>,
+  dailyDate?: string
+): TimesheetEntry[] {
+  const existingMap = new Map<string, TimesheetEntry>();
+
+  existingEntries.forEach((entry, index) => {
+    existingMap.set(getEntryKey(entry, index), entry);
+  });
+
+  const incomingKeys = new Set<string>();
+
+  const mergedEntries = incomingEntries.map(
+    (incoming, index) => {
+      const key = getEntryKey(incoming, index);
+      incomingKeys.add(key);
+
+      const existing = existingMap.get(key);
+
+      const existingHours = existing?.hours ?? {};
+      const incomingHours = incoming.hours ?? {};
+
+      const mergedHours: Record<string, number> = {
+        ...(dailyDate ? existingHours : incomingHours),
+      };
+
+      if (dailyDate) {
+        if (incomingHours[dailyDate] !== undefined) {
+          mergedHours[dailyDate] =
+            incomingHours[dailyDate];
+        } else {
+          delete mergedHours[dailyDate];
+        }
+      } else {
+        protectedDates.forEach((date) => {
+          if (existingHours[date] !== undefined) {
+            mergedHours[date] = existingHours[date];
+          } else {
+            delete mergedHours[date];
+          }
+        });
+      }
+
+      return {
+        ...existing,
+        ...incoming,
+        hours: mergedHours,
+      };
+    }
+  );
+
+  existingEntries.forEach((existing, index) => {
+    const key = getEntryKey(existing, index);
+
+    if (incomingKeys.has(key)) return;
+
+    const preservedHours: Record<string, number> = {};
+
+    Object.entries(existing.hours ?? {}).forEach(
+      ([date, hours]) => {
+        if (
+          dailyDate
+            ? date !== dailyDate
+            : protectedDates.has(date)
+        ) {
+          preservedHours[date] = hours;
+        }
+      }
+    );
+
+    if (Object.keys(preservedHours).length > 0) {
+      mergedEntries.push({
+        ...existing,
+        hours: preservedHours,
+      });
+    }
+  });
+
+  return mergedEntries;
+}
+
+function calculateHours(
+  entries: TimesheetEntry[],
+  selectedDate?: string
+) {
+  return entries.reduce((total, entry) => {
+    const hours = entry.hours ?? {};
+
+    if (selectedDate) {
+      return total + Number(hours[selectedDate] ?? 0);
+    }
+
+    return (
+      total +
+      Object.values(hours).reduce(
+        (sum, value) => sum + Number(value || 0),
+        0
+      )
+    );
+  }, 0);
+}
+
+/**
+ * Resolve pending manager reminders after successful
+ * employee timesheet submission.
+ */
+async function resolveTimesheetReminderTickets(
+  admin: Awaited<ReturnType<typeof createAdminClient>>,
+  employeeId: string,
+  submittedDates: string[]
+): Promise<{
+  resolvedCount: number;
+  warning: string | null;
+}> {
+  const validDates = [
+    ...new Set(
+      submittedDates.filter(
+        (date) => typeof date === "string" && isValidDate(date)
+      )
+    ),
+  ];
+
+  if (validDates.length === 0) {
+    return {
+      resolvedCount: 0,
+      warning: null,
+    };
+  }
+
+  try {
+    const { data, error } = await admin
+      .from("attendance_timesheet_tickets")
+      .update({
+        status: "resolved",
+      })
+      .eq("employee_id", employeeId)
+      .eq("ticket_type", "timesheet_not_submitted")
+      .eq("status", "pending")
+      .in("attendance_date", validDates)
+      .select("id");
+
+    if (error) {
+      console.error(
+        "Timesheet reminder ticket resolution failed:",
+        error
+      );
+
+      return {
+        resolvedCount: 0,
+        warning:
+          "Timesheet submitted successfully, but the manager reminder ticket could not be updated.",
+      };
+    }
+
+    return {
+      resolvedCount: data?.length ?? 0,
+      warning: null,
+    };
+  } catch (error) {
+    console.error(
+      "Unexpected timesheet reminder resolution error:",
+      error
+    );
+
+    return {
+      resolvedCount: 0,
+      warning:
+        "Timesheet submitted successfully, but the manager reminder ticket could not be updated.",
+    };
+  }
+}
+
+/**
+ * Notify the employee's reporting manager after submission.
+ */
+async function notifyReportingManager(
+  admin: Awaited<ReturnType<typeof createAdminClient>>,
+  employee: EmployeeProfile,
+  isDaily: boolean,
+  selectedDate: string | undefined,
+  weekStartDate: string,
+  now: string
+): Promise<{
+  sent: boolean;
+  warning: string | null;
+}> {
+  try {
+    if (!employee.reporting_manager_id) {
+      return {
+        sent: false,
+        warning:
+          "No reporting manager is assigned to your employee profile.",
+      };
+    }
+
+    const { data: manager, error: managerError } = await admin
+      .from("employees")
+      .select("id, user_id, is_reporting_manager")
+      .eq("id", employee.reporting_manager_id)
+      .maybeSingle();
+
+    if (managerError) {
+      throw managerError;
+    }
+
+    if (!manager) {
+      return {
+        sent: false,
+        warning: "The assigned reporting manager was not found.",
+      };
+    }
+
+    if (!manager.user_id) {
+      return {
+        sent: false,
+        warning:
+          "The reporting manager has no linked user account.",
+      };
+    }
+
+    if (manager.is_reporting_manager !== true) {
+      return {
+        sent: false,
+        warning:
+          "The assigned employee is not marked as a reporting manager.",
+      };
+    }
+
+    const employeeName = getEmployeeName(employee);
+
+    const message = isDaily
+      ? `${employeeName} submitted the daily timesheet for ${selectedDate}.`
+      : `${employeeName} submitted the weekly timesheet for the week starting ${weekStartDate}.`;
+
+    const { error: notificationError } = await admin
+      .from("notifications")
+      .insert({
+        recipient_user_id: manager.user_id,
+        employee_id: employee.id,
+        title: isDaily
+          ? "Daily Timesheet Submitted"
+          : "Weekly Timesheet Submitted",
+        message,
+        type: "timesheet_submitted",
+        is_read: false,
+        created_at: now,
+      });
+
+    if (notificationError) {
+      throw notificationError;
+    }
+
+    return {
+      sent: true,
+      warning: null,
+    };
+  } catch (error) {
+    console.error(
+      "Manager timesheet notification error:",
+      error
+    );
+
+    return {
+      sent: false,
+      warning:
+        "Timesheet was submitted, but the manager notification could not be sent.",
+    };
+  }
+}
+
+// =====================================================
+// GET: Fetch employee weekly timesheet.
+// =====================================================
+
 export async function GET(request: Request) {
   try {
     const supabase = await createClient();
@@ -138,22 +465,15 @@ export async function GET(request: Request) {
     }
 
     const { searchParams } = new URL(request.url);
-    const weekStartDate =
-      searchParams.get("weekStartDate");
+    const weekStartDate = searchParams.get("weekStartDate");
 
     if (
       !weekStartDate ||
-      !isValidDate(weekStartDate)
+      !isValidDate(weekStartDate) ||
+      !isMonday(weekStartDate)
     ) {
       return jsonError(
-        "Invalid week start date.",
-        400
-      );
-    }
-
-    if (!isMonday(weekStartDate)) {
-      return jsonError(
-        "Week start date must be a Monday.",
+        "Invalid week start date. The date must be a Monday.",
         400
       );
     }
@@ -183,9 +503,43 @@ export async function GET(request: Request) {
       throw error;
     }
 
+    const timesheetData =
+      (data?.timesheet_data as TimesheetData) ?? {};
+
+    let submittedDates = Array.isArray(
+      timesheetData.submittedDates
+    )
+      ? timesheetData.submittedDates.filter(
+          (date): date is string =>
+            typeof date === "string" && isValidDate(date)
+        )
+      : [];
+
+    const today = getTodayIndia();
+
+    // Backward compatibility for old weekly submissions.
+    if (
+      data?.status === "submitted" &&
+      submittedDates.length === 0
+    ) {
+      submittedDates = getWeekDates(weekStartDate).filter(
+        (date) => date <= today
+      );
+    }
+
     return jsonResponse({
       success: true,
-      timesheet: data,
+      timesheet: data
+        ? {
+            ...data,
+            timesheet_data: {
+              ...timesheetData,
+              submittedDates,
+            },
+          }
+        : null,
+      submittedDates,
+      weekDates: getWeekDates(weekStartDate),
     });
   } catch (error: unknown) {
     console.error(
@@ -202,7 +556,10 @@ export async function GET(request: Request) {
   }
 }
 
-// POST: Save a draft or submit the weekly timesheet.
+// =====================================================
+// POST: Save or submit daily/weekly timesheet.
+// =====================================================
+
 export async function POST(request: Request) {
   try {
     const supabase = await createClient();
@@ -236,12 +593,17 @@ export async function POST(request: Request) {
       action,
     } = body;
 
+    const viewMode = body.viewMode ?? "week";
+    const selectedDate =
+      body.selectedDate ?? body.date;
+
     if (
       !weekStartDate ||
       !isValidDate(weekStartDate) ||
       !timesheetData ||
       !Array.isArray(timesheetData.entries) ||
-      !["save", "submit"].includes(action ?? "")
+      !["save", "submit"].includes(action ?? "") ||
+      !["day", "week"].includes(viewMode)
     ) {
       return jsonError(
         "Invalid timesheet details.",
@@ -256,6 +618,21 @@ export async function POST(request: Request) {
       );
     }
 
+    const isDaily = viewMode === "day";
+
+    if (isDaily) {
+      if (
+        !selectedDate ||
+        !isValidDate(selectedDate) ||
+        getMonday(selectedDate) !== weekStartDate
+      ) {
+        return jsonError(
+          "A valid selected date belonging to this week is required.",
+          400
+        );
+      }
+    }
+
     const employee = await getLoggedInEmployee(user.id);
 
     if (!employee) {
@@ -265,35 +642,16 @@ export async function POST(request: Request) {
       );
     }
 
-    // Validate all daily working hours.
-    let totalHours = 0;
+    const weekDates = getWeekDates(weekStartDate);
 
+    // Validate incoming timesheet hours.
     for (const entry of timesheetData.entries) {
       const hours = entry.hours ?? {};
 
       for (const [date, value] of Object.entries(hours)) {
-        if (!isValidDate(date)) {
-          return jsonError(
-            "Invalid timesheet entry date.",
-            400
-          );
-        }
-
-        // Entries must belong to the selected Monday-Sunday week.
-        const entryDate = new Date(
-          `${date}T00:00:00.000Z`
-        );
-
-        const weekStart = new Date(
-          `${weekStartDate}T00:00:00.000Z`
-        );
-
-        const weekEnd = new Date(weekStart);
-        weekEnd.setUTCDate(weekEnd.getUTCDate() + 6);
-
         if (
-          entryDate < weekStart ||
-          entryDate > weekEnd
+          !isValidDate(date) ||
+          getMonday(date) !== weekStartDate
         ) {
           return jsonError(
             "Timesheet entries must belong to the selected week.",
@@ -312,27 +670,20 @@ export async function POST(request: Request) {
             400
           );
         }
-
-        totalHours += value;
       }
-    }
-
-    if (action === "submit" && totalHours <= 0) {
-      return jsonError(
-        "Add working hours before submitting your timesheet.",
-        400
-      );
     }
 
     const admin = await createAdminClient();
 
-    // Find an existing weekly timesheet.
+    // Find existing weekly timesheet record.
     const {
       data: existing,
       error: lookupError,
     } = await admin
       .from("employee_timesheets")
-      .select("id, status")
+      .select(
+        "id, status, timesheet_data, submitted_at, manager_comments, reviewed_by"
+      )
       .eq("employee_id", employee.id)
       .eq("week_start_date", weekStartDate)
       .maybeSingle();
@@ -345,36 +696,175 @@ export async function POST(request: Request) {
       throw lookupError;
     }
 
-    // Prevent changes to already submitted or reviewed records.
+    const existingData =
+      (existing?.timesheet_data as TimesheetData) ?? {};
+
+    const existingEntries = Array.isArray(
+      existingData.entries
+    )
+      ? existingData.entries
+      : [];
+
+    let submittedDates = Array.isArray(
+      existingData.submittedDates
+    )
+      ? existingData.submittedDates.filter(
+          (date): date is string =>
+            typeof date === "string" && isValidDate(date)
+        )
+      : [];
+
+    const today = getTodayIndia();
+
+    // Backward compatibility for old weekly submissions.
     if (
-      existing &&
-      !["draft", "rejected"].includes(existing.status)
+      existing?.status === "submitted" &&
+      submittedDates.length === 0
+    ) {
+      submittedDates = weekDates.filter(
+        (date) => date <= today
+      );
+    }
+
+    // Do not allow changes to a fully submitted record.
+    if (
+      existing?.status === "submitted" &&
+      weekDates.every((date) =>
+        submittedDates.includes(date)
+      )
     ) {
       return jsonError(
-        "This timesheet has already been submitted or reviewed.",
+        "This timesheet has already been submitted.",
         409
       );
     }
 
-    const newStatus =
-      action === "submit" ? "submitted" : "draft";
+    // Do not allow changes to reviewed records.
+    if (
+      existing &&
+      !["draft", "rejected", "submitted"].includes(
+        existing.status
+      )
+    ) {
+      return jsonError(
+        "This timesheet has already been reviewed.",
+        409
+      );
+    }
+
+    // Daily operations can only edit their selected date.
+    if (
+      isDaily &&
+      submittedDates.includes(selectedDate!)
+    ) {
+      return jsonResponse(
+        {
+          success: false,
+          error:
+            "This day has already been submitted and cannot be edited.",
+          submittedDates,
+        },
+        409
+      );
+    }
+
+    // Protect already-submitted dates.
+    const protectedDates = new Set<string>(
+      submittedDates
+    );
+
+    if (isDaily) {
+      weekDates.forEach((date) => {
+        if (date !== selectedDate) {
+          protectedDates.add(date);
+        }
+      });
+    }
+
+    // Merge entries without overwriting protected dates.
+    const mergedEntries = mergeTimesheetEntries(
+      existingEntries,
+      timesheetData.entries,
+      protectedDates,
+      isDaily ? selectedDate : undefined
+    );
+
+    const totalHours = calculateHours(
+      mergedEntries,
+      isDaily ? selectedDate : undefined
+    );
+
+    if (action === "submit" && totalHours <= 0) {
+      return jsonError(
+        isDaily
+          ? "Add working hours for this day before submitting."
+          : "Add working hours before submitting your weekly timesheet.",
+        400
+      );
+    }
+
+    // Add submitted dates only after a submit action.
+    if (action === "submit") {
+      if (isDaily) {
+        if (!submittedDates.includes(selectedDate!)) {
+          submittedDates.push(selectedDate!);
+        }
+      } else {
+        submittedDates = [...weekDates];
+      }
+    }
+
+    submittedDates = [
+      ...new Set(submittedDates),
+    ].sort();
+
+    // Weekly status is submitted only when all seven dates
+    // have been submitted.
+    const allDaysSubmitted = weekDates.every(
+      (date) => submittedDates.includes(date)
+    );
+
+    const newStatus = allDaysSubmitted
+      ? "submitted"
+      : "draft";
 
     const now = new Date().toISOString();
+
+    const finalTimesheetData: TimesheetData = {
+      ...existingData,
+      ...timesheetData,
+      version: timesheetData.version ?? 1,
+      entries: mergedEntries,
+      comments:
+        timesheetData.comments ??
+        existingData.comments ??
+        {},
+      submittedDates,
+    };
 
     const payload = {
       employee_id: employee.id,
       week_start_date: weekStartDate,
-      timesheet_data: timesheetData,
+      timesheet_data: finalTimesheetData,
       status: newStatus,
       submitted_at:
-        newStatus === "submitted" ? now : null,
+        action === "submit"
+          ? now
+          : existing?.submitted_at ?? null,
+      manager_comments:
+        existing?.manager_comments ?? null,
+      reviewed_by:
+        existing?.status === "rejected"
+          ? null
+          : existing?.reviewed_by ?? null,
       updated_at: now,
     };
 
+    // Save or update the weekly database record.
     let savedTimesheet;
     let saveError;
 
-    if (existing) {
+    if (existing?.id) {
       const result = await admin
         .from("employee_timesheets")
         .update(payload)
@@ -406,89 +896,84 @@ export async function POST(request: Request) {
       throw saveError;
     }
 
-    // Notify the reporting manager after successful submission.
+    // Resolve manager reminder tickets after submission.
+    let resolvedReminderTickets = 0;
+    let ticketResolutionWarning: string | null = null;
+
+    if (action === "submit") {
+      const datesToResolve = isDaily
+        ? [selectedDate!]
+        : weekDates;
+
+      const resolutionResult =
+        await resolveTimesheetReminderTickets(
+          admin,
+          employee.id,
+          datesToResolve
+        );
+
+      resolvedReminderTickets =
+        resolutionResult.resolvedCount;
+
+      ticketResolutionWarning =
+        resolutionResult.warning;
+    }
+
+    // Notify reporting manager after submission.
     let managerNotificationSent = false;
     let notificationWarning: string | null = null;
 
     if (action === "submit") {
-      try {
-        if (!employee.reporting_manager_id) {
-          notificationWarning =
-            "No reporting manager is assigned to your employee profile.";
-        } else {
-          const {
-            data: manager,
-            error: managerError,
-          } = await admin
-            .from("employees")
-            .select(
-              "id, user_id, is_reporting_manager"
-            )
-            .eq("id", employee.reporting_manager_id)
-            .maybeSingle();
-
-          if (managerError) {
-            throw managerError;
-          }
-
-          if (!manager) {
-            notificationWarning =
-              "The assigned reporting manager was not found.";
-          } else if (!manager.user_id) {
-            notificationWarning =
-              "The reporting manager has no linked user account.";
-          } else if (
-            manager.is_reporting_manager !== true
-          ) {
-            notificationWarning =
-              "The assigned employee is not marked as a reporting manager.";
-          } else {
-            const employeeName =
-              getEmployeeName(employee);
-
-            const {
-              error: notificationError,
-            } = await admin
-              .from("notifications")
-              .insert({
-                recipient_user_id: manager.user_id,
-                employee_id: employee.id,
-                title: "Timesheet Submitted",
-                message: `${employeeName} submitted a timesheet for the week starting ${weekStartDate}.`,
-                type: "timesheet_submitted",
-                is_read: false,
-                created_at: now,
-              });
-
-            if (notificationError) {
-              throw notificationError;
-            }
-
-            managerNotificationSent = true;
-          }
-        }
-      } catch (notificationError) {
-        console.error(
-          "Manager timesheet notification error:",
-          notificationError
+      const notificationResult =
+        await notifyReportingManager(
+          admin,
+          employee,
+          isDaily,
+          selectedDate,
+          weekStartDate,
+          now
         );
 
-        notificationWarning =
-          "Timesheet was submitted, but the manager notification could not be sent.";
-      }
+      managerNotificationSent =
+        notificationResult.sent;
+
+      notificationWarning =
+        notificationResult.warning;
     }
 
     return jsonResponse({
       success: true,
+
       message:
-        newStatus === "submitted"
-          ? managerNotificationSent
-            ? "Timesheet submitted and reporting manager notified successfully."
-            : "Timesheet submitted successfully."
-          : "Timesheet draft saved successfully.",
+        action === "submit"
+          ? isDaily
+            ? "Daily timesheet submitted successfully."
+            : "Weekly timesheet submitted successfully."
+          : isDaily
+            ? "Daily timesheet draft saved successfully."
+            : "Weekly timesheet draft saved successfully.",
+
       timesheet: savedTimesheet,
+
+      view: isDaily ? "day" : "week",
+
+      selectedDate: isDaily ? selectedDate : null,
+
+      weekStartDate,
+
+      status: newStatus,
+
+      submittedDates,
+
+      isSubmitted: allDaysSubmitted,
+
       managerNotificationSent,
+
       notificationWarning,
+
+      resolvedReminderTickets,
+
+      ticketResolutionWarning,
     });
   } catch (error: unknown) {
     console.error(

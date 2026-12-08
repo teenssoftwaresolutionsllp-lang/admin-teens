@@ -1,4 +1,3 @@
-
 import { NextRequest, NextResponse } from "next/server";
 import {
   createClient,
@@ -12,7 +11,8 @@ type AttendanceStatus =
   | "Present"
   | "Absent"
   | "WFH"
-  | "On Leave";
+  | "On Leave"
+  | "Pending";
 
 type EmployeeAttendance = {
   employeeUuid: string;
@@ -27,181 +27,360 @@ type EmployeeAttendance = {
   remarks: string;
 };
 
+type AssignedEmployee = {
+  id: string;
+  employee_id: string | null;
+  first_name: string | null;
+  last_name: string | null;
+};
+
+type Manager = {
+  id: string;
+  user_id: string;
+  is_reporting_manager: boolean;
+  first_name: string | null;
+  last_name: string | null;
+};
+
+type ManagerContext = {
+  manager: Manager;
+  userId: string;
+  admin: any;
+};
+
+type ManagerContextResult =
+  | {
+      success: true;
+      context: ManagerContext;
+    }
+  | {
+      success: false;
+      response: NextResponse;
+    };
+
 function errorResponse(message: string, status = 400) {
   return NextResponse.json(
-    { success: false, error: message },
+    {
+      success: false,
+      error: message,
+    },
     { status }
   );
 }
 
-export async function POST(request: NextRequest) {
-  try {
-    // 1. Authenticate user
-    const supabase = await createClient();
-    const admin = await createAdminClient();
+function isRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value)
+  );
+}
 
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
+function isString(value: unknown): value is string {
+  return typeof value === "string";
+}
 
-    if (authError || !user) {
-      return errorResponse(
+function isValidDate(date: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return false;
+  }
+
+  const [year, month, day] = date.split("-").map(Number);
+
+  const parsedDate = new Date(
+    Date.UTC(year, month - 1, day)
+  );
+
+  return (
+    parsedDate.getUTCFullYear() === year &&
+    parsedDate.getUTCMonth() === month - 1 &&
+    parsedDate.getUTCDate() === day
+  );
+}
+
+function isAttendanceStatus(
+  value: unknown
+): value is AttendanceStatus {
+  return (
+    value === "Present" ||
+    value === "Absent" ||
+    value === "WFH" ||
+    value === "On Leave" ||
+    value === "Pending"
+  );
+}
+
+/**
+ * Authenticate the user and verify reporting manager permission.
+ */
+async function getManagerContext(): Promise<ManagerContextResult> {
+  const supabase = await createClient();
+  const admin = await createAdminClient();
+
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser();
+
+  if (authError || !user) {
+    return {
+      success: false,
+      response: errorResponse(
         "Unauthorized. Please log in.",
         401
-      );
-    }
+      ),
+    };
+  }
 
-    // 2. Verify user role
-    const { data: profile, error: profileError } =
-      await admin
-        .from("profiles")
-        .select("id, role")
-        .eq("id", user.id)
-        .maybeSingle();
+  const {
+    data: profile,
+    error: profileError,
+  } = await admin
+    .from("profiles")
+    .select("id, role")
+    .eq("id", user.id)
+    .maybeSingle();
 
-    if (profileError) {
-      console.error(
-        "Manager profile role lookup failed:",
-        {
-          message: profileError.message,
-          code: profileError.code,
-          details: profileError.details,
-          hint: profileError.hint,
-        }
-      );
+  if (profileError) {
+    console.error(
+      "Manager profile lookup failed:",
+      profileError
+    );
 
-      return errorResponse(
+    return {
+      success: false,
+      response: errorResponse(
         "Unable to verify manager role.",
         500
-      );
-    }
+      ),
+    };
+  }
 
-    if (!profile) {
-      return errorResponse(
+  if (!profile) {
+    return {
+      success: false,
+      response: errorResponse(
         "User profile not found.",
         404
-      );
-    }
+      ),
+    };
+  }
 
-    if (profile.role !== "employee") {
-      return errorResponse(
-        "Only employees with reporting manager permission can submit this report.",
+  if (profile.role !== "employee") {
+    return {
+      success: false,
+      response: errorResponse(
+        "Only reporting managers can submit daily attendance reports.",
         403
-      );
-    }
+      ),
+    };
+  }
 
-    // 3. Get reporting manager employee record
-    const { data: manager, error: managerError } =
-      await admin
-        .from("employees")
-        .select(
-          "id, user_id, is_reporting_manager, first_name, last_name"
-        )
-        .eq("user_id", user.id)
-        .maybeSingle();
+  const {
+    data: managerData,
+    error: managerError,
+  } = await admin
+    .from("employees")
+    .select(
+      "id, user_id, is_reporting_manager, first_name, last_name"
+    )
+    .eq("user_id", user.id)
+    .maybeSingle();
 
-    if (managerError) {
-      console.error(
-        "Manager employee lookup failed:",
-        {
-          message: managerError.message,
-          code: managerError.code,
-          details: managerError.details,
-          hint: managerError.hint,
-          authUserId: user.id,
-        }
-      );
+  if (managerError) {
+    console.error(
+      "Manager employee lookup failed:",
+      managerError
+    );
 
-      return errorResponse(
+    return {
+      success: false,
+      response: errorResponse(
         "Unable to verify manager profile.",
         500
-      );
-    }
+      ),
+    };
+  }
 
-    if (!manager) {
-      return errorResponse(
+  if (!managerData) {
+    return {
+      success: false,
+      response: errorResponse(
         "Reporting manager employee profile not found.",
         404
-      );
-    }
+      ),
+    };
+  }
 
-    if (manager.is_reporting_manager !== true) {
-      return errorResponse(
-        "Only an authorized reporting manager can submit this report.",
+  if (managerData.is_reporting_manager !== true) {
+    return {
+      success: false,
+      response: errorResponse(
+        "You are not authorized to submit daily attendance reports.",
         403
-      );
+      ),
+    };
+  }
+
+  const manager: Manager = {
+    id: String(managerData.id),
+    user_id: String(managerData.user_id),
+    is_reporting_manager: true,
+    first_name: managerData.first_name ?? null,
+    last_name: managerData.last_name ?? null,
+  };
+
+  return {
+    success: true,
+    context: {
+      manager,
+      userId: user.id,
+      admin,
+    },
+  };
+}
+
+/**
+ * GET:
+ * Check whether a daily attendance report exists for a date.
+ */
+export async function GET(request: NextRequest) {
+  try {
+    const result = await getManagerContext();
+
+    if (!result.success) {
+      return result.response;
     }
 
-    const managerName =
-      [manager.first_name, manager.last_name]
-        .filter(Boolean)
-        .join(" ") || "Reporting Manager";
+    const { manager, admin } = result.context;
 
-    // 4. Validate request body
-    const body = await request.json();
-
-    const attendanceDate = body.attendanceDate;
-    const employees =
-      body.employees as EmployeeAttendance[];
+    const attendanceDate =
+      request.nextUrl.searchParams.get("attendanceDate") ||
+      request.nextUrl.searchParams.get("date");
 
     if (
-      typeof attendanceDate !== "string" ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(attendanceDate)
+      !attendanceDate ||
+      !isValidDate(attendanceDate)
     ) {
       return errorResponse(
         "A valid attendance date is required."
       );
     }
 
-    // Validate date without timezone conversion
-    const [year, month, day] = attendanceDate
-      .split("-")
-      .map(Number);
+    const {
+      data: report,
+      error,
+    } = await admin
+      .from("daily_attendance_reports")
+      .select("*")
+      .eq("manager_employee_id", manager.id)
+      .eq("attendance_date", attendanceDate)
+      .maybeSingle();
 
-    const parsedDate = new Date(
-      Date.UTC(year, month - 1, day)
+    if (error) {
+      console.error(
+        "Daily attendance report lookup failed:",
+        error
+      );
+
+      return errorResponse(
+        "Unable to retrieve daily attendance report.",
+        500
+      );
+    }
+
+    return NextResponse.json({
+      success: true,
+      submitted: Boolean(report),
+      report: report ?? null,
+    });
+  } catch (error) {
+    console.error(
+      "Daily attendance GET error:",
+      error
     );
 
-    const isValidDate =
-      parsedDate.getUTCFullYear() === year &&
-      parsedDate.getUTCMonth() === month - 1 &&
-      parsedDate.getUTCDate() === day;
+    return errorResponse(
+      "Internal server error.",
+      500
+    );
+  }
+}
 
-    if (!isValidDate) {
+/**
+ * POST:
+ * Submit daily attendance report to HR and CEO.
+ */
+export async function POST(request: NextRequest) {
+  try {
+    // 1. Authenticate and verify manager.
+    const result = await getManagerContext();
+
+    if (!result.success) {
+      return result.response;
+    }
+
+    const { manager, userId, admin } = result.context;
+
+    const managerName =
+      [
+        manager.first_name,
+        manager.last_name,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .trim() || "Reporting Manager";
+
+    // 2. Read request body.
+    let body: unknown;
+
+    try {
+      body = await request.json();
+    } catch {
+      return errorResponse("Invalid request body.");
+    }
+
+    if (!isRecord(body)) {
+      return errorResponse("Invalid request body.");
+    }
+
+    const attendanceDate = body.attendanceDate;
+
+    if (
+      !isString(attendanceDate) ||
+      !isValidDate(attendanceDate)
+    ) {
       return errorResponse(
-        "Invalid attendance date."
+        "A valid attendance date is required."
       );
     }
 
     if (
-      !Array.isArray(employees) ||
-      employees.length === 0
+      !Array.isArray(body.employees) ||
+      body.employees.length === 0
     ) {
       return errorResponse(
         "Employee attendance details are required."
       );
     }
 
-    // 5. Fetch employees assigned to this manager
-    const { data: team, error: teamError } =
-      await admin
-        .from("employees")
-        .select(
-          "id, employee_id, first_name, last_name"
-        )
-        .eq("reporting_manager_id", manager.id);
+    // 3. Get employees assigned to this manager.
+    const {
+      data: team,
+      error: teamError,
+    } = await admin
+      .from("employees")
+      .select(
+        "id, employee_id, first_name, last_name"
+      )
+      .eq("reporting_manager_id", manager.id);
 
     if (teamError) {
       console.error(
         "Assigned team lookup failed:",
-        {
-          message: teamError.message,
-          code: teamError.code,
-          details: teamError.details,
-          hint: teamError.hint,
-          managerId: manager.id,
-        }
+        teamError
       );
 
       return errorResponse(
@@ -210,7 +389,13 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const assignedTeam = team ?? [];
+    const assignedTeam: AssignedEmployee[] =
+      (team ?? []).map((employee: any) => ({
+        id: String(employee.id),
+        employee_id: employee.employee_id ?? null,
+        first_name: employee.first_name ?? null,
+        last_name: employee.last_name ?? null,
+      }));
 
     if (assignedTeam.length === 0) {
       return errorResponse(
@@ -218,20 +403,41 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 6. Verify submitted employees belong to this manager
-    const assignedIds = new Set(
-      assignedTeam.map((employee) =>
-        String(employee.id)
-      )
+    // 4. Create employee lookup using database employee IDs.
+    const assignedEmployees = new Map<
+      string,
+      AssignedEmployee
+    >(
+      assignedTeam.map((employee) => [
+        employee.id,
+        employee,
+      ])
     );
 
-    const submittedIds = employees.map((employee) =>
-      String(employee.employeeUuid ?? "")
+    // 5. Validate submitted employee objects.
+    const submittedEmployees: Record<string, unknown>[] = [];
+
+    for (let index = 0; index < body.employees.length; index++) {
+      const item = body.employees[index];
+
+      if (!isRecord(item)) {
+        return errorResponse(
+          `Invalid employee attendance details at row ${index + 1}.`
+        );
+      }
+
+      submittedEmployees.push(item);
+    }
+
+    // 6. Validate employee UUIDs.
+    const submittedIds = submittedEmployees.map(
+      (employee) =>
+        String(employee.employeeUuid ?? "").trim()
     );
 
     if (submittedIds.some((id) => !id)) {
       return errorResponse(
-        "Invalid employee ID in attendance report."
+        "An employee record is missing employeeUuid. Please refresh team attendance and try again."
       );
     }
 
@@ -243,91 +449,187 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (
-      submittedIds.some(
-        (id) => !assignedIds.has(id)
-      )
-    ) {
-      return errorResponse(
-        "The report contains employees who are not assigned to you.",
-        403
-      );
-    }
-
-    const incompleteReport =
-      employees.length !== assignedTeam.length ||
-      assignedTeam.some(
-        (employee) =>
-          !submittedIds.includes(String(employee.id))
-      );
-
-    if (incompleteReport) {
-      return errorResponse(
-        "The attendance report is incomplete. Refresh the team attendance and include every assigned employee."
-      );
-    }
-
-    // 7. Validate attendance details
-    const validStatuses: AttendanceStatus[] = [
-      "Present",
-      "Absent",
-      "WFH",
-      "On Leave",
-    ];
-
-    for (const employee of employees) {
-      if (
-        !validStatuses.includes(employee.status) ||
-        employee.date !== attendanceDate ||
-        !employee.employeeUuid ||
-        !Number.isFinite(Number(employee.hours)) ||
-        Number(employee.hours) < 0
-      ) {
+    for (const id of submittedIds) {
+      if (!assignedEmployees.has(id)) {
         return errorResponse(
-          "Invalid employee attendance details."
+          `Employee ${id} is not assigned to you.`,
+          403
         );
       }
     }
 
-    // 8. Calculate attendance summary
+    // Require every assigned employee in the report.
+    if (
+      submittedIds.length !== assignedTeam.length ||
+      assignedTeam.some(
+        (employee) =>
+          !submittedIds.includes(employee.id)
+      )
+    ) {
+      return errorResponse(
+        "The attendance report is incomplete. Refresh team attendance and include every assigned employee."
+      );
+    }
+
+    // 7. Validate and normalize attendance details.
+    const normalizedEmployees: EmployeeAttendance[] = [];
+
+    for (let index = 0; index < submittedEmployees.length; index++) {
+      const employee = submittedEmployees[index];
+
+      const employeeUuid = String(
+        employee.employeeUuid ?? ""
+      ).trim();
+
+      const assignedEmployee =
+        assignedEmployees.get(employeeUuid);
+
+      if (!assignedEmployee) {
+        return errorResponse(
+          `Invalid employee at row ${index + 1}.`
+        );
+      }
+
+      // Allow empty hours for employees without attendance logs.
+      const hours =
+        employee.hours === undefined ||
+        employee.hours === null ||
+        employee.hours === ""
+          ? 0
+          : Number(employee.hours);
+
+      // Remarks are optional.
+      const remarks = isString(employee.remarks)
+        ? employee.remarks
+        : "";
+
+      // Check attendance status.
+      if (!isAttendanceStatus(employee.status)) {
+        console.error(
+          "Invalid attendance status:",
+          {
+            employeeUuid,
+            status: employee.status,
+          }
+        );
+
+        return errorResponse(
+          `Invalid attendance status for employee ${assignedEmployee.employee_id ?? employeeUuid}. Received: ${String(employee.status)}.`
+        );
+      }
+
+      // Check working hours.
+      if (
+        !Number.isFinite(hours) ||
+        hours < 0 ||
+        hours > 24
+      ) {
+        console.error(
+          "Invalid attendance hours:",
+          {
+            employeeUuid,
+            hours: employee.hours,
+          }
+        );
+
+        return errorResponse(
+          `Invalid working hours for employee ${assignedEmployee.employee_id ?? employeeUuid}.`
+        );
+      }
+
+      // Normalize optional attendance fields.
+      const checkIn = isString(employee.checkIn)
+        ? employee.checkIn
+        : "";
+
+      const checkOut = isString(employee.checkOut)
+        ? employee.checkOut
+        : "";
+
+      const workMode = isString(employee.workMode)
+        ? employee.workMode
+        : "";
+
+      // Verify employee ID when supplied.
+      if (
+        employee.employeeId &&
+        String(employee.employeeId) !==
+          String(assignedEmployee.employee_id ?? "")
+      ) {
+        return errorResponse(
+          `Employee ID does not match the assigned team for employee ${employeeUuid}.`
+        );
+      }
+
+      // Use employee identity from the database.
+      const employeeName =
+        [
+          assignedEmployee.first_name,
+          assignedEmployee.last_name,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .trim() || "Employee";
+
+      normalizedEmployees.push({
+        employeeUuid: assignedEmployee.id,
+        employeeId: String(
+          assignedEmployee.employee_id ?? ""
+        ),
+        employee: employeeName,
+
+        // Use the selected report date.
+        date: attendanceDate,
+
+        checkIn,
+        checkOut,
+        hours,
+        workMode,
+        status: employee.status,
+        remarks,
+      });
+    }
+
+    // 8. Calculate attendance summary.
     const summary = {
-      total: employees.length,
-      present: employees.filter(
+      total: normalizedEmployees.length,
+
+      present: normalizedEmployees.filter(
         (employee) => employee.status === "Present"
       ).length,
-      absent: employees.filter(
+
+      absent: normalizedEmployees.filter(
         (employee) => employee.status === "Absent"
       ).length,
-      wfh: employees.filter(
+
+      wfh: normalizedEmployees.filter(
         (employee) => employee.status === "WFH"
       ).length,
-      leave: employees.filter(
+
+      leave: normalizedEmployees.filter(
         (employee) => employee.status === "On Leave"
+      ).length,
+
+      pending: normalizedEmployees.filter(
+        (employee) => employee.status === "Pending"
       ).length,
     };
 
-    // 9. Check whether a report already exists
+    // 9. Check for an existing report.
     const {
-      data: existingReports,
+      data: existingReport,
       error: existingError,
     } = await admin
       .from("daily_attendance_reports")
       .select("id, status")
       .eq("manager_employee_id", manager.id)
       .eq("attendance_date", attendanceDate)
-      .limit(1);
+      .maybeSingle();
 
     if (existingError) {
       console.error(
-        "PREVIOUS ATTENDANCE REPORT LOOKUP FAILED:",
-        {
-          message: existingError.message,
-          code: existingError.code,
-          details: existingError.details,
-          hint: existingError.hint,
-          managerId: manager.id,
-          attendanceDate,
-        }
+        "Previous attendance report lookup failed:",
+        existingError
       );
 
       return errorResponse(
@@ -335,22 +637,6 @@ export async function POST(request: NextRequest) {
         500
       );
     }
-
-    // IMPORTANT:
-    // limit(1) returns an array.
-    // An empty array is truthy in JavaScript.
-    // Therefore, check the first record instead.
-    const existingReport =
-      existingReports?.[0] ?? null;
-
-    console.log(
-      "DAILY ATTENDANCE DUPLICATE CHECK:",
-      {
-        managerId: manager.id,
-        attendanceDate,
-        existingReport,
-      }
-    );
 
     if (existingReport) {
       return NextResponse.json(
@@ -364,48 +650,52 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 10. Insert daily attendance report
-    const { data: report, error: insertError } =
-      await admin
-        .from("daily_attendance_reports")
-        .insert({
-          manager_employee_id: manager.id,
-          manager_user_id: user.id,
-          attendance_date: attendanceDate,
-          total_employees: summary.total,
-          present_count: summary.present,
-          absent_count: summary.absent,
-          wfh_count: summary.wfh,
-          leave_count: summary.leave,
-          employee_details: employees,
-          status: "submitted",
-          submitted_at: new Date().toISOString(),
-        })
-        .select("*")
-        .single();
+    // 10. Save daily attendance report.
+    const now = new Date().toISOString();
+
+    const {
+      data: report,
+      error: insertError,
+    } = await admin
+      .from("daily_attendance_reports")
+      .insert({
+        manager_employee_id: manager.id,
+        manager_user_id: userId,
+        attendance_date: attendanceDate,
+        total_employees: summary.total,
+        present_count: summary.present,
+        absent_count: summary.absent,
+        wfh_count: summary.wfh,
+        leave_count: summary.leave,
+        employee_details: normalizedEmployees,
+        status: "submitted",
+        submitted_at: now,
+      })
+      .select("*")
+      .single();
 
     if (insertError || !report) {
       console.error(
         "Daily attendance insert failed:",
-        {
-          message: insertError?.message,
-          code: insertError?.code,
-          details: insertError?.details,
-          hint: insertError?.hint,
-        }
+        insertError
       );
 
+      if (insertError?.code === "23505") {
+        return errorResponse(
+          "This daily attendance report has already been submitted.",
+          409
+        );
+      }
+
       return errorResponse(
-        insertError?.code === "23505"
-          ? "This daily attendance report has already been submitted."
-          : "Unable to save daily attendance report.",
-        insertError?.code === "23505" ? 409 : 500
+        "Unable to save daily attendance report.",
+        500
       );
     }
 
-    // 11. Find HR and CEO notification recipients
+    // 11. Find HR and CEO recipients.
     const {
-      data: recipients,
+      data: hrUsers,
       error: recipientError,
     } = await admin
       .from("profiles")
@@ -430,13 +720,16 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const recipientIds = [
-      ...new Set(
-        (recipients ?? [])
-          .map((profile) => profile.id)
-          .filter(Boolean)
-      ),
-    ];
+    const recipientIds: string[] = Array.from(
+      new Set<string>(
+        (hrUsers ?? [])
+          .map((profile: { id: string }) => profile.id)
+          .filter(
+            (id: string): id is string =>
+              typeof id === "string" && id.length > 0
+          )
+      )
+    );
 
     if (recipientIds.length === 0) {
       return NextResponse.json({
@@ -451,9 +744,9 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // 12. Create HR and CEO notifications
+    // 12. Create notifications for HR and CEO.
     const notifications = recipientIds.map(
-      (recipientId) => ({
+      (recipientId: string) => ({
         recipient_user_id: recipientId,
         employee_id: manager.id,
         title: "Daily Attendance Report Submitted",
@@ -461,10 +754,11 @@ export async function POST(request: NextRequest) {
           `${managerName} submitted the daily attendance report for ${attendanceDate}. ` +
           `Total: ${summary.total}, Present: ${summary.present}, ` +
           `Absent: ${summary.absent}, WFH: ${summary.wfh}, ` +
-          `On Leave: ${summary.leave}. Report ID: ${report.id}`,
+          `On Leave: ${summary.leave}, Pending: ${summary.pending}. ` +
+          `Report ID: ${report.id}`,
         type: "attendance",
         is_read: false,
-        created_at: new Date().toISOString(),
+        created_at: now,
       })
     );
 
@@ -477,27 +771,22 @@ export async function POST(request: NextRequest) {
     if (notificationError) {
       console.error(
         "Daily attendance notification insert failed:",
-        {
-          message: notificationError.message,
-          code: notificationError.code,
-          details: notificationError.details,
-          hint: notificationError.hint,
-        }
+        notificationError
       );
 
       return NextResponse.json({
         success: true,
         message:
-          "Attendance report saved successfully.",
+          "Attendance report saved successfully, but notifications could not be created.",
         report,
         summary,
         notificationSent: false,
         notificationWarning:
-          "Report was saved, but notification creation failed. Check the notifications table schema.",
+          "The report is saved, but notification creation failed. Please check the notifications table schema.",
       });
     }
 
-    // 13. Return success
+    // 13. Return success.
     return NextResponse.json({
       success: true,
       message:
@@ -507,10 +796,9 @@ export async function POST(request: NextRequest) {
       notificationSent: true,
       notificationsSent: recipientIds.length,
     });
-
   } catch (error) {
     console.error(
-      "Daily attendance API error:",
+      "Daily attendance POST error:",
       error
     );
 

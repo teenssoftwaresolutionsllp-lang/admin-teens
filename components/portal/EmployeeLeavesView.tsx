@@ -728,7 +728,7 @@ export default function EmployeeLeavesView({
       setSupportingDocument(null);
 
       setSuccessMsg(
-        "Leave application successfully submitted to HR for approval."
+        "Leave application successfully submitted to Reporting Manager for approval."
       );
 
       setFormData({
