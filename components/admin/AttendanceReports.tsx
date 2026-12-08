@@ -694,9 +694,49 @@ export default function AttendanceReports({
     ).length,
   };
 
+
   // Monthly attendance rows and totals
   const monthlyRows = monthlyFilteredEmployees.map((employee) => {
     const results = getEmployeeMonthResults(employee);
+
+    let lop = 0;
+
+    // Count only employed dates up to today.
+    const payableCalendarDays = results.filter(
+      (result) =>
+        result.status !== "Not Employed" &&
+        result.status !== "Future"
+    ).length;
+
+    results.forEach((result) => {
+      switch (result.status) {
+        case "Absent":
+          lop += 1;
+          break;
+
+        case "Half Day":
+          lop += 0.5;
+          break;
+
+        case "Approved Leave": {
+          const leaves = getEmployeeLeaves(employee.id, result.date);
+
+          if (leaves.length === 1) {
+            const leave = leaves[0];
+
+            // CL, SL, ML and PL are treated as paid leave.
+            if (!isEligibleLeaveType(leave)) {
+              lop += leave.is_half_day ? 0.5 : 1;
+            }
+          }
+
+          break;
+        }
+
+        default:
+          break;
+      }
+    });
 
     const totals = {
       present: results.filter(
@@ -722,10 +762,18 @@ export default function AttendanceReports({
       weekend: results.filter(
         (result) => result.status === "Weekend"
       ).length,
+
+      totalDaysToPay: Math.max(
+        0,
+        payableCalendarDays - lop
+      ),
+
+      lop,
     };
 
     return { employee, results, totals };
   });
+
 
   const statusClass = (status: ReportStatus) => {
     switch (status) {
@@ -752,17 +800,23 @@ export default function AttendanceReports({
 
   const summaryColumnWidth = 64;
 
+
   const summaryColumns = [
-    { key: "present", label: "Present" },
-    { key: "halfDay", label: "Half" },
-    { key: "absent", label: "Absent" },
-    { key: "leave", label: "Leave" },
-    { key: "holiday", label: "Holiday" },
-    { key: "weekend", label: "Weekend" },
+    { key: "present", label: "Present", width: 64 },
+    { key: "halfDay", label: "Half", width: 64 },
+    { key: "absent", label: "Absent", width: 64 },
+    { key: "leave", label: "Leave", width: 64 },
+    { key: "holiday", label: "Holiday", width: 64 },
+    { key: "weekend", label: "Weekend", width: 72 },
+    { key: "totalDaysToPay", label: "Total Days to Pay", width: 112 },
+    { key: "lop", label: "LOP", width: 64 },
   ] as const;
 
   const getSummaryRight = (index: number) =>
-    (summaryColumns.length - index - 1) * summaryColumnWidth;
+    summaryColumns
+      .slice(index + 1)
+      .reduce((total, column) => total + column.width, 0);
+
 
   const clearMonthlyFilters = () => {
     setSearch("");
@@ -1214,8 +1268,8 @@ export default function AttendanceReports({
                         key={column.key}
                         style={{
                           right: `${getSummaryRight(index)}px`,
-                          width: `${summaryColumnWidth}px`,
-                          minWidth: `${summaryColumnWidth}px`,
+                          width: `${column.width}px`,
+                          minWidth: `${column.width}px`,
                         }}
                         className="sticky z-40 bg-gray-100 px-2 py-3 text-center font-semibold shadow-[-1px_0_0_#e5e7eb]"
                       >
@@ -1314,21 +1368,26 @@ export default function AttendanceReports({
                           key={column.key}
                           style={{
                             right: `${getSummaryRight(index)}px`,
-                            width: `${summaryColumnWidth}px`,
-                            minWidth: `${summaryColumnWidth}px`,
+                            width: `${column.width}px`,
+                            minWidth: `${column.width}px`,
                           }}
                           className="sticky z-20 bg-white px-2 py-2 text-center shadow-[-1px_0_0_#e5e7eb]"
                         >
                           <span
                             className={
-                              column.key === "absent"
+                              column.key === "absent" || column.key === "lop"
                                 ? "font-bold text-red-700"
-                                : column.key === "present"
+                                : column.key === "present" ||
+                                    column.key === "totalDaysToPay"
                                   ? "font-bold text-green-700"
                                   : "font-semibold text-gray-600"
                             }
                           >
-                            {totals[column.key]}
+                            {Number(totals[column.key]).toFixed(
+                              column.key === "lop" || column.key === "totalDaysToPay"
+                                ? 1
+                                : 0
+                            )}
                           </span>
                         </td>
                       ))}
@@ -1338,7 +1397,7 @@ export default function AttendanceReports({
                   {monthlyRows.length === 0 && (
                     <tr>
                       <td
-                        colSpan={monthDates(selectedMonth).length + 7}
+                        colSpan={monthDates(selectedMonth).length + 9}
                         className="px-4 py-12 text-center text-sm text-gray-500"
                       >
                         No employees found for this month.

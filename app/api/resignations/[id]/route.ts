@@ -10,6 +10,7 @@ type ReviewRequestBody = {
   noticePeriodUnit?: unknown;
   rejectionReason?: unknown;
   temporaryLoginDays?: unknown;
+  hrResignationRemark?: unknown;
 };
 
 export async function PATCH(
@@ -51,6 +52,7 @@ export async function PATCH(
     }
 
     const { id } = await params;
+
     const uuidPattern =
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -90,6 +92,7 @@ export async function PATCH(
       noticePeriodValue,
       noticePeriodUnit,
       rejectionReason,
+      hrResignationRemark,
       temporaryLoginDays: rawTemporaryLoginDays,
     } = body;
 
@@ -104,6 +107,24 @@ export async function PATCH(
     }
 
     const decision = status as ReviewDecision;
+
+    // HR remark is mandatory for both approval and rejection.
+    if (
+      typeof hrResignationRemark !== "string" ||
+      !hrResignationRemark.trim()
+    ) {
+      return NextResponse.json(
+        { error: "HR resignation remark is required." },
+        { status: 400 }
+      );
+    }
+
+    if (hrResignationRemark.trim().length > 2000) {
+      return NextResponse.json(
+        { error: "HR resignation remark cannot exceed 2000 characters." },
+        { status: 400 }
+      );
+    }
 
     if (decision === "rejected") {
       if (
@@ -186,6 +207,8 @@ export async function PATCH(
 
     const admin = await createAdminClient();
 
+    // The 8-parameter RPC saves the HR remark and performs the
+    // existing approval/rejection operation transactionally.
     const { data, error } = await admin.rpc(
       "review_resignation_request",
       {
@@ -199,6 +222,7 @@ export async function PATCH(
             ? (rejectionReason as string).trim()
             : null,
         p_temporary_login_days: temporaryLoginDays,
+        p_hr_resignation_remark: hrResignationRemark.trim(),
       }
     );
 
@@ -220,7 +244,8 @@ export async function PATCH(
         message.includes("must be days or months") ||
         message.includes("Temporary login access") ||
         message.includes("rejection reason is required") ||
-        message.includes("Invalid resignation decision")
+        message.includes("Invalid resignation decision") ||
+        message.includes("HR resignation remark")
       ) {
         return NextResponse.json({ error: message }, { status: 400 });
       }
@@ -231,6 +256,7 @@ export async function PATCH(
       );
     }
 
+    // Load the employee for notification.
     const { data: resignation, error: resignationError } = await admin
       .from("resignation_requests")
       .select("employee_id")

@@ -4,9 +4,7 @@ import {
   ChevronRight,
   UserRound,
   ArrowLeft,
-  Users,
   AlertCircle,
-  Sparkles,
 } from "lucide-react";
 import { redirect } from "next/navigation";
 import type { UserRole } from "@/lib/types";
@@ -72,6 +70,20 @@ export default async function AddEmployeePage({
     redirect("/dashboard");
   }
 
+  // Current date in India (IST), formatted as YYYY-MM-DD.
+  const indiaDateParts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+
+  const indiaToday = [
+    indiaDateParts.find((part) => part.type === "year")?.value,
+    indiaDateParts.find((part) => part.type === "month")?.value,
+    indiaDateParts.find((part) => part.type === "day")?.value,
+  ].join("-");
+
   // ---------------------------------------------------------
   // 2. Load candidates moved to Add Employee
   // ---------------------------------------------------------
@@ -121,12 +133,25 @@ export default async function AddEmployeePage({
     throw new Error("Unable to load the Add Employee queue.");
   }
 
-  const eligibleCandidates = (queueData || []).filter(
-    (item) =>
+  const eligibleCandidates = (queueData || []).filter((item) => {
+    const conversionEligible =
       item.conversion_status !== "processing" &&
       item.conversion_status !== "completed" &&
-      !item.employee_record_id
-  );
+      !item.employee_record_id;
+
+    // Keep candidates without a joining date.
+    if (!item.joining_date) {
+      return conversionEligible;
+    }
+
+    // Hide candidates from Add Employee after their joining date
+    // has passed, using the India calendar date.
+    const joiningDate = String(item.joining_date).slice(0, 10);
+
+    const joiningDateNotPassed = joiningDate >= indiaToday;
+
+    return conversionEligible && joiningDateNotPassed;
+  });
 
   const candidateIds = eligibleCandidates.map((c) => c.id);
 
@@ -645,13 +670,13 @@ export default async function AddEmployeePage({
             Dashboard
           </Link>
           <ChevronRight className="h-3.5 w-3.5" />
-          <Link href="/dashboard/employees/add" className="hover:text-indigo-600 transition">
+          {/* <Link href="/dashboard/employees/add" className="hover:text-indigo-600 transition">
             Add Employee Queue
           </Link>
           <ChevronRight className="h-3.5 w-3.5" />
           <span className="text-slate-900 font-bold truncate max-w-[200px]">
             {candidateFullName}
-          </span>
+          </span> */}
         </nav>
 
         <Link

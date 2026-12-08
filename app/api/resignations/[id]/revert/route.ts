@@ -1,4 +1,3 @@
-
 import { NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase-server";
 
@@ -9,10 +8,10 @@ type RevertBody = {
   reason?: unknown;
   revertRequestId?: unknown;
   rejectionReason?: unknown;
+  hrResignationRemark?: unknown;
 };
 
-const uuidPattern =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function getIndiaDate(): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -120,6 +119,29 @@ export async function PATCH(
         );
       }
 
+      if (typeof body.hrResignationRemark !== "string") {
+        return NextResponse.json(
+          { error: "HR review remark is required." },
+          { status: 400 }
+        );
+      }
+
+      const hrResignationRemark = body.hrResignationRemark.trim();
+
+      if (!hrResignationRemark) {
+        return NextResponse.json(
+          { error: "Please provide an HR review remark." },
+          { status: 400 }
+        );
+      }
+
+      if (hrResignationRemark.length > 2000) {
+        return NextResponse.json(
+          { error: "HR review remark cannot exceed 2000 characters." },
+          { status: 400 }
+        );
+      }
+
       // The URL ID is the original resignation ID.
       // The database review function needs the reversal request ID.
       if (
@@ -205,8 +227,8 @@ export async function PATCH(
           p_revert_request_id: body.revertRequestId,
           p_reviewer_id: user.id,
           p_decision: action === "approve" ? "approved" : "rejected",
-          p_rejection_reason:
-            action === "reject" ? rejectionReason : null,
+          p_rejection_reason: action === "reject" ? rejectionReason : null,
+          p_hr_resignation_remark: hrResignationRemark,
         }
       );
 
@@ -299,8 +321,8 @@ export async function PATCH(
                 ? "Resignation Reversal Approved"
                 : "Resignation Reversal Rejected",
               message: approved
-                ? "Your resignation reversal request has been approved."
-                : `Your resignation reversal request has been rejected.${rejectionReason ? ` Reason: ${rejectionReason}` : ""}`,
+                ? `Your resignation reversal request has been approved. HR remark: ${hrResignationRemark}`
+                : `Your resignation reversal request has been rejected. Reason: ${rejectionReason}. HR remark: ${hrResignationRemark}`,
               type: "resignation",
               is_read: false,
             });

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import OnboardingLinkAction from "@/components/admin/OnboardingLinkAction";
 import RequestOnboardingCorrectionsAction from "@/components/admin/RequestOnboardingCorrectionsAction";
 import ResendOnboardingCorrectionLinkAction from "@/components/admin/ResendOnboardingCorrectionLinkAction";
+import ResendExpiredOnboardingLinkAction from "@/components/admin/ResendExpiredOnboardingLinkAction";
 import {
   UserRound,
   MapPin,
@@ -12,7 +13,6 @@ import {
   Fingerprint,
   GraduationCap,
   Briefcase,
-  Users,
   FileText,
   IdCard,
   CreditCard,
@@ -119,7 +119,6 @@ const tabs = [
   { id: "identity", label: "Identity", icon: Fingerprint },
   { id: "education", label: "Education", icon: GraduationCap },
   { id: "employment", label: "Previous Employment", icon: Briefcase },
-  { id: "emergency", label: "Emergency Contacts", icon: Users },
   { id: "documents", label: "Documents", icon: FileText },
 ];
 
@@ -171,6 +170,13 @@ const sectionDocuments: Record<string, string[]> = {
 };
 
 function label(value: string) {
+  if (value === "panNumber" || value === "pan_number") {
+    return "PAN";
+  }
+  if (value === "uanNumber" || value === "uan_number") {
+    return "PF UAN";
+  }
+
   return value
     .replace(/([A-Z])/g, " $1")
     .replace(/_/g, " ")
@@ -1085,6 +1091,81 @@ function Section({
   );
 }
 
+function getPreviousEmploymentMonths(
+  startValue: unknown,
+  endValue: unknown
+): number | null {
+  const parseDate = (value: unknown) => {
+    if (!value) return null;
+
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(
+      String(value).slice(0, 10)
+    );
+
+    if (!match) return null;
+
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+
+    const date = new Date(Date.UTC(year, month - 1, day));
+
+    if (
+      date.getUTCFullYear() !== year ||
+      date.getUTCMonth() !== month - 1 ||
+      date.getUTCDate() !== day
+    ) {
+      return null;
+    }
+
+    return { year, month, day, date };
+  };
+
+  const start = parseDate(startValue);
+  const end = parseDate(endValue);
+
+  if (!start || !end || end.date < start.date) {
+    return null;
+  }
+
+  let months =
+    (end.year - start.year) * 12 +
+    (end.month - start.month);
+
+  if (end.day < start.day) {
+    months--;
+  }
+
+  return Math.max(0, months);
+}
+
+function formatPreviousEmploymentExperience(
+  months: number | null
+): string {
+  if (months === null) return "Dates unavailable";
+
+  if (months === 0) return "Less than 1 Month";
+
+  const years = Math.floor(months / 12);
+  const remainingMonths = months % 12;
+
+  const parts: string[] = [];
+
+  if (years > 0) {
+    parts.push(`${years} ${years === 1 ? "Year" : "Years"}`);
+  }
+
+  if (remainingMonths > 0) {
+    parts.push(
+      `${remainingMonths} ${
+        remainingMonths === 1 ? "Month" : "Months"
+      }`
+    );
+  }
+
+  return parts.join(" ");
+}
+
 function EmploymentSection({ data }: { data: unknown }) {
   const details = isObject(data) ? data : {};
 
@@ -1094,6 +1175,48 @@ function EmploymentSection({ data }: { data: unknown }) {
   const employmentHistory = Array.isArray(historyValue)
     ? historyValue.filter(isObject)
     : [];
+
+    const totalPreviousExperienceMonths = employmentHistory.reduce(
+    (total, item) => {
+      const startDate =
+        item.employmentStartDate ??
+        item.employment_start_date ??
+        item.startDate ??
+        item.start_date;
+
+      const endDate =
+        item.employmentEndDate ??
+        item.employment_end_date ??
+        item.endDate ??
+        item.end_date;
+
+      const months = getPreviousEmploymentMonths(
+        startDate,
+        endDate
+      );
+
+      return months === null ? total : total + months;
+    },
+    0
+  );
+
+  const hasValidEmploymentPeriod = employmentHistory.some((item) => {
+    const startDate =
+      item.employmentStartDate ??
+      item.employment_start_date ??
+      item.startDate ??
+      item.start_date;
+
+    const endDate =
+      item.employmentEndDate ??
+      item.employment_end_date ??
+      item.endDate ??
+      item.end_date;
+
+    return (
+      getPreviousEmploymentMonths(startDate, endDate) !== null
+    );
+  });
 
   const uanNumber =
     details.uanNumber ?? details.uan_number;
@@ -1115,7 +1238,7 @@ function EmploymentSection({ data }: { data: unknown }) {
     <section className="space-y-4">
       <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
         <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-          UAN Number
+          PF-UAN
         </p>
         <p className="mt-1 text-sm font-semibold text-slate-900">
           {display(uanNumber)}
@@ -1123,6 +1246,23 @@ function EmploymentSection({ data }: { data: unknown }) {
       </div>
 
       <div className="space-y-3">
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-4">
+          <p className="text-xs font-semibold uppercase tracking-wide text-indigo-700">
+            Total Previous Work Experience
+          </p>
+
+          <p className="mt-2 text-2xl font-bold text-indigo-800">
+            {formatPreviousEmploymentExperience(
+              hasValidEmploymentPeriod
+                ? totalPreviousExperienceMonths
+                : 0
+            )}
+          </p>
+
+          <p className="mt-1 text-xs text-indigo-600">
+            Combined experience across all previous employers.
+          </p>
+        </div>
         <div>
           <h3 className="text-sm font-bold text-slate-900">
             Employment History
@@ -1215,7 +1355,7 @@ function EmploymentSection({ data }: { data: unknown }) {
                   </p>
                 </div>
 
-                <div className="grid gap-4 p-4 sm:grid-cols-2">
+                <div className="grid gap-4 p-4 sm:grid-cols-3">
                   <div>
                     <p className="text-xs font-medium text-slate-500">
                       Employment Start Date
@@ -1231,6 +1371,20 @@ function EmploymentSection({ data }: { data: unknown }) {
                     </p>
                     <p className="mt-1 text-sm font-semibold text-slate-800">
                       {formatDate(endDate)}
+                    </p>
+                  </div>
+
+                  <div>
+                    <p className="text-xs font-medium text-indigo-600">
+                      Experience at This Company
+                    </p>
+                    <p className="mt-1 text-sm font-bold text-indigo-700">
+                      {formatPreviousEmploymentExperience(
+                        getPreviousEmploymentMonths(
+                          startDate,
+                          endDate
+                        )
+                      )}
                     </p>
                   </div>
                 </div>
@@ -1652,6 +1806,19 @@ export default function AddEmployeeWorkspace({
   const [employmentReviewError, setEmploymentReviewError] = useState("");
   const [employmentCandidateInstructions, setEmploymentCandidateInstructions] = useState("");
 
+  const [hrExperienceYears, setHrExperienceYears] = useState(
+    String(candidate.total_experience_years ?? 0)
+  );
+
+  const [hrExperienceMonths, setHrExperienceMonths] = useState(
+    String(candidate.total_experience_months ?? 0)
+  );
+
+  const [hrExperienceBusy, setHrExperienceBusy] = useState(false);
+  const [hrExperienceError, setHrExperienceError] = useState("");
+  const [hrExperienceSuccess, setHrExperienceSuccess] = useState("");
+  const [isEditingHrExperience, setIsEditingHrExperience] = useState(false);
+
 
   type SectionKey =
     | "personal"
@@ -1786,11 +1953,101 @@ export default function AddEmployeeWorkspace({
   }
 };
 
+  const handleSaveHrExperience = async () => {
+    if (verificationCompleted || hrExperienceBusy) return;
+
+    const years = Number(hrExperienceYears);
+    const months = Number(hrExperienceMonths);
+
+    if (
+      hrExperienceYears.trim() === "" ||
+      !Number.isInteger(years) ||
+      years < 0 ||
+      years > 50
+    ) {
+      setHrExperienceError("Enter valid experience years (0–50).");
+      return;
+    }
+
+    if (
+      hrExperienceMonths.trim() === "" ||
+      !Number.isInteger(months) ||
+      months < 0 ||
+      months > 11
+    ) {
+      setHrExperienceError("Enter valid experience months (0–11).");
+      return;
+    }
+
+    setHrExperienceBusy(true);
+    setHrExperienceError("");
+    setHrExperienceSuccess("");
+
+    try {
+      const response = await fetch(
+        `/api/joining/${candidateId}/experience`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            total_experience_years: years,
+            total_experience_months: months,
+          }),
+        }
+      );
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(
+          result.error || "Unable to update HR-declared experience."
+        );
+      }
+
+      setHrExperienceYears(
+        String(result.candidate.total_experience_years)
+      );
+
+      setHrExperienceMonths(
+        String(result.candidate.total_experience_months)
+      );
+
+      setHrExperienceSuccess(
+        "HR-declared experience updated successfully."
+      );
+
+      setIsEditingHrExperience(false);
+
+      router.refresh();
+    } catch (error) {
+      setHrExperienceError(
+        error instanceof Error
+          ? error.message
+          : "An unexpected error occurred."
+      );
+    } finally {
+      setHrExperienceBusy(false);
+    }
+  };
+
   const handleEmploymentReview = async (
     decision: "verify" | "correction_required"
   ) => {
 
     if (verificationCompleted) return;
+
+    // Prevent employment verification if experience does not match.
+    if (decision === "verify" && (!hasExperienceData || !experienceMatches))
+    {
+      setEmploymentReviewError(
+        !hasExperienceData
+          ? "Cannot verify employment because previous employment dates are unavailable."
+          : `Cannot verify employment because HR-declared and calculated experience differ by ${experienceDifferenceMonths} months.`
+      );
+      return;
+    }
     if (!submission?.id) {
       setEmploymentReviewError("No active onboarding submission found.");
       return;
@@ -2172,6 +2429,9 @@ export default function AddEmployeeWorkspace({
     candidate.total_experience_months ?? 0
   );
 
+  const hrDeclaredExperienceMonths = Number(hrExperienceYears) * 12 + Number(hrExperienceMonths);
+
+
   const isFresher =
     experienceLevel === "fresher" ||
     (experienceLevel !== "experienced" &&
@@ -2227,7 +2487,6 @@ export default function AddEmployeeWorkspace({
     title: string
   ) => {
     const config = sectionVerificationConfig[section];
-
     return (
       <SectionVerificationPanel
         title={title}
@@ -2263,14 +2522,19 @@ export default function AddEmployeeWorkspace({
     "experience_document",
     "relieving_letter",
     "previous_joining_letter",
+
     "payslip_1",
     "payslip_2",
     "payslip_3",
     "payslip_4",
     "payslip_5",
     "payslip_6",
+
     "salary_hike_letter",
     "appraisal_letter",
+
+    "form_16",
+    "bank_statement",
   ];
 
   const docsFor = (types: string[]) =>
@@ -2289,6 +2553,103 @@ export default function AddEmployeeWorkspace({
   const employmentRecords = Array.isArray(employmentHistoryValue)
     ? employmentHistoryValue.filter(isObject)
     : [];
+
+
+  const candidateEmploymentPeriods = employmentRecords
+    .map((record) => {
+      const startValue =
+        record.employmentStartDate ??
+        record.employment_start_date ??
+        record.startDate ??
+        record.start_date;
+
+      const endValue =
+        record.employmentEndDate ??
+        record.employment_end_date ??
+        record.endDate ??
+        record.end_date;
+
+      const start = new Date(String(startValue ?? ""));
+      const end = new Date(String(endValue ?? ""));
+
+      if (
+        !startValue ||
+        !endValue ||
+        Number.isNaN(start.getTime()) ||
+        Number.isNaN(end.getTime()) ||
+        end < start
+      ) {
+        return null;
+      }
+
+      return {
+        start: Date.UTC(
+          start.getUTCFullYear(),
+          start.getUTCMonth(),
+          start.getUTCDate()
+        ),
+        end: Date.UTC(
+          end.getUTCFullYear(),
+          end.getUTCMonth(),
+          end.getUTCDate()
+        ),
+      };
+    })
+    .filter(
+      (
+        period
+      ): period is { start: number; end: number } =>
+        period !== null
+    )
+    .sort((a, b) => a.start - b.start);
+
+  const mergedEmploymentPeriods: {
+    start: number;
+    end: number;
+  }[] = [];
+
+  candidateEmploymentPeriods.forEach((period) => {
+    const last =
+      mergedEmploymentPeriods[
+        mergedEmploymentPeriods.length - 1
+      ];
+
+    if (last && period.start <= last.end) {
+      last.end = Math.max(last.end, period.end);
+    } else {
+      mergedEmploymentPeriods.push({ ...period });
+    }
+  });
+
+  const calculatedPreviousExperienceMonths =
+    mergedEmploymentPeriods.reduce((total, period) => {
+      const start = new Date(period.start);
+      const end = new Date(period.end);
+
+      let months =
+        (end.getUTCFullYear() - start.getUTCFullYear()) * 12 +
+        (end.getUTCMonth() - start.getUTCMonth());
+
+      if (end.getUTCDate() < start.getUTCDate()) {
+        months--;
+      }
+
+      return total + Math.max(0, months);
+    }, 0);
+
+  const experienceDifferenceMonths = Math.abs(
+    hrDeclaredExperienceMonths -
+      calculatedPreviousExperienceMonths
+  );
+
+  const hasExperienceData =
+    candidateEmploymentPeriods.length > 0;
+
+  const experienceMatches =
+    hasExperienceData &&
+    experienceDifferenceMonths === 0;
+
+
 
   const employerEndTimestamp = (record: Record<string, unknown>) => {
     const value =
@@ -2400,20 +2761,53 @@ export default function AddEmployeeWorkspace({
             ? (personal as Record<string, unknown>)
             : {};
 
+        // Use the exact field names submitted by CandidateOnboardingForm.
+        // Arrange personal details in the required display order.
+        const personalDisplayDetails = {
+          nameAsPerAadhaar:
+            personalDetails.nameAsPerAadhaar ??
+            personalDetails.fullNameAsPerAadhaar ??
+            personalDetails.fullNameAsPerAadhaarCard ??
+            personalDetails.aadhaarName ??
+            "Not provided",
+
+          gender: personalDetails.gender ?? "Not provided",
+
+          dateOfBirth: personalDetails.dateOfBirth ?? "Not provided",
+
+          age: calculateAge(personalDetails.dateOfBirth),
+
+          maritalStatus: personalDetails.maritalStatus ?? "Not provided",
+
+          bloodGroup: personalDetails.bloodGroup ?? "Not provided",
+
+          fatherFullName: personalDetails.fatherFullName ?? "Not provided",
+
+          motherFullName: personalDetails.motherFullName ?? "Not provided",
+
+          nomineeFullName: personalDetails.nomineeFullName ?? "Not provided",
+
+          emergencyContacts: Array.isArray(emergency) ? emergency : [],
+        };
+
+        const aadhaarName = String(
+          personalDisplayDetails.nameAsPerAadhaar
+        );
+
         return (
           <div className="space-y-5">
             <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
                 <div className="flex items-center gap-2 text-slate-400">
                   <UserRound className="h-4 w-4" />
-                  <span className="text-xs font-medium">Full Name</span>
+                  <span className="text-xs font-medium">Name as per Aadhaar</span>
                 </div>
                 <p className="mt-2 break-words text-sm font-bold text-slate-800">
-                  {fullName || "Not provided"}
+                  {aadhaarName}
                 </p>
               </div>
 
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+              {/* <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
                 <div className="flex items-center gap-2 text-slate-400">
                   <CalendarDays className="h-4 w-4" />
                   <span className="text-xs font-medium">Age</span>
@@ -2421,7 +2815,7 @@ export default function AddEmployeeWorkspace({
                 <p className="mt-2 text-sm font-bold text-slate-800">
                   {calculateAge(personalDetails.dateOfBirth)}
                 </p>
-              </div>
+              </div> */}
 
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
                 <div className="flex items-center gap-2 text-slate-400">
@@ -2445,14 +2839,20 @@ export default function AddEmployeeWorkspace({
             </div>
 
             <Section
-              title="Personal details"
-              data={personal}
+              title="Personal & Emergency Details"
+              data={personalDisplayDetails}
               documents={docsFor(sectionDocuments.personal)}
               documentFieldMap={{
                 passportPhoto: "passport_photo",
               }}
             />
-             {renderSectionVerification("personal", "Personal Details")}
+
+            {renderSectionVerification(
+              "personal",
+              "Personal & Emergency Details"
+            )}
+
+            {/* {renderSectionVerification("personal", "Personal Details")} */}
           </div>
         );
       }
@@ -2494,12 +2894,65 @@ export default function AddEmployeeWorkspace({
         );
 
 
-      case "bank":
+      case "bank": {
+        const bankDetails =
+          bank && typeof bank === "object" && !Array.isArray(bank)
+            ? (bank as Record<string, unknown>)
+            : {};
+
+        const getBankValue = (...keys: string[]) => {
+          for (const key of keys) {
+            const value = bankDetails[key];
+            if (value !== null && value !== undefined && value !== "") {
+              return value;
+            }
+          }
+          return "Not provided";
+        };
+
+        const bankDisplayDetails: Record<string, unknown> = {
+          bankName: getBankValue("bankName", "bank_name"),
+          bankAccountNumber: getBankValue(
+            "bankAccountNumber",
+            "bank_account_number",
+            "accountNumber",
+            "account_number"
+          ),
+          fullNameAsPerBankProof: getBankValue(
+            "fullNameAsPerBankProof",
+            "full_name_as_per_bank_proof",
+            "nameAsPerBankProof",
+            "name_as_per_bank_proof",
+            "accountHolderFullName",
+            "account_holder_full_name",
+            "accountHolderName",
+            "account_holder_name",
+            "accountName",
+            "account_name",
+            "nameAsPerBank",
+            "name_as_per_bank"
+          ),
+          ifscCode: getBankValue("ifscCode", "ifsc_code", "bankIfsc", "bank_ifsc"),
+        };
+
+        const knownBankKeys = new Set([
+          "bankName", "bank_name", "bankAccountNumber", "bank_account_number",
+          "accountNumber", "account_number", "fullNameAsPerBankProof",
+          "full_name_as_per_bank_proof", "nameAsPerBankProof", "name_as_per_bank_proof",
+          "accountHolderFullName", "account_holder_full_name", "accountHolderName", "account_holder_name",
+          "accountName", "account_name", "nameAsPerBank", "name_as_per_bank",
+          "ifscCode", "ifsc_code", "bankIfsc", "bank_ifsc",
+        ]);
+
+        for (const [key, value] of Object.entries(bankDetails)) {
+          if (!knownBankKeys.has(key)) bankDisplayDetails[key] = value;
+        }
+
         return (
           <div className="space-y-5">
             <Section
               title="Bank details"
-              data={bank}
+              data={bankDisplayDetails}
               documents={docsFor(sectionDocuments.bank)}
               documentFieldMap={{
                 bankAccountNumber: "bank_account_proof",
@@ -2508,6 +2961,7 @@ export default function AddEmployeeWorkspace({
             {renderSectionVerification("bank", "Bank Details")}
           </div>
         );
+      }
 
       case "identity":
         return (
@@ -2698,6 +3152,179 @@ export default function AddEmployeeWorkspace({
                         : "Pending Verification"}
                   </span>
                 </div>
+                <div className="mt-4 rounded-xl border border-slate-200 bg-white p-4">
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Experience Comparison
+                  </h3>
+
+                  <p className="mt-1 text-xs text-slate-500">
+                    Compare employee-submitted employment history with HR-declared experience.
+                  </p>
+
+                  <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    {/* Employee Experience - READ ONLY */}
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                      <p className="text-xs font-semibold text-slate-500">
+                        Employee Experience
+                      </p>
+                      <p className="mt-2 text-lg font-bold text-slate-900">
+                        {hasExperienceData
+                          ? formatPreviousEmploymentExperience(
+                              calculatedPreviousExperienceMonths
+                            )
+                          : "Dates unavailable"}
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        Based on employment dates submitted by the employee.
+                      </p>
+                    </div>
+
+                    {/* HR Experience */}
+                    <div className="rounded-lg border border-indigo-200 bg-indigo-50 p-3">
+                      <p className="text-xs font-semibold text-indigo-700">
+                        HR Declared Experience
+                      </p>
+
+                      {!isEditingHrExperience ? (
+                        <>
+                          <p className="mt-2 text-lg font-bold text-slate-900">
+                            {formatPreviousEmploymentExperience(
+                              hrDeclaredExperienceMonths
+                            )}
+                          </p>
+
+                          {hasExperienceData && !experienceMatches && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsEditingHrExperience(true);
+                                setHrExperienceError("");
+                                setHrExperienceSuccess("");
+                              }}
+                              disabled={verificationCompleted}
+                              className="mt-3 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              Change HR Experience
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <div className="mt-3 grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="mb-1 block text-xs text-slate-600">
+                                Years
+                              </label>
+                              <input
+                                type="number"
+                                min="0"
+                                max="50"
+                                value={hrExperienceYears}
+                                onChange={(event) => {
+                                  setHrExperienceYears(event.target.value);
+                                  setHrExperienceError("");
+                                }}
+                                disabled={verificationCompleted || hrExperienceBusy}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900 outline-none focus:border-indigo-500 disabled:bg-slate-100"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="mb-1 block text-xs text-slate-600">
+                                Months
+                              </label>
+                              <input
+                                type="number"
+                                min="0"
+                                max="11"
+                                value={hrExperienceMonths}
+                                onChange={(event) => {
+                                  setHrExperienceMonths(event.target.value);
+                                  setHrExperienceError("");
+                                }}
+                                disabled={verificationCompleted || hrExperienceBusy}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900 outline-none focus:border-indigo-500 disabled:bg-slate-100"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="mt-3 flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={handleSaveHrExperience}
+                              disabled={verificationCompleted || hrExperienceBusy}
+                              className="rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {hrExperienceBusy ? "Saving..." : "Save Experience"}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setHrExperienceYears(
+                                  String(candidate.total_experience_years ?? 0)
+                                );
+                                setHrExperienceMonths(
+                                  String(candidate.total_experience_months ?? 0)
+                                );
+                                setIsEditingHrExperience(false);
+                                setHrExperienceError("");
+                                setHrExperienceSuccess("");
+                              }}
+                              disabled={hrExperienceBusy}
+                              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </>
+                      )}
+
+                      {hrExperienceError && (
+                        <p className="mt-2 text-xs font-medium text-red-600">
+                          {hrExperienceError}
+                        </p>
+                      )}
+
+                      {hrExperienceSuccess && (
+                        <p className="mt-2 text-xs font-medium text-green-700">
+                          {hrExperienceSuccess}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Difference */}
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                      <p className="text-xs font-semibold text-slate-500">
+                        Difference
+                      </p>
+                      <p className="mt-2 text-lg font-bold text-slate-900">
+                        {hasExperienceData
+                          ? formatPreviousEmploymentExperience(
+                              experienceDifferenceMonths
+                            )
+                          : "-"}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-3">
+                    {!hasExperienceData ? (
+                      <p className="rounded-lg bg-amber-50 p-3 text-xs font-semibold text-amber-700">
+                        Unable to compare: employee employment dates are unavailable.
+                      </p>
+                    ) : experienceMatches ? (
+                      <p className="rounded-lg bg-green-50 p-3 text-xs font-semibold text-green-700">
+                        Experience Match: HR declared experience matches employee-submitted employment history.
+                      </p>
+                    ) : (
+                      <p className="rounded-lg bg-amber-50 p-3 text-xs font-semibold text-amber-700">
+                        Experience Mismatch: HR declared and employee-submitted experience differ by{" "}
+                        {experienceDifferenceMonths} months.
+                      </p>
+                    )}
+                  </div>
+                </div>
 
                 {submission?.employment_review_notes && (
                   <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
@@ -2773,16 +3400,17 @@ export default function AddEmployeeWorkspace({
                     )}
 
                     <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        disabled={verificationCompleted || employmentReviewBusy}
-                        onClick={() => handleEmploymentReview("verify")}
-                        className="inline-flex items-center gap-2 rounded-lg bg-green-600 px-4 py-2 text-sm font-semibold text-white hover:bg-green-700 disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        <CheckCircle2 className="h-4 w-4" />
-                        {employmentReviewBusy ? "Saving..." : "Verify Employment"}
-                      </button>
-
+                      {hasExperienceData && experienceMatches && (
+                        <button
+                          type="button"
+                          disabled={verificationCompleted || employmentReviewBusy}
+                          onClick={() => handleEmploymentReview("verify")}
+                          className="inline-flex items-center gap-2 rounded-lg bg-green-600 px-4 py-2 text-sm font-semibold text-white hover:bg-green-700 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="h-4 w-4" />
+                          {employmentReviewBusy ? "Saving..." : "Verify Employment"}
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={
@@ -2811,21 +3439,6 @@ export default function AddEmployeeWorkspace({
               </section>
             </div>
           );
-
-        case "emergency":
-        return (
-          <div className="space-y-5">
-            <Section
-              title="Emergency contacts"
-              data={{
-                contacts: Array.isArray(emergency)
-                  ? emergency
-                  : [],
-              }}
-            />
-            {renderSectionVerification("emergency", "Emergency Contacts")}
-          </div>
-        );
 
       case "documents":
         return (
@@ -2861,6 +3474,7 @@ export default function AddEmployeeWorkspace({
         return null;
     }
   };
+
 
   const verifiedDocuments = documents.filter((document) =>
     ["verified", "approved", "accepted"].includes(
@@ -2915,13 +3529,6 @@ export default function AddEmployeeWorkspace({
       exists: isObject(education),
       status: sectionVerificationConfig.education.status,
       reviewedAt: sectionVerificationConfig.education.reviewedAt,
-    },
-    {
-      key: "emergency",
-      title: "Emergency contacts",
-      exists: Array.isArray(emergency) && emergency.length > 0,
-      status: sectionVerificationConfig.emergency.status,
-      reviewedAt: sectionVerificationConfig.emergency.reviewedAt,
     },
     ...(!isFresher
       ? [
@@ -3494,11 +4101,13 @@ export default function AddEmployeeWorkspace({
                     {fullName || "Candidate"}
                   </h2>
 
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-700">
-                    <Clock className="h-3.5 w-3.5" />
-                    {statusText[onboardingStatus] ||
-                      statusLabel(onboardingStatus)}
-                  </span>
+                  {!verificationCompleted && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-700">
+                      <Clock className="h-3.5 w-3.5" />
+                      {statusText[onboardingStatus] ||
+                        statusLabel(onboardingStatus)}
+                    </span>
+                  )}
 
                   {verificationCompleted && (
                     <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">
@@ -3657,6 +4266,329 @@ export default function AddEmployeeWorkspace({
         </div>
       </section>
 
+      {/* Onboarding workflow actions */}
+
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="mb-4">
+          <h3 className="text-sm font-bold text-slate-900">
+            Onboarding Workflow
+          </h3>
+          <p className="mt-1 text-xs text-slate-500">
+            Manage onboarding communication and the next joining steps.
+          </p>
+        </div>
+
+        <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4">
+          <h3 className="text-sm font-semibold text-slate-900">
+            HR Verification
+          </h3>
+
+          <p className="mt-1 text-sm text-slate-600">
+            This permanently records HR verification completion and locks further
+            onboarding review actions. Make sure all applicable sections and
+            documents have been verified.
+          </p>
+
+          {verificationCompleted ? (
+            <div className="mt-3 space-y-3">
+              <div className="rounded-lg bg-green-50 p-3 text-sm text-green-700">
+                HR verification completed
+                {verificationCompletedAt && (
+                  <span>
+                    {" "}on {new Date(verificationCompletedAt).toLocaleString()}
+                  </span>
+                )}
+              </div>
+
+              {verificationReopeningError && (
+                <p className="text-sm text-red-600">
+                  {verificationReopeningError}
+                </p>
+              )}
+
+              <button
+                type="button"
+                onClick={handleReopenVerification}
+                disabled={verificationReopening}
+                className="rounded-lg border border-amber-300 bg-white px-4 py-2 text-sm font-semibold text-amber-800 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {verificationReopening
+                  ? "Reopening Verification..."
+                  : "Reopen HR Verification"}
+              </button>
+              <p className="text-xs text-slate-500">
+                Reopening unlocks HR review and allows a fresh onboarding submission. The accepted offer, joining letter, and previous submission history remain preserved.
+              </p>
+            </div>
+          ) : (
+            <>
+              {verificationCompletionError && (
+                <p className="mt-2 text-sm text-red-600">
+                  {verificationCompletionError}
+                </p>
+              )}
+
+              <button
+                type="button"
+                onClick={handleCompleteVerification}
+                disabled={
+                  verificationCompleting ||
+                  overallVerificationProgress !== 100 ||
+                  !joiningLetterReady
+                }
+                className="mt-3 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {verificationCompleting
+                  ? "Completing Verification..."
+                  : "Complete HR Verification"}
+              </button>
+            </>
+          )}
+        </div>
+
+
+
+        <div className="grid gap-3 md:grid-cols-2">
+          {/* Onboarding link */}
+
+          {!verificationCompleted && (
+          <>
+            <div className="rounded-xl border border-slate-200 p-4">
+              <div className="flex items-start gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-700">
+                  <FileText className="h-4 w-4" />
+                </div>
+
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-bold text-slate-800">
+                    Onboarding Link
+                  </p>
+                  <p className="mt-1 text-[11px] leading-4 text-slate-500">
+                    Prepare or send the onboarding link to the candidate.
+                  </p>
+                </div>
+              </div>
+
+              <div className="mt-4">
+                {acceptedOfferValid ? (
+                  <div className="space-y-3">
+                    <OnboardingLinkAction
+                      candidateId={candidateId}
+                      onboardingStatus={onboardingStatus}
+                      hasSubmission={hasSubmission}
+                      verificationCompleted={verificationCompleted}
+                    />
+
+                    {["link_sent", "in_progress"].includes(onboardingStatus) && (
+                      <ResendExpiredOnboardingLinkAction
+                        candidateId={candidateId}
+                        verificationCompleted={verificationCompleted}
+                      />
+                    )}
+                  </div>
+                ) : (
+                  <p className="rounded-lg bg-amber-50 p-3 text-[11px] text-amber-700">
+                    Verify the accepted offer before preparing or sending an
+                    onboarding link.
+                  </p>
+                )}
+              </div>
+            </div>
+            {/* Request corrections */}
+            <div className="rounded-xl border border-slate-200 p-4">
+              <div className="flex items-start gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
+                  <AlertCircle className="h-4 w-4" />
+                </div>
+
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-bold text-slate-800">
+                    Candidate Corrections
+                  </p>
+                  <p className="mt-1 text-[11px] leading-4 text-slate-500">
+                    Request corrections when submitted information needs changes.
+                  </p>
+                </div>
+              </div>
+
+              <div className="mt-4">
+                {acceptedOfferValid &&
+                (onboardingStatus === "submitted" ||
+                  (onboardingStatus === "correction_required" && !hasSubmission)) ? (
+                  <RequestOnboardingCorrectionsAction
+                    candidateId={candidateId}
+                    verificationCompleted={verificationCompleted}
+                  />
+                ) : acceptedOfferValid &&
+                  onboardingStatus === "correction_required" &&
+                  hasSubmission ? (
+                  <ResendOnboardingCorrectionLinkAction
+                    candidateId={candidateId}
+                    verificationCompleted={verificationCompleted}
+                  />
+                ) : (
+                  <p className="rounded-lg bg-slate-50 p-3 text-[11px] text-slate-500">
+                    Correction actions are available when the candidate&apos;s
+                    onboarding status allows them.
+                  </p>
+                )}
+              </div>
+            </div>
+          </>)}
+
+          {/* Joining Letter */}
+
+          {canSendJoiningLetter && (
+            <div className="rounded-xl border border-slate-200 p-4 md:col-span-2">
+              <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700">
+                    <FileCheck className="h-4 w-4" />
+                  </div>
+
+                  <div>
+                    <p className="text-xs font-bold text-slate-800">
+                      Joining Letter
+                    </p>
+                    <p className="mt-1 text-[11px] leading-4 text-slate-500">
+                      Generate the official joining letter after HR verification
+                      is completed.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="shrink-0">
+                  {candidate.joining_letter_sent_at ||
+                  String(candidate.joining_letter_send_status ?? "").toLowerCase() ===
+                    "sent" ? (
+                    <span className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800">
+                      <CheckCircle2 className="h-4 w-4" />
+                      Joining Letter Sent
+                    </span>
+                  ) : String(
+                      candidate.joining_letter_send_status ?? ""
+                    ).toLowerCase() === "sending" ? (
+                    <span className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs font-semibold text-blue-800">
+                      <Clock className="h-4 w-4" />
+                      Joining Letter is being sent
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!joiningLetterReady || !verificationCompleted}
+                      onClick={() => {
+                        setJoiningLetterError("");
+                        setJoiningLetterModalOpen(true);
+                      }}
+                      className={`inline-flex items-center gap-2 rounded-lg border px-4 py-2.5 text-xs font-semibold transition ${
+                        joiningLetterReady && verificationCompleted
+                          ? "border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                          : "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400"
+                      }`}
+                      title={
+                        joiningLetterReady && verificationCompleted
+                          ? "Prepare and send the Joining Letter"
+                          : "Complete HR verification first"
+                      }
+                    >
+                      {joiningLetterReady && verificationCompleted ? (
+                        <FileCheck className="h-4 w-4" />
+                      ) : (
+                        <Lock className="h-4 w-4" />
+                      )}
+                      Send Joining Letter
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {!verificationCompleted && (
+                <p className="mt-3 rounded-lg bg-amber-50 p-3 text-[11px] text-amber-800">
+                  Complete HR verification before generating the Joining Letter.
+                  Current verification progress: {overallVerificationProgress}%.
+                </p>
+              )}
+
+              {joiningLetterSuccess && (
+                <p className="mt-3 rounded-lg bg-emerald-50 p-3 text-xs text-emerald-700">
+                  {joiningLetterSuccess}
+                </p>
+              )}
+
+              {joiningLetterError && (
+                <p className="mt-3 rounded-lg bg-red-50 p-3 text-xs text-red-700">
+                  {joiningLetterError}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Employee conversion */}
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 md:col-span-2">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-200 text-slate-500">
+                  <Lock className="h-4 w-4" />
+                </div>
+
+                <div>
+                  <p className="text-xs font-bold text-slate-700">
+                    Employee Conversion
+                  </p>
+                  <p className="mt-1 text-[11px] leading-4 text-slate-500">
+                    Employee creation and portal access will be handled through
+                    the separate secure conversion workflow.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={!canConvertEmployee}
+                onClick={() => {
+                  setConversionError("");
+                  setConversionModalOpen(true);
+                }}
+                title={
+                  canConvertEmployee
+                    ? "Review and confirm employee conversion."
+                    : "Complete onboarding verification and successfully send the joining letter before conversion."
+                }
+                className={`inline-flex items-center justify-center gap-2 rounded-lg border px-4 py-2.5 text-xs font-semibold transition ${
+                  canConvertEmployee
+                    ? "border-indigo-600 bg-white text-indigo-700 hover:bg-indigo-50"
+                    : "cursor-not-allowed border-slate-200 bg-white text-slate-400"
+                }`}
+              >
+                Review & Convert Employee
+                {!canConvertEmployee && <Lock className="h-3.5 w-3.5" />}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Current onboarding status */}
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              Current onboarding status
+            </p>
+            <p className="mt-1 text-xs font-semibold text-slate-800">
+              {verificationCompleted
+                ? "HR Verified"
+                : statusText[onboardingStatus] || statusLabel(onboardingStatus)}
+            </p>
+          </div>
+
+          {submission && (
+            <span className="rounded-full bg-slate-100 px-3 py-1.5 text-[10px] font-semibold text-slate-600">
+              Submission Version {submission.version}
+            </span>
+          )}
+        </div>
+      </section>
       {/* Main workspace navigation */}
 
       <section>
@@ -4492,315 +5424,6 @@ export default function AddEmployeeWorkspace({
         )}
       </section>
 
-      {/* Onboarding workflow actions */}
-
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="mb-4">
-          <h3 className="text-sm font-bold text-slate-900">
-            Onboarding Workflow
-          </h3>
-          <p className="mt-1 text-xs text-slate-500">
-            Manage onboarding communication and the next joining steps.
-          </p>
-        </div>
-
-        <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4">
-          <h3 className="text-sm font-semibold text-slate-900">
-            HR Verification
-          </h3>
-
-          <p className="mt-1 text-sm text-slate-600">
-            This permanently records HR verification completion and locks further
-            onboarding review actions. Make sure all applicable sections and
-            documents have been verified.
-          </p>
-
-          {verificationCompleted ? (
-            <div className="mt-3 space-y-3">
-              <div className="rounded-lg bg-green-50 p-3 text-sm text-green-700">
-                HR verification completed
-                {verificationCompletedAt && (
-                  <span>
-                    {" "}on {new Date(verificationCompletedAt).toLocaleString()}
-                  </span>
-                )}
-              </div>
-
-              {verificationReopeningError && (
-                <p className="text-sm text-red-600">
-                  {verificationReopeningError}
-                </p>
-              )}
-
-              <button
-                type="button"
-                onClick={handleReopenVerification}
-                disabled={verificationReopening}
-                className="rounded-lg border border-amber-300 bg-white px-4 py-2 text-sm font-semibold text-amber-800 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {verificationReopening
-                  ? "Reopening Verification..."
-                  : "Reopen HR Verification"}
-              </button>
-              <p className="text-xs text-slate-500">
-                Reopening unlocks HR review and allows a fresh onboarding submission. The accepted offer, joining letter, and previous submission history remain preserved.
-              </p>
-            </div>
-          ) : (
-            <>
-              {verificationCompletionError && (
-                <p className="mt-2 text-sm text-red-600">
-                  {verificationCompletionError}
-                </p>
-              )}
-
-              <button
-                type="button"
-                onClick={handleCompleteVerification}
-                disabled={
-                  verificationCompleting ||
-                  overallVerificationProgress !== 100 ||
-                  !joiningLetterReady
-                }
-                className="mt-3 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {verificationCompleting
-                  ? "Completing Verification..."
-                  : "Complete HR Verification"}
-              </button>
-            </>
-          )}
-        </div>
-
-
-
-        <div className="grid gap-3 md:grid-cols-2">
-          {/* Onboarding link */}
-
-          <div className="rounded-xl border border-slate-200 p-4">
-            <div className="flex items-start gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-700">
-                <FileText className="h-4 w-4" />
-              </div>
-
-              <div className="min-w-0 flex-1">
-                <p className="text-xs font-bold text-slate-800">
-                  Onboarding Link
-                </p>
-                <p className="mt-1 text-[11px] leading-4 text-slate-500">
-                  Prepare or send the onboarding link to the candidate.
-                </p>
-              </div>
-            </div>
-
-            <div className="mt-4">
-              {acceptedOfferValid ? (
-                <OnboardingLinkAction
-                  candidateId={candidateId}
-                  onboardingStatus={onboardingStatus}
-                  hasSubmission={hasSubmission}
-                  verificationCompleted={verificationCompleted}
-                />
-              ) : (
-                <p className="rounded-lg bg-amber-50 p-3 text-[11px] text-amber-700">
-                  Verify the accepted offer before preparing or sending an
-                  onboarding link.
-                </p>
-              )}
-            </div>
-          </div>
-
-          {/* Request corrections */}
-
-          <div className="rounded-xl border border-slate-200 p-4">
-            <div className="flex items-start gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
-                <AlertCircle className="h-4 w-4" />
-              </div>
-
-              <div className="min-w-0 flex-1">
-                <p className="text-xs font-bold text-slate-800">
-                  Candidate Corrections
-                </p>
-                <p className="mt-1 text-[11px] leading-4 text-slate-500">
-                  Request corrections when submitted information needs changes.
-                </p>
-              </div>
-            </div>
-
-            <div className="mt-4">
-              {acceptedOfferValid && onboardingStatus === "submitted" ? (
-                <RequestOnboardingCorrectionsAction
-                  candidateId={candidateId}
-                  verificationCompleted={verificationCompleted}
-                />
-              ) : acceptedOfferValid &&
-                onboardingStatus === "correction_required" ? (
-                <ResendOnboardingCorrectionLinkAction
-                  candidateId={candidateId}
-                  verificationCompleted={verificationCompleted}
-                />
-              ) : (
-                <p className="rounded-lg bg-slate-50 p-3 text-[11px] text-slate-500">
-                  Correction actions are available when the candidate&ands;s
-                  onboarding status allows them.
-                </p>
-              )}
-            </div>
-          </div>
-
-          {/* Joining Letter */}
-
-          {canSendJoiningLetter && (
-            <div className="rounded-xl border border-slate-200 p-4 md:col-span-2">
-              <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex items-start gap-3">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700">
-                    <FileCheck className="h-4 w-4" />
-                  </div>
-
-                  <div>
-                    <p className="text-xs font-bold text-slate-800">
-                      Joining Letter
-                    </p>
-                    <p className="mt-1 text-[11px] leading-4 text-slate-500">
-                      Generate the official joining letter after HR verification
-                      is completed.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="shrink-0">
-                  {candidate.joining_letter_sent_at ||
-                  String(candidate.joining_letter_send_status ?? "").toLowerCase() ===
-                    "sent" ? (
-                    <span className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800">
-                      <CheckCircle2 className="h-4 w-4" />
-                      Joining Letter Sent
-                    </span>
-                  ) : String(
-                      candidate.joining_letter_send_status ?? ""
-                    ).toLowerCase() === "sending" ? (
-                    <span className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs font-semibold text-blue-800">
-                      <Clock className="h-4 w-4" />
-                      Joining Letter is being sent
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={!joiningLetterReady || !verificationCompleted}
-                      onClick={() => {
-                        setJoiningLetterError("");
-                        setJoiningLetterModalOpen(true);
-                      }}
-                      className={`inline-flex items-center gap-2 rounded-lg border px-4 py-2.5 text-xs font-semibold transition ${
-                        joiningLetterReady && verificationCompleted
-                          ? "border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
-                          : "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400"
-                      }`}
-                      title={
-                        joiningLetterReady && verificationCompleted
-                          ? "Prepare and send the Joining Letter"
-                          : "Complete HR verification first"
-                      }
-                    >
-                      {joiningLetterReady && verificationCompleted ? (
-                        <FileCheck className="h-4 w-4" />
-                      ) : (
-                        <Lock className="h-4 w-4" />
-                      )}
-                      Send Joining Letter
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {!verificationCompleted && (
-                <p className="mt-3 rounded-lg bg-amber-50 p-3 text-[11px] text-amber-800">
-                  Complete HR verification before generating the Joining Letter.
-                  Current verification progress: {overallVerificationProgress}%.
-                </p>
-              )}
-
-              {joiningLetterSuccess && (
-                <p className="mt-3 rounded-lg bg-emerald-50 p-3 text-xs text-emerald-700">
-                  {joiningLetterSuccess}
-                </p>
-              )}
-
-              {joiningLetterError && (
-                <p className="mt-3 rounded-lg bg-red-50 p-3 text-xs text-red-700">
-                  {joiningLetterError}
-                </p>
-              )}
-            </div>
-          )}
-
-          {/* Employee conversion */}
-
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 md:col-span-2">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-start gap-3">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-200 text-slate-500">
-                  <Lock className="h-4 w-4" />
-                </div>
-
-                <div>
-                  <p className="text-xs font-bold text-slate-700">
-                    Employee Conversion
-                  </p>
-                  <p className="mt-1 text-[11px] leading-4 text-slate-500">
-                    Employee creation and portal access will be handled through
-                    the separate secure conversion workflow.
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                disabled={!canConvertEmployee}
-                onClick={() => {
-                  setConversionError("");
-                  setConversionModalOpen(true);
-                }}
-                title={
-                  canConvertEmployee
-                    ? "Review and confirm employee conversion."
-                    : "Complete onboarding verification and successfully send the joining letter before conversion."
-                }
-                className={`inline-flex items-center justify-center gap-2 rounded-lg border px-4 py-2.5 text-xs font-semibold transition ${
-                  canConvertEmployee
-                    ? "border-indigo-600 bg-white text-indigo-700 hover:bg-indigo-50"
-                    : "cursor-not-allowed border-slate-200 bg-white text-slate-400"
-                }`}
-              >
-                Review & Convert Employee
-                {!canConvertEmployee && <Lock className="h-3.5 w-3.5" />}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Current onboarding status */}
-
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
-          <div>
-            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-              Current onboarding status
-            </p>
-            <p className="mt-1 text-xs font-semibold text-slate-800">
-              {statusText[onboardingStatus] || statusLabel(onboardingStatus)}
-            </p>
-          </div>
-
-          {submission && (
-            <span className="rounded-full bg-slate-100 px-3 py-1.5 text-[10px] font-semibold text-slate-600">
-              Submission Version {submission.version}
-            </span>
-          )}
-        </div>
-      </section>
-
       {/* Joining Letter modal */}
 
       {joiningLetterModalOpen &&
@@ -5019,7 +5642,7 @@ export default function AddEmployeeWorkspace({
         </div>
       )}
 
-            {conversionResult && (
+      {conversionResult && (
         <div
           className={`mb-4 rounded-xl border p-4 ${
             conversionResult.emailSent

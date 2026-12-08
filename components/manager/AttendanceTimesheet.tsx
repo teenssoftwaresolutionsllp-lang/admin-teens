@@ -51,14 +51,21 @@ type Attendance = {
   shiftStartTime?: string;
   shiftEndTime?: string;
 };
+type EmployeeSubmissionStatus = {
+  employeeUuid: string;
+  employeeId: string;
+  submittedDates: string[];
+};
 
 type DailyStatus =
   | "Present"
   | "Absent"
   | "WFH"
   | "On Leave"
+  | "Not Checked In"
   | "Raise Ticket to Employee"
   | "Raise Ticket to HR";
+
 
 type DailyAttendanceRow = {
   employeeUuid: string;
@@ -71,7 +78,9 @@ type DailyAttendanceRow = {
   workMode: string;
   status: DailyStatus;
   timesheetStatus: "Submitted" | "Not Submitted";
+  remarks: string;
 };
+
 
 type Timesheet = {
   id: string;
@@ -375,6 +384,8 @@ export default function AttendanceTimesheet() {
 
   const [attendance, setAttendance] = useState<Attendance[]>([]);
   const [timesheets, setTimesheets] = useState<Timesheet[]>([]);
+  const [employeeStatuses, setEmployeeStatuses] =
+  useState<EmployeeSubmissionStatus[]>([]);
   const [tickets, setTickets] = useState<CorrectionTicket[]>([]);
 
   const [loadingAttendance, setLoadingAttendance] = useState(false);
@@ -419,6 +430,19 @@ export default function AttendanceTimesheet() {
   const refresh = useCallback(() => {
     setRefreshKey((value) => value + 1);
   }, []);
+
+  // Refresh attendance and timesheets automatically.
+// This picks up employee timesheet submissions without requiring
+// the manager to reload the page manually.
+// useEffect(() => {
+//   const interval = window.setInterval(() => {
+//     if (document.visibilityState === "visible") {
+//       refresh();
+//     }
+//   }, 30000);
+
+//   return () => window.clearInterval(interval);
+// }, [refresh]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -492,24 +516,33 @@ export default function AttendanceTimesheet() {
           );
         }
 
-        setTimesheets(
-          (result.timesheets ?? []).map(normalizeTimesheet)
-        );
-      } catch (error) {
-        if (error instanceof Error && error.name === "AbortError") return;
+      setTimesheets(
+  (result.timesheets ?? []).map(normalizeTimesheet)
+);
 
-        setTimesheets([]);
-        setTimesheetError(
-          error instanceof Error
-            ? error.message
-            : "Unable to load timesheets."
-        );
-      } finally {
-        if (!controller.signal.aborted) {
-          setLoadingTimesheets(false);
-        }
-      }
-    }
+setTimesheets(
+  (result.timesheets ?? []).map(normalizeTimesheet)
+);
+
+setEmployeeStatuses(result.employeeStatuses ?? []);
+
+} catch (error) {
+  if (error instanceof Error && error.name === "AbortError") return;
+
+  setTimesheets([]);
+  setEmployeeStatuses([]);
+
+  setTimesheetError(
+    error instanceof Error
+      ? error.message
+      : "Unable to load timesheets."
+  );
+} finally {
+  if (!controller.signal.aborted) {
+    setLoadingTimesheets(false);
+  }
+}
+}
 
     loadTimesheets();
 
@@ -618,17 +651,44 @@ export default function AttendanceTimesheet() {
     return attendanceTimesheetMap.get(key) ?? [];
   }
 
-  function getSubmittedTimesheets(item: Attendance) {
-    return getAttendanceTimesheets(item).filter((entry) =>
-      isSubmitted(entry.status)
-    );
-  }
+function getSubmittedTimesheets(item: Attendance) {
+  return getAttendanceTimesheets(item).filter((entry) =>
+    isSubmitted(entry.status)
+  );
+}
 
-  function getTimesheetStatus(item: Attendance) {
-    return getSubmittedTimesheets(item).length > 0
-      ? "Submitted"
-      : "Not Submitted";
-  }
+function hasAttendanceLogs(item: Attendance) {
+  return (
+    Boolean(item.checkIn) &&
+    item.checkIn !== "-" &&
+    Boolean(item.checkOut) &&
+    item.checkOut !== "-"
+  );
+}
+
+function hasSubmittedTimesheet(item: Attendance) {
+  const employeeStatus = employeeStatuses.find(
+    (status) =>
+      status.employeeUuid === item.employeeUuid ||
+      status.employeeId === item.employeeId
+  );
+
+  const submittedForSelectedDate =
+    employeeStatus?.submittedDates?.some(
+      (date) => date.slice(0, 10) === item.date.slice(0, 10)
+    ) ?? false;
+
+  return (
+    getSubmittedTimesheets(item).length > 0 ||
+    submittedForSelectedDate
+  );
+}
+
+function getTimesheetStatus(item: Attendance) {
+  return hasAttendanceLogs(item) && hasSubmittedTimesheet(item)
+    ? "Submitted"
+    : "Pending";
+}
 
   function getTimesheetHours(item: Attendance) {
     return getSubmittedTimesheets(item).reduce(
@@ -637,77 +697,97 @@ export default function AttendanceTimesheet() {
     );
   }
 
-  function getDailyReportStatus(
-    item: Attendance,
-    timesheetStatus: "Submitted" | "Not Submitted"
-  ): DailyStatus {
-    if (isLeave(item)) return "On Leave";
 
-    const attendanceComplete =
-      hasTime(item.checkIn) && hasTime(item.checkOut);
+function getDailyReportStatus(
+  item: Attendance,
+  timesheetStatus: string
+) {
+  const attendanceComplete = hasAttendanceLogs(item);
+  const submitted = timesheetStatus === "Submitted";
 
-    const submitted = timesheetStatus === "Submitted";
+  // Preserve leave status
+  if (item.status?.toLowerCase().includes("leave")) {
+    return "On Leave";
+  }
 
-    if (attendanceComplete && submitted) {
-      return isWfh(item) ? "WFH" : "Present";
-    }
-
-    if (attendanceComplete && !submitted) {
-      return "Raise Ticket to Employee";
-    }
-
-    if (!attendanceComplete && submitted) {
-      return "Raise Ticket to HR";
-    }
-
+  // Neither attendance nor timesheet submitted
+  if (!attendanceComplete && !submitted) {
     return "Absent";
   }
 
-  const dailyAttendanceRows = useMemo<DailyAttendanceRow[]>(() => {
-    return attendance
-      .filter((item) => item.date === selectedDate)
-      .map((item) => {
-        const timesheetStatus = getSubmittedTimesheets(item).length
-          ? "Submitted"
-          : "Not Submitted";
+  // Only attendance or timesheet is completed
+  if (attendanceComplete !== submitted) {
+    return "Pending";
+  }
 
-        return {
-          employeeUuid: item.employeeUuid,
-          employeeId: item.employeeId,
-          employee: item.employee,
-          date: item.date,
-          checkIn: item.checkIn,
-          checkOut: item.checkOut,
-          hours: item.hours,
-          workMode: item.workMode || "-",
-          timesheetStatus,
-          status: getDailyReportStatus(item, timesheetStatus),
-        };
-      });
-  }, [attendance, selectedDate, timesheets, attendanceTimesheetMap]);
+  // Both attendance and timesheet completed
+  if (item.workMode?.toUpperCase() === "WFH") {
+    return "WFH";
+  }
 
-  const dailySummary = useMemo(
-    () => ({
-      total: dailyAttendanceRows.length,
+  return "Present";
+}
 
-      present: dailyAttendanceRows.filter(
-        (item) => item.status === "Present"
-      ).length,
 
-      absent: dailyAttendanceRows.filter(
-        (item) => item.status === "Absent"
-      ).length,
+const dailyAttendanceRows = useMemo<DailyAttendanceRow[]>(() => {
+  return attendance
+    .filter((item) => item.date === selectedDate)
+    .map((item) => {
+      const timesheetStatus = getSubmittedTimesheets(item).length
+        ? "Submitted"
+        : "Not Submitted";
 
-      wfh: dailyAttendanceRows.filter(
-        (item) => item.status === "WFH"
-      ).length,
+      return {
+        employeeUuid: item.employeeUuid,
+        employeeId: item.employeeId,
+        employee: item.employee,
+        date: item.date,
+        checkIn: item.checkIn || "",
+        checkOut: item.checkOut || "",
+        hours: Number(item.hours) || 0,
+        workMode: item.workMode || "-",
+        timesheetStatus,
+        status: getDailyReportStatus(item, timesheetStatus),
+        remarks: "",
+      };
+    });
+}, [
+  attendance,
+  selectedDate,
+  timesheets,
+  attendanceTimesheetMap,
+]);
 
-      leave: dailyAttendanceRows.filter(
-        (item) => item.status === "On Leave"
-      ).length,
-    }),
-    [dailyAttendanceRows]
-  );
+const dailySummary = useMemo(
+  () => ({
+    total: dailyAttendanceRows.length,
+
+    present: dailyAttendanceRows.filter(
+      (item) => item.status === "Present"
+    ).length,
+
+    absent: dailyAttendanceRows.filter(
+      (item) => item.status === "Absent"
+    ).length,
+
+    wfh: dailyAttendanceRows.filter(
+      (item) => item.status === "WFH"
+    ).length,
+
+    leave: dailyAttendanceRows.filter(
+      (item) => item.status === "On Leave"
+    ).length,
+
+    raiseTicketToEmployee: dailyAttendanceRows.filter(
+      (item) => item.status === "Raise Ticket to Employee"
+    ).length,
+
+    raiseTicketToHR: dailyAttendanceRows.filter(
+      (item) => item.status === "Raise Ticket to HR"
+    ).length,
+  }),
+  [dailyAttendanceRows]
+);
 
   const filteredDailyAttendance = useMemo(
     () =>
@@ -823,150 +903,215 @@ export default function AttendanceTimesheet() {
       );
   }, [attendance, timesheets, selectedDate, search]);
 
-  const presentCount = filteredAttendance.filter((item) =>
-    ["Present", "WFH"].includes(
-      getDailyReportStatus(item, getTimesheetStatus(item))
-    )
-  ).length;
+const presentCount = filteredAttendance.filter(
+  (item) =>
+    Boolean(item.checkIn) &&
+    item.checkIn !== "-"
+).length;
 
-  const absentCount = dailyAttendanceRows.filter(
-    (item) => item.status === "Absent"
-  ).length;
+ const absentCount = filteredAttendance.filter(
+  (item) => item.status === "Absent"
+).length;
 
-  const mismatchCount = reconciliation.filter(
-    (item) => item.result !== "Matched"
-  ).length;
+  // const mismatchCount = reconciliation.filter(
+  //   (item) => item.result !== "Matched"
+  // ).length;
 
-  async function raiseAttendanceTimesheetTicket(
-    item: Attendance,
-    ticketType:
-      | "timesheet_not_submitted"
-      | "attendance_missing"
-  ) {
-    const key = `${item.employeeUuid}-${ticketType}`;
+ 
+async function raiseAttendanceTimesheetTicket(
+  item: Attendance,
+  ticketType:
+    | "timesheet_not_submitted"
+    | "attendance_missing"
+) {
+  const key = `${item.employeeUuid}-${item.date}-${ticketType}`;
 
-    if (creatingTimesheetTicket) return;
+  if (creatingTimesheetTicket) return;
 
-    setCreatingTimesheetTicket(key);
-    setTimesheetTicketError("");
-    setTimesheetTicketMessage("");
+  setCreatingTimesheetTicket(key);
+  setTimesheetTicketError("");
+  setTimesheetTicketMessage("");
 
-    try {
-      const response = await fetch(
-        "/api/manager/attendance-timesheet-tickets",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            employeeId: item.employeeUuid,
-            attendanceDate: item.date,
-            ticketType,
-            attendanceHours: item.hours,
-            timesheetHours: getTimesheetHours(item),
-          }),
-        }
-      );
-
-      const result = await response.json();
-
-      if (!response.ok || !result.success) {
-        throw new Error(
-          result.error ||
-            "Unable to raise attendance/timesheet ticket."
-        );
+  try {
+    const response = await fetch(
+      "/api/manager/attendance-timesheet-tickets",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          employeeId: item.employeeUuid,
+          attendanceDate: item.date,
+          ticketType,
+          attendanceHours: Number(item.hours) || 0,
+          timesheetHours: Number(getTimesheetHours(item)) || 0,
+        }),
       }
+    );
 
-      setTimesheetTicketMessage(
-        ticketType === "timesheet_not_submitted"
-          ? `Ticket raised successfully for ${item.employee}. Employee notification sent.`
-          : `Ticket raised successfully for ${item.employee}. HR notification sent.`
-      );
+    const result = await response.json();
 
-      refresh();
-    } catch (error) {
-      setTimesheetTicketError(
-        error instanceof Error
-          ? error.message
-          : "Unable to raise ticket."
+    if (!response.ok || !result.success) {
+      throw new Error(
+        result.message ||
+          result.error ||
+          "Unable to raise attendance/timesheet ticket."
       );
-    } finally {
-      setCreatingTimesheetTicket(null);
     }
+
+    setTimesheetTicketMessage(
+      ticketType === "timesheet_not_submitted"
+        ? `Ticket raised successfully for ${item.employee}. Employee notification sent.`
+        : `Ticket raised successfully for ${item.employee}. HR notification sent.`
+    );
+
+    // Refresh team attendance and ticket information.
+    await refresh();
+
+  } catch (error) {
+    setTimesheetTicketError(
+      error instanceof Error
+        ? error.message
+        : "Unable to raise ticket."
+    );
+  } finally {
+    setCreatingTimesheetTicket(null);
+  }
+}
+
+
+
+async function submitDailyAttendanceToHR() {
+  if (dailyReportSubmitted || submittingDailyReport) {
+    return;
   }
 
-  async function submitDailyAttendanceToHR() {
-    if (dailyReportSubmitted || submittingDailyReport) return;
+  if (loadingAttendance || loadingTimesheets) {
+    setDailyReportError(
+      "Please wait until attendance and timesheets finish loading."
+    );
+    return;
+  }
 
-    if (loadingAttendance || loadingTimesheets) {
-      setDailyReportError(
-        "Please wait until attendance and timesheets finish loading."
-      );
-      return;
-    }
+  if (attendanceError || timesheetError) {
+    setDailyReportError(
+      [attendanceError, timesheetError]
+        .filter(Boolean)
+        .join(" ")
+    );
+    return;
+  }
 
-    if (attendanceError || timesheetError) {
-      setDailyReportError(
-        [attendanceError, timesheetError]
-          .filter(Boolean)
-          .join(" ")
-      );
-      return;
-    }
+  if (dailyAttendanceRows.length === 0) {
+    setDailyReportError(
+      "No team attendance records are available for this date."
+    );
+    return;
+  }
 
-    if (dailyAttendanceRows.length === 0) {
-      setDailyReportError(
-        "No team attendance records are available for this date."
-      );
-      return;
-    }
+  // Validate employee IDs before submitting.
+  const invalidEmployee = dailyAttendanceRows.find(
+    (employee) =>
+      !employee.employeeUuid ||
+      !employee.employeeId
+  );
 
-    setSubmittingDailyReport(true);
-    setDailyReportError("");
-    setDailyReportMessage("");
+  if (invalidEmployee) {
+    setDailyReportError(
+      `Employee ID is missing for ${invalidEmployee.employee || "an employee"}. Please refresh attendance data.`
+    );
+    return;
+  }
 
-    try {
-      const response = await fetch(
-        "/api/manager/daily-attendance",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            attendanceDate: selectedDate,
-            summary: dailySummary,
-            employees: dailyAttendanceRows,
-          }),
-        }
-      );
+  // Prevent duplicate employee records.
+  const employeeIds = dailyAttendanceRows.map(
+    (employee) => employee.employeeUuid
+  );
 
-      const result = await response.json();
+  if (new Set(employeeIds).size !== employeeIds.length) {
+    setDailyReportError(
+      "Duplicate employee records found. Please refresh attendance data."
+    );
+    return;
+  }
 
-      if (!response.ok || !result.success) {
-        throw new Error(
-          result.error ||
-            "Unable to submit daily attendance to HR."
-        );
+  setSubmittingDailyReport(true);
+  setDailyReportError("");
+  setDailyReportMessage("");
+
+  try {
+    const employees = dailyAttendanceRows.map((employee) => ({
+      employeeUuid: String(employee.employeeUuid).trim(),
+      employeeId: String(employee.employeeId).trim(),
+      employee: employee.employee || "",
+      date: selectedDate,
+      checkIn: employee.checkIn || "",
+      checkOut: employee.checkOut || "",
+      hours: Number(employee.hours) || 0,
+      workMode: employee.workMode || "",
+      status: employee.status,
+      remarks: employee.remarks || "",
+    }));
+
+    const response = await fetch(
+      "/api/manager/daily-attendance",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        cache: "no-store",
+        body: JSON.stringify({
+          attendanceDate: selectedDate,
+          employees,
+        }),
       }
+    );
 
+    const result = await response.json();
+
+    if (response.status === 409) {
       setDailyReportSubmitted(true);
       setSubmittedReportId(result.report?.id || "");
 
-      setDailyReportMessage(
-        "Daily attendance report successfully submitted to HR."
+      throw new Error(
+        result.error ||
+          "Daily attendance has already been submitted to HR."
       );
-    } catch (error) {
-      setDailyReportError(
-        error instanceof Error
-          ? error.message
-          : "Unable to submit daily attendance."
-      );
-    } finally {
-      setSubmittingDailyReport(false);
     }
+
+    if (!response.ok || !result.success) {
+      console.error(
+        "Daily attendance submission failed:",
+        result
+      );
+
+      throw new Error(
+        result.error ||
+          "Unable to submit daily attendance to HR."
+      );
+    }
+
+    setDailyReportSubmitted(true);
+    setSubmittedReportId(result.report?.id || "");
+
+    setDailyReportMessage(
+      result.notificationSent === false
+        ? "Attendance report saved, but HR notification was not sent."
+        : "Daily attendance report successfully submitted to HR."
+    );
+  } catch (error) {
+    setDailyReportError(
+      error instanceof Error
+        ? error.message
+        : "Unable to submit daily attendance."
+    );
+  } finally {
+    setSubmittingDailyReport(false);
   }
+}
+
 
   function openTicket(row: ReconciliationRow) {
     if (!row.attendance) {
@@ -1177,8 +1322,7 @@ export default function AttendanceTimesheet() {
           </div>
         )}
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <StatCard
+<div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">          <StatCard
             title="Assigned Team"
             value={
               loadingAttendance
@@ -1211,12 +1355,12 @@ export default function AttendanceTimesheet() {
             icon={<AlertCircle size={20} />}
           />
 
-          <StatCard
+          {/* <StatCard
             title="Mismatches"
             value={String(mismatchCount)}
             description="Missing or different records"
             icon={<GitCompareArrows size={20} />}
-          />
+          /> */}
         </div>
 
         <div className="flex flex-col gap-3 rounded-xl border border-gray-200 bg-white p-4 md:flex-row md:items-center md:justify-between">
@@ -1316,13 +1460,13 @@ export default function AttendanceTimesheet() {
                         "Employee",
                         "Employee ID",
                         "Date",
-                        "Clock In",
-                        "Clock Out",
-                        "Attendance Hours",
+                        "LogIn",
+                        "LogOut",
+                        "Total Hours",
                         "Timesheet Hours",
                         "Work Mode",
-                        "Attendance Status",
-                        "Timesheet Status",
+                        // "Attendance Status",
+                        " Status",
                         "Action",
                       ].map((label) => (
                         <th
@@ -1409,10 +1553,11 @@ export default function AttendanceTimesheet() {
                             {item.workMode || "-"}
                           </td>
 
-                          <td className="px-5 py-3">
+                          {/* <td className="px-5 py-3">
                             <div className="flex flex-col items-start gap-1">
-                              <StatusBadge status={item.status} />
-
+                              <StatusBadge
+                              status={getDailyReportStatus(item, timesheetStatus)}
+                            />
                               {item.isLate && (
                                 <span className="text-xs text-amber-600">
                                   Late check-in
@@ -1425,7 +1570,7 @@ export default function AttendanceTimesheet() {
                                 </span>
                               )}
                             </div>
-                          </td>
+                          </td> */}
 
                           <td className="px-5 py-3">
                             <div className="flex flex-col items-start gap-2">
@@ -1444,67 +1589,68 @@ export default function AttendanceTimesheet() {
                             </div>
                           </td>
 
-                          <td className="px-5 py-3">
-                            {ticketType === "timesheet_not_submitted" ? (
-                              <button
-                                type="button"
-                                disabled={
-                                  creatingTimesheetTicket !== null
-                                }
-                                onClick={() =>
-                                  raiseAttendanceTimesheetTicket(
-                                    item,
-                                    "timesheet_not_submitted"
-                                  )
-                                }
-                                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-amber-600 px-3 py-2 text-xs font-medium text-white hover:bg-amber-700 disabled:opacity-50"
-                              >
-                                {creatingTimesheetTicket === ticketKey ? (
-                                  <RefreshCw
-                                    size={14}
-                                    className="animate-spin"
-                                  />
-                                ) : (
-                                  <Send size={14} />
-                                )}
+    <td className="px-5 py-3">
+  {hasAttendanceLogs(item) && !hasSubmittedTimesheet(item) ? (
+    // Attendance completed, but timesheet not submitted
+    <button
+      type="button"
+      disabled={creatingTimesheetTicket !== null}
+      onClick={() =>
+        raiseAttendanceTimesheetTicket(
+          item,
+          "timesheet_not_submitted"
+        )
+      }
+      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-amber-600 px-3 py-2 text-xs font-medium text-white hover:bg-amber-700 disabled:opacity-50"
+    >
+      {creatingTimesheetTicket === ticketKey ? (
+        <RefreshCw
+          size={14}
+          className="animate-spin"
+        />
+      ) : (
+        <Send size={14} />
+      )}
 
-                                Raise Ticket to Employee
-                              </button>
-                            ) : ticketType === "attendance_missing" ? (
-                              <button
-                                type="button"
-                                disabled={
-                                  creatingTimesheetTicket !== null
-                                }
-                                onClick={() =>
-                                  raiseAttendanceTimesheetTicket(
-                                    item,
-                                    "attendance_missing"
-                                  )
-                                }
-                                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-                              >
-                                {creatingTimesheetTicket === ticketKey ? (
-                                  <RefreshCw
-                                    size={14}
-                                    className="animate-spin"
-                                  />
-                                ) : (
-                                  <Send size={14} />
-                                )}
+      Raise Ticket to Employee
+    </button>
+  ) : !hasAttendanceLogs(item) && hasSubmittedTimesheet(item) ? (
+    // Timesheet submitted, but attendance missing
+    <button
+      type="button"
+      disabled={creatingTimesheetTicket !== null}
+      onClick={() =>
+        raiseAttendanceTimesheetTicket(
+          item,
+          "attendance_missing"
+        )
+      }
+      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+    >
+      {creatingTimesheetTicket === ticketKey ? (
+        <RefreshCw
+          size={14}
+          className="animate-spin"
+        />
+      ) : (
+        <Send size={14} />
+      )}
 
-                                Raise Ticket to HR
-                              </button>
-                            ) : attendanceComplete && submitted ? (
-                              <span className="text-xs font-medium text-green-700">
-                                No Action Required
-                              </span>
-                            ) : (
-                              <span className="text-xs text-gray-400">
-                                No Action Required
-                              </span>
-                            )}
-                          </td>
+      Raise Ticket to HR
+    </button>
+  ) : hasAttendanceLogs(item) && hasSubmittedTimesheet(item) ? (
+    // Attendance and timesheet both completed
+    <CheckCircle2
+      size={20}
+      className="text-green-600"
+    />
+  ) : (
+    // Both attendance and timesheet missing
+    <span className="text-xs text-gray-400">
+      No Action Required
+    </span>
+  )}
+</td>
                         </tr>
                       );
                     })}
@@ -1869,12 +2015,12 @@ export default function AttendanceTimesheet() {
                               "S.No",
                               "Employee ID",
                               "Employee Name",
-                              "Check In",
-                              "Check Out",
+                              "Login",
+                              "Logout",
                               "Work Mode",
                               "Timesheet",
                               "Status",
-                              "Action",
+                              // "Action",
                             ].map((label) => (
                               <th
                                 key={label}
@@ -1889,21 +2035,18 @@ export default function AttendanceTimesheet() {
                         <tbody className="divide-y divide-gray-100">
                           {filteredDailyAttendance.map(
                             (item, index) => {
-                              const employeeAttendance =
-                                dailyEmployeeAttendance(item);
+                              // const employeeAttendance =
+                              //   dailyEmployeeAttendance(item);
+                              //   const ticketType =
+                              //     item.status === "Raise Ticket to Employee"
+                              //       ? "timesheet_not_submitted"
+                              //       : item.status === "Raise Ticket to HR"
+                              //         ? "attendance_missing"
+                              //         : null;
 
-                              const ticketType =
-                                item.status ===
-                                "Raise Ticket to Employee"
-                                  ? "timesheet_not_submitted"
-                                  : item.status ===
-                                      "Raise Ticket to HR"
-                                    ? "attendance_missing"
-                                    : null;
-
-                              const ticketKey = employeeAttendance
-                                ? `${employeeAttendance.employeeUuid}-${ticketType}`
-                                : "";
+                              // const ticketKey = employeeAttendance
+                              //   ? `${employeeAttendance.employeeUuid}-${ticketType}`
+                              //   : "";
 
                               return (
                                 <tr
@@ -1944,7 +2087,7 @@ export default function AttendanceTimesheet() {
                                     <StatusBadge status={item.status} />
                                   </td>
 
-                                  <td className="px-5 py-3">
+                                  {/* <td className="px-5 py-3">
                                     {ticketType &&
                                     employeeAttendance ? (
                                       <button
@@ -1990,7 +2133,7 @@ export default function AttendanceTimesheet() {
                                         -
                                       </span>
                                     )}
-                                  </td>
+                                  </td> */}
                                 </tr>
                               );
                             }

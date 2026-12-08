@@ -20,18 +20,56 @@ type TicketBody = {
   timesheetHours?: number;
 };
 
+type ManagerAuthResult =
+  | {
+      success: true;
+      manager: {
+        id: string;
+        user_id: string;
+      };
+      admin: any;
+    }
+  | {
+      success: false;
+      message: string;
+      status: number;
+    };
+
 function jsonError(message: string, status = 400) {
   return NextResponse.json(
-    { success: false, message },
+    {
+      success: false,
+      message,
+      error: message,
+    },
     { status }
   );
 }
 
+function isValidDate(date: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return false;
+  }
+
+  const [year, month, day] = date.split("-").map(Number);
+
+  const parsedDate = new Date(
+    Date.UTC(year, month - 1, day)
+  );
+
+  return (
+    parsedDate.getUTCFullYear() === year &&
+    parsedDate.getUTCMonth() === month - 1 &&
+    parsedDate.getUTCDate() === day
+  );
+}
+
 /**
- * Get authenticated reporting manager.
+ * Authenticate reporting manager.
  */
-async function getManager() {
+async function getManager(): Promise<ManagerAuthResult> {
   const supabase = await createClient();
+  const admin = await createAdminClient();
 
   const {
     data: { user },
@@ -40,67 +78,90 @@ async function getManager() {
 
   if (authError || !user) {
     return {
-      error: "Unauthorized. Please log in again.",
+      success: false,
+      message: "Unauthorized. Please log in again.",
       status: 401,
-      manager: null,
-      admin: null,
     };
   }
 
-  const admin = await createAdminClient();
+  const { data: profile, error: profileError } =
+    await admin
+      .from("profiles")
+      .select("id, role")
+      .eq("id", user.id)
+      .maybeSingle();
 
-  console.log("Logged-in Auth User ID:", user.id);
-
-  // Do not select full_name because it is not required here.
-  const { data: manager, error: managerError } = await admin
-    .from("employees")
-    .select("id, user_id, is_reporting_manager")
-    .eq("user_id", user.id)
-    .maybeSingle();
-
-  if (managerError) {
-    console.error("Manager lookup error:", {
-      message: managerError.message,
-      details: managerError.details,
-      hint: managerError.hint,
-      code: managerError.code,
-    });
+  if (profileError) {
+    console.error(
+      "Manager profile lookup failed:",
+      profileError
+    );
 
     return {
-      error: "Unable to verify reporting manager.",
+      success: false,
+      message: "Unable to verify your account.",
       status: 500,
-      manager: null,
-      admin: null,
+    };
+  }
+
+  if (!profile) {
+    return {
+      success: false,
+      message: "User profile not found.",
+      status: 404,
+    };
+  }
+
+  if (profile.role !== "employee") {
+    return {
+      success: false,
+      message: "Only reporting managers can create these tickets.",
+      status: 403,
+    };
+  }
+
+  const { data: manager, error: managerError } =
+    await admin
+      .from("employees")
+      .select("id, user_id, is_reporting_manager")
+      .eq("user_id", user.id)
+      .maybeSingle();
+
+  if (managerError) {
+    console.error(
+      "Manager employee lookup failed:",
+      managerError
+    );
+
+    return {
+      success: false,
+      message: "Unable to verify reporting manager.",
+      status: 500,
     };
   }
 
   if (!manager) {
-    console.error(
-      "No employee record found for Auth user:",
-      user.id
-    );
-
     return {
-      error: "Your employee account could not be found.",
-      status: 403,
-      manager: null,
-      admin: null,
+      success: false,
+      message: "Employee profile not found.",
+      status: 404,
     };
   }
 
   if (manager.is_reporting_manager !== true) {
     return {
-      error: "You are not authorized as a reporting manager.",
+      success: false,
+      message: "You are not authorized as a reporting manager.",
       status: 403,
-      manager: null,
-      admin: null,
     };
   }
 
   return {
-    error: null,
-    status: 200,
-    manager,
+    success: true,
+    manager: {
+      id: manager.id,
+      user_id: user.id,
+    },
     admin,
   };
 }
@@ -108,19 +169,23 @@ async function getManager() {
 /**
  * GET
  * Fetch tickets created by the logged-in manager.
+ *
+ * GET /api/manager/attendance-timesheet-tickets
+ * GET /api/manager/attendance-timesheet-tickets?date=2026-12-07
  */
 export async function GET(request: NextRequest) {
   try {
     const auth = await getManager();
 
-    if (auth.error || !auth.manager || !auth.admin) {
-      return jsonError(
-        auth.error || "Unauthorized.",
-        auth.status
-      );
+    if (!auth.success) {
+      return jsonError(auth.message, auth.status);
     }
 
     const date = request.nextUrl.searchParams.get("date");
+
+    if (date && !isValidDate(date)) {
+      return jsonError("Invalid attendance date.");
+    }
 
     let query = auth.admin
       .from("attendance_timesheet_tickets")
@@ -132,10 +197,10 @@ export async function GET(request: NextRequest) {
       query = query.eq("attendance_date", date);
     }
 
-    const { data, error } = await query;
+    const { data: tickets, error } = await query;
 
     if (error) {
-      console.error("Fetch tickets error:", error);
+      console.error("Fetch attendance-timesheet tickets failed:", error);
 
       return jsonError(
         "Unable to fetch attendance-timesheet tickets.",
@@ -145,10 +210,10 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      tickets: data || [],
+      tickets: tickets ?? [],
     });
   } catch (error) {
-    console.error("GET tickets error:", error);
+    console.error("GET attendance-timesheet tickets error:", error);
 
     return jsonError("Internal server error.", 500);
   }
@@ -156,23 +221,30 @@ export async function GET(request: NextRequest) {
 
 /**
  * POST
- * Create a ticket and send a notification.
+ * Create ticket and notify the correct recipient.
  *
  * timesheet_not_submitted -> Employee
  * attendance_missing      -> HR
  */
 export async function POST(request: NextRequest) {
   try {
+    // 1. Authenticate manager.
     const auth = await getManager();
 
-    if (auth.error || !auth.manager || !auth.admin) {
-      return jsonError(
-        auth.error || "Unauthorized.",
-        auth.status
-      );
+    if (!auth.success) {
+      return jsonError(auth.message, auth.status);
     }
 
-    const body = (await request.json()) as TicketBody;
+    const { manager, admin } = auth;
+
+    // 2. Read request body.
+    let body: TicketBody;
+
+    try {
+      body = await request.json();
+    } catch {
+      return jsonError("Invalid request body.");
+    }
 
     const {
       employeeId,
@@ -180,21 +252,19 @@ export async function POST(request: NextRequest) {
       ticketType,
     } = body;
 
-    const attendanceHours = Number(
-      body.attendanceHours ?? 0
-    );
-
-    const timesheetHours = Number(
-      body.timesheetHours ?? 0
-    );
-
-    // Validate required fields.
-    if (!employeeId || !attendanceDate || !ticketType) {
+    if (
+      !employeeId ||
+      typeof employeeId !== "string" ||
+      !attendanceDate ||
+      typeof attendanceDate !== "string" ||
+      !ticketType
+    ) {
       return jsonError(
         "Employee, attendance date, and ticket type are required."
       );
     }
 
+    // 3. Validate ticket type.
     if (
       ticketType !== "timesheet_not_submitted" &&
       ticketType !== "attendance_missing"
@@ -202,30 +272,39 @@ export async function POST(request: NextRequest) {
       return jsonError("Invalid ticket type.");
     }
 
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(attendanceDate)) {
+    // 4. Validate date.
+    if (!isValidDate(attendanceDate)) {
       return jsonError("Invalid attendance date.");
     }
+
+    // 5. Validate hours.
+    const attendanceHours = Number(body.attendanceHours ?? 0);
+    const timesheetHours = Number(body.timesheetHours ?? 0);
 
     if (
       !Number.isFinite(attendanceHours) ||
       !Number.isFinite(timesheetHours) ||
       attendanceHours < 0 ||
-      timesheetHours < 0
+      attendanceHours > 24 ||
+      timesheetHours < 0 ||
+      timesheetHours > 24
     ) {
-      return jsonError("Invalid attendance or timesheet hours.");
+      return jsonError(
+        "Attendance and timesheet hours must be between 0 and 24."
+      );
     }
 
-    // Verify that the employee belongs to this manager.
+    // 6. Verify employee belongs to this manager.
     const { data: employee, error: employeeError } =
-      await auth.admin
+      await admin
         .from("employees")
-        .select("id, user_id")
+        .select("id, user_id, employee_id, first_name, last_name")
         .eq("id", employeeId)
-        .eq("reporting_manager_id", auth.manager.id)
+        .eq("reporting_manager_id", manager.id)
         .maybeSingle();
 
     if (employeeError) {
-      console.error("Employee lookup error:", employeeError);
+      console.error("Employee lookup failed:", employeeError);
 
       return jsonError(
         "Unable to verify employee.",
@@ -240,22 +319,26 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Check for an existing pending ticket.
+    // 7. Check existing pending ticket.
     const { data: existingTicket, error: existingError } =
-      await auth.admin
+      await admin
         .from("attendance_timesheet_tickets")
-        .select("id, status")
+        .select("id, status, ticket_type")
         .eq("employee_id", employee.id)
+        .eq("manager_id", manager.id)
         .eq("attendance_date", attendanceDate)
         .eq("ticket_type", ticketType)
         .eq("status", "pending")
         .maybeSingle();
 
     if (existingError) {
-      console.error("Duplicate ticket lookup error:", existingError);
+      console.error(
+        "Existing ticket lookup failed:",
+        existingError
+      );
 
       return jsonError(
-        "Unable to verify existing tickets.",
+        "Unable to check existing tickets.",
         500
       );
     }
@@ -273,11 +356,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Notification recipients.
+    // 8. Prepare notification recipients.
     let recipients: string[] = [];
     let recipientType: "employee" | "hr";
     let title: string;
     let message: string;
+
+    const employeeName =
+      [employee.first_name, employee.last_name]
+        .filter(Boolean)
+        .join(" ") || "Employee";
 
     if (ticketType === "timesheet_not_submitted") {
       recipientType = "employee";
@@ -293,54 +381,55 @@ export async function POST(request: NextRequest) {
       title = "Timesheet Submission Reminder";
 
       message =
-        `Your attendance has been recorded for ${attendanceDate}, ` +
-        "but your timesheet is not submitted yet. " +
-        "Please fill and submit your timesheet as soon as possible.";
-
+        `Hello ${employeeName}, your attendance has been recorded for ${attendanceDate}, ` +
+        "but your daily timesheet has not been submitted. " +
+        "Please complete and submit your timesheet.";
     } else {
       recipientType = "hr";
 
       const { data: hrUsers, error: hrError } =
-        await auth.admin
+        await admin
           .from("profiles")
           .select("id")
           .eq("role", "hr");
 
       if (hrError) {
-        console.error("HR users lookup error:", hrError);
+        console.error("HR recipient lookup failed:", hrError);
 
         return jsonError(
           "Unable to find HR notification recipients.",
           500
         );
       }
-
-      recipients = (hrUsers || [])
-        .map((profile) => profile.id)
-        .filter(Boolean);
+const recipients: string[] = Array.from(
+  new Set(
+    (hrUsers ?? [])
+      .map((profile: { id: string }) => profile.id)
+      .filter(Boolean)
+  )
+);
 
       if (recipients.length === 0) {
         return jsonError(
-          "No HR users were found to receive this ticket.",
-          400
+          "No HR users were found to receive this ticket."
         );
       }
 
       title = "Attendance Missing - HR Review Required";
 
       message =
-        `Attendance login or logout is missing for an employee ` +
-        `on ${attendanceDate}. The employee has submitted their timesheet. ` +
-        "Please review the attendance.";
+        `Attendance login or logout is missing for ${employeeName} ` +
+        `on ${attendanceDate}, but the employee has submitted their timesheet. ` +
+        "Please review and take the necessary action.";
     }
 
-    // Create ticket.
+    // 9. Insert ticket.
     const { data: ticket, error: insertError } =
-      await auth.admin
+      await admin
         .from("attendance_timesheet_tickets")
         .insert({
           employee_id: employee.id,
-          manager_id: auth.manager.id,
+          manager_id: manager.id,
           attendance_date: attendanceDate,
           ticket_type: ticketType,
           recipient_type: recipientType,
@@ -351,10 +440,10 @@ export async function POST(request: NextRequest) {
         .select("*")
         .single();
 
-    if (insertError) {
-      console.error("Ticket creation error:", insertError);
+    if (insertError || !ticket) {
+      console.error("Ticket insertion failed:", insertError);
 
-      if (insertError.code === "23505") {
+      if (insertError?.code === "23505") {
         return NextResponse.json(
           {
             success: false,
@@ -372,7 +461,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Insert notifications.
+    // 10. Insert notifications.
+    const now = new Date().toISOString();
+
     const notifications = recipients.map(
       (recipientUserId) => ({
         employee_id: employee.id,
@@ -381,36 +472,41 @@ export async function POST(request: NextRequest) {
         message,
         type: "attendance",
         is_read: false,
+        created_at: now,
       })
     );
 
     const { error: notificationError } =
-      await auth.admin
+      await admin
         .from("notifications")
         .insert(notifications);
 
     if (notificationError) {
       console.error(
-        "Notification insertion error:",
+        "Ticket notification insertion failed:",
         notificationError
       );
 
-      // Remove ticket if notification insertion fails.
-      const { error: deleteError } = await auth.admin
+      // Roll back ticket if notification insertion fails.
+      const { error: deleteError } = await admin
         .from("attendance_timesheet_tickets")
         .delete()
         .eq("id", ticket.id);
 
       if (deleteError) {
-        console.error("Ticket rollback error:", deleteError);
+        console.error(
+          "Ticket rollback failed:",
+          deleteError
+        );
       }
 
       return jsonError(
-        "Ticket could not be completed because notification delivery failed.",
+        "Ticket could not be completed because notification creation failed.",
         500
       );
     }
 
+    // 11. Return success.
     return NextResponse.json(
       {
         success: true,
@@ -419,12 +515,16 @@ export async function POST(request: NextRequest) {
             ? "Timesheet reminder notification sent to employee successfully."
             : "Attendance ticket sent to HR successfully.",
         ticket,
+        notificationSent: true,
+        notificationsSent: recipients.length,
       },
       { status: 201 }
     );
-
   } catch (error) {
-    console.error("POST attendance-timesheet tickets error:", error);
+    console.error(
+      "POST attendance-timesheet tickets error:",
+      error
+    );
 
     return jsonError("Internal server error.", 500);
   }

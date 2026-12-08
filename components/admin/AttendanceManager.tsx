@@ -34,6 +34,32 @@ type ApprovedLeaveForAttendance = {
   leave_type: { id: string; name: string; code: string }[] | null;
 };
 
+type DailyAttendanceReport = {
+  id: string;
+  manager_employee_id: string;
+  manager_user_id: string;
+  attendance_date: string;
+  total_employees: number;
+  present_count: number;
+  absent_count: number;
+  wfh_count: number;
+  leave_count: number;
+  employee_details: {
+    employeeUuid: string;
+    employeeId: string;
+    employee: string;
+    date: string;
+    checkIn: string;
+    checkOut: string;
+    hours: number;
+    workMode: string;
+    status: "Present" | "Absent" | "WFH" | "On Leave";
+    remarks: string;
+  }[];
+  status: string;
+  submitted_at: string;
+};
+
 type AttendanceSetting = {
   setting_key: string;
   employee_id: string | null;
@@ -51,6 +77,7 @@ interface AttendanceManagerProps {
   holidayCalendars: HolidayCalendar[];
   canManageAttendanceSettings: boolean;
   globalAttendanceSetting: AttendanceSetting | null;
+  dailyAttendanceReports: DailyAttendanceReport[];
 }
 
 function formatTime(value?: string | null) {
@@ -88,6 +115,44 @@ function formatDuration(
   ].join(":");
 }
 
+/**
+ * Determines the final attendance status using both system attendance
+ * and the reporting manager's submitted attendance report.
+ *
+ * Only three final statuses are returned:
+ * Present, Absent, Pending Manager Report.
+ */
+function getFinalAttendanceStatus(
+  log: AttendanceLog | undefined,
+  managerStatus:
+    | DailyAttendanceReport["employee_details"][number]["status"]
+    | null
+): "Present" | "Absent" | "Pending Manager Report" {
+  // Approved regularization always takes priority.
+  if (log?.is_regularized) {
+    return "Present";
+  }
+
+  // System attendance must be Present.
+  // Half Day, Absent, and Unpunched are treated as Absent.
+  if (!log || log.status !== "present") {
+    return "Absent";
+  }
+
+  // System Present, but manager has not submitted a report.
+  if (!managerStatus) {
+    return "Pending Manager Report";
+  }
+
+  // Both system and manager must confirm Present.
+  if (managerStatus === "Present") {
+    return "Present";
+  }
+
+  // Manager reported Absent, WFH, or On Leave.
+  return "Absent";
+}
+
 export default function AttendanceManager({
   logs: initialLogs,
   employees,
@@ -95,10 +160,12 @@ export default function AttendanceManager({
   attendanceSettings,
   canManageAttendanceSettings,
   globalAttendanceSetting,
+  dailyAttendanceReports,
 }: AttendanceManagerProps) {
   const [showAttendanceSettings, setShowAttendanceSettings] =
     useState(false);
-const [selectedDate, setSelectedDate] = useState<string>(
+
+  const [selectedDate, setSelectedDate] = useState<string>(
     new Date().toISOString().split("T")[0]
   );
 
@@ -129,7 +196,8 @@ const [selectedDate, setSelectedDate] = useState<string>(
   const [settingsSuccess, setSettingsSuccess] = useState<
     Record<string, string>
   >({});
-const globalEnabled =
+
+  const globalEnabled =
     globalSetting?.count_approved_leaves_toward_weekly_minimum ?? false;
 
   // Department names for the individual settings filter.
@@ -322,6 +390,36 @@ const globalEnabled =
         log.attendance_date === selectedDate
     );
   };
+
+  // Only submitted reports are authoritative for the Reporting Manager column.
+  // Match by the employee table UUID stored as employeeUuid in employee_details.
+  const getManagerAttendanceForEmployee = (empId: string) => {
+    const matchingReports = dailyAttendanceReports
+      .filter(
+        (report) =>
+          report.attendance_date === selectedDate &&
+          report.status === "submitted" &&
+          Array.isArray(report.employee_details) &&
+          report.employee_details.some(
+            (detail) => detail.employeeUuid === empId
+          )
+      )
+      .sort(
+        (a, b) =>
+          new Date(b.submitted_at).getTime() -
+          new Date(a.submitted_at).getTime()
+      );
+
+    const report = matchingReports[0];
+
+    return (
+      report?.employee_details.find(
+        (detail) => detail.employeeUuid === empId
+      ) ?? null
+    );
+  };
+
+  // Employee list filters.
   const filteredEmployees = employees.filter((emp) => {
     const query = searchTerm.trim().toLowerCase();
 
@@ -845,7 +943,6 @@ const globalEnabled =
         </section>
       )}
 
-
       {/* Employee Attendance Table */}
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-col gap-4 border-b border-slate-100 p-5">
@@ -884,6 +981,7 @@ const globalEnabled =
                 className="w-full appearance-none rounded-xl border border-slate-200 bg-white py-2.5 pl-9 pr-8 text-xs font-medium text-slate-700 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
               >
                 <option value="all">All Clients / Vendors</option>
+
                 {Array.from(
                   new Set(
                     employees
@@ -900,6 +998,7 @@ const globalEnabled =
                     </option>
                   ))}
               </select>
+
               <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             </div>
 
@@ -915,6 +1014,7 @@ const globalEnabled =
                 <option value="half_day">Half Day</option>
                 <option value="absent">Absent</option>
               </select>
+
               <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             </div>
           </div>
@@ -932,7 +1032,9 @@ const globalEnabled =
                 <th className="px-4 py-3.5">Check-Out</th>
                 <th className="px-4 py-3.5">Total Worked</th>
                 <th className="px-4 py-3.5">System Attendance</th>
-                <th className="px-4 py-3.5">Reporting Manager Attendance</th>
+                <th className="px-4 py-3.5">
+                  Reporting Manager Attendance
+                </th>
                 <th className="px-4 py-3.5">Final Attendance Status</th>
               </tr>
             </thead>
@@ -944,6 +1046,34 @@ const globalEnabled =
                 const project =
                   projects.find((item) => item.id === emp.project_id) ??
                   emp.project;
+
+                const managerAttendance =
+                  getManagerAttendanceForEmployee(emp.id);
+
+                const managerStatus = managerAttendance?.status ?? null;
+
+                const finalStatus = getFinalAttendanceStatus(
+                  log,
+                  managerStatus
+                );
+
+                const managerBadgeClass =
+                  managerStatus === "Present"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                    : managerStatus === "Absent"
+                      ? "border-rose-200 bg-rose-50 text-rose-700"
+                      : managerStatus === "WFH"
+                        ? "border-sky-200 bg-sky-50 text-sky-700"
+                        : managerStatus === "On Leave"
+                          ? "border-violet-200 bg-violet-50 text-violet-700"
+                          : "border-slate-200 bg-slate-50 text-slate-500";
+
+                const finalBadgeClass =
+                  finalStatus === "Present"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                    : finalStatus === "Pending Manager Report"
+                      ? "border-orange-200 bg-orange-50 text-orange-700"
+                      : "border-rose-200 bg-rose-50 text-rose-700";
 
                 return (
                   <tr
@@ -959,7 +1089,7 @@ const globalEnabled =
                               alt={`${emp.first_name ?? ""} ${emp.last_name ?? ""}`}
                               width={40}
                               height={40}
-                              className="w-full h-full object-cover"
+                              className="h-full w-full object-cover"
                             />
                           ) : (
                             <div className="flex h-full w-full items-center justify-center bg-indigo-600 text-[10px] font-bold text-white">
@@ -990,6 +1120,7 @@ const globalEnabled =
                           ? emp.company_name || "Not Assigned"
                           : "In-House"}
                       </span>
+
                       <span className="text-[10px] text-slate-400">
                         {emp.client_type === "outsource"
                           ? project?.client_country || "—"
@@ -1016,9 +1147,13 @@ const globalEnabled =
                     </td>
 
                     <td className="px-4 py-3.5 font-mono font-medium">
-                      {formatDuration(log?.check_in_time, log?.check_out_time)}
+                      {formatDuration(
+                        log?.check_in_time,
+                        log?.check_out_time
+                      )}
                     </td>
 
+                    {/* System Attendance */}
                     <td className="px-4 py-3.5">
                       {log?.is_regularized ? (
                         <span className="inline-flex whitespace-nowrap rounded-full border border-blue-200 bg-blue-50 px-2.5 py-1 text-[9px] font-bold uppercase text-blue-700">
@@ -1045,16 +1180,43 @@ const globalEnabled =
                       )}
                     </td>
 
+                    {/* Reporting Manager Attendance */}
+                    <td className="px-4 py-3.5">
+                      {managerStatus ? (
+                        <span
+                          title={managerAttendance?.remarks || undefined}
+                          className={`inline-flex whitespace-nowrap rounded-full border px-2.5 py-1 text-[9px] font-bold uppercase ${managerBadgeClass}`}
+                        >
+                          {managerStatus}
+                        </span>
+                      ) : (
+                        <span className="text-[10px] text-slate-400">
+                          Not Submitted
+                        </span>
+                      )}
+
+                      {managerAttendance?.workMode && (
+                        <span className="mt-1 block text-[10px] text-slate-400">
+                          {managerAttendance.workMode}
+                        </span>
+                      )}
+                    </td>
+
+                    {/* Final Attendance Status */}
+                    <td className="px-4 py-3.5">
+                      <span
+                        className={`inline-flex whitespace-nowrap rounded-full border px-2.5 py-1 text-[9px] font-bold uppercase ${finalBadgeClass}`}
+                      >
+                        {finalStatus}
+                      </span>
+                    </td>
                   </tr>
                 );
               })}
 
               {filteredEmployees.length === 0 && (
                 <tr>
-                  <td
-                    colSpan={8}
-                    className="px-4 py-12 text-center"
-                  >
+                  <td colSpan={10} className="px-4 py-12 text-center">
                     <Users className="mx-auto h-7 w-7 text-slate-300" />
                     <p className="mt-2 text-xs font-semibold text-slate-600">
                       No employees found

@@ -14,7 +14,6 @@ import { useAppRouter } from "@/components/NavigationLoadingProvider";
 import {
   RefreshCw,
   UserPlus,
-  Users,
   FileText,
   Eye,
   X,
@@ -27,8 +26,6 @@ import {
   CheckCircle2,
   Clock,
   ArrowRight,
-  Sparkles,
-  Award,
   Send,
   History,
   LayoutList,
@@ -312,6 +309,7 @@ type Candidate = {
   joining_date: string | null;
   annual_ctc: number | string;
   gender?: string | null;
+  offer_rejection_reason?: string | null;
   experience_level?: "fresher" | "experienced" | null;
   total_experience_years?: number | null;
   total_experience_months?: number | null;
@@ -481,8 +479,6 @@ export default function JoiningCandidates() {
 
   // Modal state for adding candidate
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
-  const [selectedHistoryCandidate, setSelectedHistoryCandidate] =
-    useState<Candidate | null>(null);
 
   // Table View Mode: "standard" vs "history"
   const [tableViewMode, setTableViewMode] = useState<"standard" | "history">("standard");
@@ -1145,6 +1141,7 @@ export default function JoiningCandidates() {
     }
   }
 
+
   async function handleGenerateOffer(candidate: Candidate) {
     setToast(null);
     setOfferLoadingId(candidate.id);
@@ -1152,12 +1149,45 @@ export default function JoiningCandidates() {
     try {
       const response = await fetch(`/api/joining/${candidate.id}/offer`, {
         method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          first_name: candidate.first_name,
+          last_name: candidate.last_name,
+          personal_email: candidate.personal_email,
+          mobile_number: candidate.mobile_number,
+          gender: candidate.gender,
+          designation: candidate.designation,
+          department: candidate.department,
+          employment_type: candidate.employment_type,
+          work_location: candidate.work_location,
+
+          // annual_ctc is already stored in rupees.
+          annual_ctc: Number(candidate.annual_ctc),
+
+          experience_level: candidate.experience_level,
+          total_experience_years: Number(
+            candidate.total_experience_years ?? 0
+          ),
+          total_experience_months: Number(
+            candidate.total_experience_months ?? 0
+          ),
+
+          // Preserve the candidate's statutory selections.
+          pf_eligible: candidate.pf_eligible,
+          esi_eligible: candidate.esi_eligible,
+          pt_eligible: candidate.pt_eligible,
+          tds_eligible: candidate.tds_eligible,
+        }),
       });
 
       const result = await response.json();
 
       if (!response.ok) {
-        throw new Error(result.error || "Unable to generate offer letter.");
+        throw new Error(
+          result.error || "Unable to generate offer letter."
+        );
       }
 
       if (result.document?.id) {
@@ -1169,14 +1199,80 @@ export default function JoiningCandidates() {
 
       showToast(
         "success",
-        `Offer generated and sent for ${candidate.first_name} ${candidate.last_name}.`
+        `Offer letter generated successfully for ${candidate.first_name} ${candidate.last_name}. You can now preview or send it.`
       );
 
       await loadCandidates();
     } catch (err) {
       showToast(
         "error",
-        err instanceof Error ? err.message : "Unable to generate offer letter."
+        err instanceof Error
+          ? err.message
+          : "Unable to generate offer letter."
+      );
+    } finally {
+      setOfferLoadingId(null);
+    }
+  }
+
+
+  async function handleSendOfferEmail(candidate: Candidate) {
+    setToast(null);
+
+    const documentId = offerDocuments[candidate.id];
+
+    if (!documentId) {
+      showToast("error", "Please generate the offer letter first.");
+      return;
+    }
+
+    const recipient = candidate.personal_email?.trim();
+
+    if (!recipient) {
+      showToast("error", "Candidate personal email is missing.");
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `Send the generated offer letter to ${recipient}?`
+    );
+
+    if (!confirmed) return;
+
+    setOfferLoadingId(candidate.id);
+
+    try {
+      const response = await fetch(
+        `/api/joining/${candidate.id}/offer/send`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ documentId }),
+        }
+      );
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          result.error || "Unable to send the offer letter."
+        );
+      }
+
+      showToast(
+        "success",
+        result.message || `Offer letter sent successfully to ${recipient}.`
+      );
+
+      await loadCandidates();
+    } catch (err) {
+      showToast(
+        "error",
+        err instanceof Error
+          ? err.message
+          : "Unable to send the offer letter."
       );
     } finally {
       setOfferLoadingId(null);
@@ -1507,9 +1603,9 @@ export default function JoiningCandidates() {
       </div>
 
       {/* KPI Metrics Cards (Clickable Filters) */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
         {/* Total Candidates */}
-        <button
+        {/* <button
           type="button"
           onClick={() => setPipelineStatus("all")}
           className={`relative overflow-hidden rounded-2xl border p-4 text-left shadow-xs transition-all hover:-translate-y-0.5 hover:shadow-md cursor-pointer ${
@@ -1539,7 +1635,7 @@ export default function JoiningCandidates() {
               </span>
             )}
           </div>
-        </button>
+        </button> */}
 
         {/* Offers Sent */}
         <button
@@ -1557,7 +1653,7 @@ export default function JoiningCandidates() {
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wider text-blue-700">
-              Offers Sent
+              Offers Released
             </span>
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-600 text-white shadow-xs">
               <Send className="h-4 w-4" />
@@ -1631,7 +1727,7 @@ export default function JoiningCandidates() {
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wider text-amber-700">
-              Selected
+               IN PIPELINE
             </span>
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500 text-white shadow-xs">
               <Clock className="h-4 w-4" />
@@ -2095,7 +2191,7 @@ export default function JoiningCandidates() {
     </div>
   </div>,
   document.body
-)}
+        )}
 
       {/* Candidate Offers Pipeline Section */}
       <section className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm space-y-4 p-5 sm:p-6">
@@ -2311,7 +2407,7 @@ export default function JoiningCandidates() {
           )}
 
           {/* Milestone Filter Row */}
-          <div className="pt-2 border-t border-slate-200/60">
+          {/* <div className="pt-2 border-t border-slate-200/60">
             <div className="flex flex-col sm:flex-row sm:items-center gap-2">
               <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider whitespace-nowrap flex items-center gap-1.5">
                 <Clock className="h-3.5 w-3.5 text-indigo-500" />
@@ -2341,7 +2437,7 @@ export default function JoiningCandidates() {
                 ))}
               </div>
             </div>
-          </div>
+          </div> */}
 
           {/* Active filter count and reset button */}
           {activePipelineFiltersCount > 0 && (
@@ -2407,169 +2503,148 @@ export default function JoiningCandidates() {
               Clear Filters
             </button>
           </div>
-        ) : tableViewMode === "history" ? (
-          /* Multi-candidate Timeline History Table */
-          <div className="w-full overflow-x-auto rounded-xl border border-slate-200/80">
-            <table className="w-full min-w-[1100px] text-left text-xs sm:text-sm">
-              <thead className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                <tr>
-                  <th className="min-w-[190px] whitespace-nowrap px-4 py-3.5">
-                    Candidate
-                  </th>
-                  <th className="min-w-[140px] whitespace-nowrap px-4 py-3.5">
-                    Profile Created
-                  </th>
-                  <th className="min-w-[150px] whitespace-nowrap px-4 py-3.5">
-                    Offer Sent
-                  </th>
-                  <th className="min-w-[150px] whitespace-nowrap px-4 py-3.5">
-                    Offer Accepted
-                  </th>
-                  <th className="min-w-[160px] whitespace-nowrap px-4 py-3.5">
-                    Onboarding Completed
-                  </th>
-                  <th className="min-w-[160px] whitespace-nowrap px-4 py-3.5">
-                    Onboarding Verified
-                  </th>
-                  <th className="min-w-[160px] whitespace-nowrap px-4 py-3.5">
-                    Joining Letter Sent
-                  </th>
-                  <th className="min-w-[110px] whitespace-nowrap px-4 py-3.5 text-right">
-                    Actions
-                  </th>
-                </tr>
-              </thead>
+        )  : tableViewMode === "history" ? (
+          /* Complete Candidate Timeline History */
+          <div className="space-y-4">
+            {filteredPipelineCandidates.map((candidate) => {
+              const milestones = [
+                {
+                  id: "candidate_created",
+                  label: "Profile Created",
+                  description: "Candidate registered in the pipeline",
+                  timestamp: candidate.created_at,
+                  icon: UserPlus,
+                },
+                {
+                  id: "offer_sent",
+                  label: "Offer Sent",
+                  description: "Offer letter dispatched to candidate",
+                  timestamp: candidate.timeline_history?.offer_sent_at,
+                  icon: Send,
+                },
+                {
+                  id: "offer_accepted",
+                  label: "Offer Accepted",
+                  description: "Candidate accepted the offer",
+                  timestamp: candidate.timeline_history?.offer_accepted_at,
+                  icon: CheckCircle2,
+                },
+              ];
 
-              <tbody className="divide-y divide-slate-100">
-                {filteredPipelineCandidates.map((candidate) => (
-                  <tr
-                    key={candidate.id}
-                    className="transition-colors hover:bg-slate-50/70"
-                  >
-                    {/* Candidate */}
-                    <td className="px-4 py-3.5 align-middle">
-                      <div className="flex items-center gap-3">
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-indigo-700 text-white font-bold text-xs shadow-xs">
-                          {getInitials(candidate.first_name, candidate.last_name)}
-                        </div>
-                        <div className="min-w-0">
-                          <p className="font-bold text-slate-900 truncate">
-                            {candidate.first_name} {candidate.last_name}
-                          </p>
-                          <p className="text-[11px] text-indigo-600 font-medium truncate">
-                            {candidate.designation} · {candidate.department || "General"}
-                          </p>
-                        </div>
+              return (
+                <div
+                  key={candidate.id}
+                  className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
+                >
+                  {/* Candidate Header */}
+                  <div className="flex flex-col gap-3 border-b border-slate-100 bg-slate-50/70 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-indigo-700 text-sm font-bold text-white shadow-sm">
+                        {getInitials(
+                          candidate.first_name,
+                          candidate.last_name
+                        )}
                       </div>
-                    </td>
 
-                    {/* Profile Created */}
-                    <td className="px-4 py-3.5 align-middle">
-                      <div className="text-xs text-slate-700">
-                        {formatTimelineDate(candidate.created_at) || "—"}
+                      <div className="min-w-0">
+                        <h3 className="truncate text-sm font-bold text-slate-900 sm:text-base">
+                          {candidate.first_name} {candidate.last_name}
+                        </h3>
+
+                        <p className="truncate text-xs font-medium text-indigo-600">
+                          {candidate.designation} ·{" "}
+                          {candidate.department || "General"}
+                        </p>
+
+                        <p className="mt-0.5 text-[11px] text-slate-500">
+                          Candidate Lifecycle Timeline
+                        </p>
                       </div>
-                    </td>
+                    </div>
 
-                    {/* Offer Sent */}
-                    <td className="px-4 py-3.5 align-middle">
-                      {candidate.timeline_history?.offer_sent_at ? (
-                        <div className="flex items-center gap-1.5 text-emerald-700">
-                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                          <span className="text-xs font-medium">
-                            {formatTimelineDate(candidate.timeline_history.offer_sent_at)}
-                          </span>
+                    <div className="flex items-center gap-2 self-start sm:self-center">
+                      <span className="rounded-full bg-indigo-50 px-3 py-1 text-[11px] font-semibold text-indigo-700">
+                        {milestones.filter((step) => Boolean(step.timestamp)).length}
+                        {" / "}
+                        {milestones.length} Milestones Completed
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* All Lifecycle Milestones */}
+                  <div className="grid grid-cols-1 gap-0 divide-y divide-slate-100 sm:grid-cols-2 sm:divide-y-0 sm:gap-4 sm:p-5 xl:grid-cols-3">
+                    {milestones.map((step, index) => {
+                      const isDone = Boolean(step.timestamp);
+                      const StepIcon = step.icon;
+
+                      return (
+                        <div
+                          key={step.id}
+                          className="relative flex min-w-0 items-start gap-3 p-4 sm:rounded-xl sm:border sm:border-slate-100 sm:bg-white sm:p-4"
+                        >
+                          <div
+                            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${
+                              isDone
+                                ? "border-emerald-200 bg-emerald-50 text-emerald-600"
+                                : "border-slate-200 bg-slate-50 text-slate-400"
+                            }`}
+                          >
+                            <StepIcon className="h-5 w-5" />
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                Step {index + 1}
+                              </span>
+
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                  isDone
+                                    ? "bg-emerald-100 text-emerald-700"
+                                    : "bg-slate-100 text-slate-500"
+                                }`}
+                              >
+                                {isDone ? "Completed" : "Pending"}
+                              </span>
+                            </div>
+
+                            <h4
+                              className={`mt-1 text-sm font-bold ${
+                                isDone
+                                  ? "text-slate-900"
+                                  : "text-slate-500"
+                              }`}
+                            >
+                              {step.label}
+                            </h4>
+
+                            <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                              {step.description}
+                            </p>
+
+                            {step.timestamp ? (
+                              <p className="mt-2 flex flex-wrap items-center gap-1.5 text-xs font-semibold text-emerald-700">
+                                <Clock className="h-3.5 w-3.5 shrink-0" />
+                                {formatTimelineDate(step.timestamp)}
+                              </p>
+                            ) : (
+                              <p className="mt-2 text-xs italic text-slate-400">
+                                Not yet recorded
+                              </p>
+                            )}
+                          </div>
                         </div>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
-                          <Clock className="h-3 w-3" /> Not Sent
-                        </span>
-                      )}
-                    </td>
-
-                    {/* Offer Accepted */}
-                    <td className="px-4 py-3.5 align-middle">
-                      {candidate.timeline_history?.offer_accepted_at ? (
-                        <div className="flex items-center gap-1.5 text-emerald-700">
-                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                          <span className="text-xs font-medium">
-                            {formatTimelineDate(candidate.timeline_history.offer_accepted_at)}
-                          </span>
-                        </div>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
-                          <Clock className="h-3 w-3" /> Awaiting
-                        </span>
-                      )}
-                    </td>
-
-                    {/* Onboarding Completed */}
-                    <td className="px-4 py-3.5 align-middle">
-                      {candidate.timeline_history?.onboarding_submitted_at ? (
-                        <div className="flex items-center gap-1.5 text-emerald-700">
-                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                          <span className="text-xs font-medium">
-                            {formatTimelineDate(candidate.timeline_history.onboarding_submitted_at)}
-                          </span>
-                        </div>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
-                          <Clock className="h-3 w-3" /> Pending
-                        </span>
-                      )}
-                    </td>
-
-                    {/* Onboarding Verified */}
-                    <td className="px-4 py-3.5 align-middle">
-                      {candidate.timeline_history?.onboarding_verified_at ? (
-                        <div className="flex items-center gap-1.5 text-emerald-700">
-                          <Award className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                          <span className="text-xs font-medium">
-                            {formatTimelineDate(candidate.timeline_history.onboarding_verified_at)}
-                          </span>
-                        </div>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
-                          <Clock className="h-3 w-3" /> Unverified
-                        </span>
-                      )}
-                    </td>
-
-                    {/* Joining Letter Sent */}
-                    <td className="px-4 py-3.5 align-middle">
-                      {candidate.timeline_history?.joining_letter_sent_at ? (
-                        <div className="flex items-center gap-1.5 text-emerald-700">
-                          <Sparkles className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                          <span className="text-xs font-medium">
-                            {formatTimelineDate(candidate.timeline_history.joining_letter_sent_at)}
-                          </span>
-                        </div>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
-                          <Clock className="h-3 w-3" /> Not Sent
-                        </span>
-                      )}
-                    </td>
-
-                    {/* Actions */}
-                    <td className="px-4 py-3.5 align-middle text-right">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedHistoryCandidate(candidate)}
-                        className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-xs hover:bg-slate-50 hover:text-indigo-600 transition"
-                        title="View Detailed History"
-                      >
-                        <History className="h-3.5 w-3.5 text-indigo-600" />
-                        <span>Timeline</span>
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         ) : (
           <div className="w-full overflow-x-auto rounded-xl border border-slate-200/80">
-            <table className="w-full min-w-[1020px] text-left text-xs sm:text-sm">
+            <table className="w-full min-w-[1250px] text-left text-xs sm:text-sm">
               <thead className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                 <tr>
                   <th className="min-w-[190px] whitespace-nowrap px-4 py-3.5">
@@ -2587,6 +2662,13 @@ export default function JoiningCandidates() {
                   <th className="min-w-[140px] whitespace-nowrap px-4 py-3.5">
                     Offer Status
                   </th>
+                  {filteredPipelineCandidates.some(
+                    (candidate) => candidate.status === "offer_declined"
+                  ) && (
+                    <th className="min-w-[250px] whitespace-nowrap px-4 py-3.5">
+                      Rejection Reason
+                    </th>
+                  )}
                   <th className="min-w-[260px] whitespace-nowrap px-4 py-3.5 text-right">
                     Actions
                   </th>
@@ -2676,12 +2758,30 @@ export default function JoiningCandidates() {
                       </span>
                     </td>
 
+                    {/* Rejected Reason */}
+                    {filteredPipelineCandidates.some(
+                      (item) => item.status === "offer_declined"
+                    ) && (
+                      <td className="px-4 py-3.5 align-middle">
+                        {candidate.status === "offer_declined" ? (
+                          <p
+                            className="max-w-[250px] whitespace-normal break-words text-xs text-rose-700"
+                            title={candidate.offer_rejection_reason || ""}
+                          >
+                            {candidate.offer_rejection_reason?.trim() || "Not provided"}
+                          </p>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
+                    )}
+
                     {/* Actions */}
                     <td className="px-4 py-3.5 align-middle">
                       <div className="flex flex-wrap items-center justify-end gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setSelectedHistoryCandidate(candidate)}
+                          onClick={() => setTableViewMode("history")}
                           className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-xs hover:bg-slate-50 hover:text-indigo-600 transition"
                           title="View Candidate Lifecycle History"
                         >
@@ -2689,26 +2789,37 @@ export default function JoiningCandidates() {
                           <span>History</span>
                         </button>
 
-                        {/* Offer actions */}
+                        {/* Offer Action */}
                         {offerDocuments[candidate.id] ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handlePreviewOffer(
-                                offerDocuments[candidate.id]
-                              )
-                            }
-                            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-xs transition hover:bg-slate-50"
-                          >
-                            <Eye className="h-3.5 w-3.5" />
-                            View Offer
-                          </button>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handlePreviewOffer(offerDocuments[candidate.id])
+                              }
+                              disabled={offerLoadingId === candidate.id}
+                              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-xs transition hover:bg-slate-50"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                              View Offer
+                            </button>
+
+                            {candidate.status !== "offer_declined" && (
+                              <button
+                                type="button"
+                                onClick={() => void handleSendOfferEmail(candidate)}
+                                disabled={offerLoadingId === candidate.id}
+                                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-50"
+                              >
+                                <Mail className="h-3.5 w-3.5" />
+                                {offerLoadingId === candidate.id ? "Sending..." : "Send Email"}
+                              </button>
+                            )}
+                          </div>
                         ) : candidate.status === "selected" ? (
                           <button
                             type="button"
-                            onClick={() =>
-                              void handleGenerateOffer(candidate)
-                            }
+                            onClick={() => void handleGenerateOffer(candidate)}
                             disabled={offerLoadingId === candidate.id}
                             className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
                           >
@@ -2719,21 +2830,21 @@ export default function JoiningCandidates() {
                           </button>
                         ) : null}
 
+
                         {(candidate.status === "selected" ||
                           candidate.status === "offer_sent") && (
-                          <button
-                            type="button"
-                            onClick={() => handleEditOffer(candidate)}
-                            disabled={
-                              offerLoadingId === candidate.id ||
-                              offerEditSaving
-                            }
-                            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 shadow-xs transition hover:bg-indigo-50 disabled:opacity-50"
-                          >
-                            {candidate.status === "offer_sent"
-                              ? "Edit & Resend Offer"
-                              : "Edit Offer"}
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() => handleEditOffer(candidate)}
+                              disabled={
+                                offerLoadingId === candidate.id ||
+                                offerEditSaving
+                              }
+                              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 shadow-xs transition hover:bg-indigo-50 disabled:opacity-50"
+                            >
+                              <FileText className="h-3.5 w-3.5" />
+                              Edit Offer
+                            </button>
                         )}
 
                         {candidate.status === "offer_accepted" && (
@@ -3252,172 +3363,6 @@ export default function JoiningCandidates() {
                   className="rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {moveLoading ? "Moving Candidate..." : "Confirm & Continue"}
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
-
-      {/* Candidate Lifecycle History Modal */}
-      {isMounted &&
-        selectedHistoryCandidate &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[9995] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm animate-in fade-in duration-200"
-            onMouseDown={(event) => {
-              if (event.target === event.currentTarget) {
-                setSelectedHistoryCandidate(null);
-              }
-            }}
-          >
-            <div
-              className="relative my-auto w-full max-w-lg overflow-hidden rounded-2xl bg-white shadow-2xl border border-slate-200"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {/* Header */}
-              <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/70 px-6 py-4">
-                <div className="flex items-center gap-3">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 border border-indigo-100">
-                    <History className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <h3 className="font-bold text-slate-900 text-base">
-                      Candidate Lifecycle History
-                    </h3>
-                    <p className="text-xs text-slate-500 font-medium">
-                      {selectedHistoryCandidate.first_name} {selectedHistoryCandidate.last_name} • {selectedHistoryCandidate.designation || "Candidate"}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedHistoryCandidate(null)}
-                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition"
-                >
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-
-              {/* Timeline Milestones */}
-              <div className="p-6 space-y-6">
-                {[
-                  {
-                    id: "candidate_created",
-                    label: "Candidate Profile Created",
-                    description: "Candidate details and offer parameters registered in pipeline",
-                    timestamp: selectedHistoryCandidate.created_at,
-                    icon: UserPlus,
-                    isDone: Boolean(selectedHistoryCandidate.created_at),
-                  },
-                  {
-                    id: "offer_sent",
-                    label: "Offer Letter Sent",
-                    description: "Offer generated and dispatched to candidate's email",
-                    timestamp: selectedHistoryCandidate.timeline_history?.offer_sent_at,
-                    icon: Send,
-                    isDone: Boolean(selectedHistoryCandidate.timeline_history?.offer_sent_at),
-                  },
-                  {
-                    id: "offer_accepted",
-                    label: "Offer Accepted",
-                    description: "Candidate reviewed and officially accepted the offer",
-                    timestamp: selectedHistoryCandidate.timeline_history?.offer_accepted_at,
-                    icon: CheckCircle2,
-                    isDone: Boolean(selectedHistoryCandidate.timeline_history?.offer_accepted_at),
-                  },
-                  {
-                    id: "onboarding_completed",
-                    label: "Onboarding Completed",
-                    description: "Candidate submitted required profile, address, bank, and documents",
-                    timestamp: selectedHistoryCandidate.timeline_history?.onboarding_submitted_at,
-                    icon: FileText,
-                    isDone: Boolean(selectedHistoryCandidate.timeline_history?.onboarding_submitted_at),
-                  },
-                  {
-                    id: "onboarding_verified",
-                    label: "Onboarding Verified",
-                    description: "HR verified candidate identity, previous employment, and documents",
-                    timestamp: selectedHistoryCandidate.timeline_history?.onboarding_verified_at,
-                    icon: Award,
-                    isDone: Boolean(selectedHistoryCandidate.timeline_history?.onboarding_verified_at),
-                  },
-                  {
-                    id: "joining_letter_sent",
-                    label: "Joining Letter Sent",
-                    description: "Official joining & appointment letter dispatched to candidate",
-                    timestamp: selectedHistoryCandidate.timeline_history?.joining_letter_sent_at,
-                    icon: Sparkles,
-                    isDone: Boolean(selectedHistoryCandidate.timeline_history?.joining_letter_sent_at),
-                  },
-                ].map((step, idx, arr) => (
-                  <div key={step.id} className="relative flex items-start gap-4">
-                    {idx < arr.length - 1 && (
-                      <div
-                        className={`absolute left-5 top-10 h-full w-0.5 -ml-px ${
-                          step.isDone ? "bg-emerald-400" : "bg-slate-200"
-                        }`}
-                      />
-                    )}
-                    <div
-                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition ${
-                        step.isDone
-                          ? "border-emerald-200 bg-emerald-50 text-emerald-600 shadow-xs"
-                          : "border-slate-200 bg-slate-50 text-slate-400"
-                      }`}
-                    >
-                      <step.icon className="h-5 w-5" />
-                    </div>
-                    <div className="flex-1 min-w-0 pt-0.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <p
-                          className={`text-sm font-bold ${
-                            step.isDone ? "text-slate-900" : "text-slate-500"
-                          }`}
-                        >
-                          {step.label}
-                        </p>
-                        <span
-                          className={`inline-flex shrink-0 items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            step.isDone
-                              ? "bg-emerald-100 text-emerald-800"
-                              : "bg-slate-100 text-slate-500"
-                          }`}
-                        >
-                          {step.isDone ? "Completed" : "Pending"}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-500 mt-0.5">{step.description}</p>
-                      {step.timestamp ? (
-                        <p className="mt-1 text-xs font-semibold text-emerald-700 flex items-center gap-1.5">
-                          <Clock className="h-3 w-3" />
-                          <span>
-                            {new Date(step.timestamp).toLocaleString("en-IN", {
-                              day: "2-digit",
-                              month: "short",
-                              year: "numeric",
-                              hour: "2-digit",
-                              minute: "2-digit",
-                              hour12: true,
-                            })}
-                          </span>
-                        </p>
-                      ) : (
-                        <p className="mt-1 text-xs text-slate-400 italic">Not yet recorded</p>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              {/* Footer */}
-              <div className="border-t border-slate-100 bg-slate-50/50 px-6 py-3.5 flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => setSelectedHistoryCandidate(null)}
-                  className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 shadow-xs hover:bg-slate-50 transition"
-                >
-                  Close History
                 </button>
               </div>
             </div>

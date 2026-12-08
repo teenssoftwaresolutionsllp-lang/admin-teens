@@ -19,6 +19,7 @@ export default function OfferResponseForm({
   const [firstName, setFirstName] = useState("");
   const [message, setMessage] = useState("");
   const [completed, setCompleted] = useState(false);
+  const [rejectionReason, setRejectionReason] = useState("");
 
   const accepting = action === "accept_offer";
 
@@ -67,6 +68,18 @@ export default function OfferResponseForm({
   async function submitDecision() {
     if (submitting || completed) return;
 
+    const trimmedReason = rejectionReason.trim();
+
+    if (!accepting && !trimmedReason) {
+      setMessage("Please provide a reason for declining the offer.");
+      return;
+    }
+
+    if (!accepting && trimmedReason.length > 2000) {
+      setMessage("The rejection reason cannot exceed 2000 characters.");
+      return;
+    }
+
     setSubmitting(true);
     setMessage("");
 
@@ -76,7 +89,11 @@ export default function OfferResponseForm({
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ token, action }),
+        body: JSON.stringify({
+          token,
+          action,
+          rejectionReason: accepting ? null : trimmedReason,
+        }),
       });
 
       const result = await response.json();
@@ -141,10 +158,43 @@ export default function OfferResponseForm({
                 : "By confirming, you decline the offer described in your offer letter."}
             </div>
 
+            {!accepting && (
+              <div className="mt-5">
+                <label
+                  htmlFor="rejectionReason"
+                  className="mb-2 block text-sm font-semibold text-slate-800"
+                >
+                  Reason for Rejection
+                  <span className="ml-1 text-red-600">*</span>
+                </label>
+
+                <textarea
+                  id="rejectionReason"
+                  value={rejectionReason}
+                  onChange={(event) => {
+                    setRejectionReason(event.target.value);
+                    if (message) setMessage("");
+                  }}
+                  maxLength={2000}
+                  rows={5}
+                  required
+                  placeholder="Please tell us why you are declining this offer..."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm text-slate-800 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                />
+
+                <p className="mt-1 text-right text-xs text-slate-400">
+                  {rejectionReason.length}/2000 characters
+                </p>
+              </div>
+            )}
+
             <button
               type="button"
               onClick={() => void submitDecision()}
-              disabled={submitting}
+              disabled={
+                submitting ||
+                (!accepting && !rejectionReason.trim())
+              }
               className="mt-5 w-full rounded-lg bg-indigo-600 px-4 py-3 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {submitting

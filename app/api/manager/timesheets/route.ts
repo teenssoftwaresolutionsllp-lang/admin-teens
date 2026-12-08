@@ -1,3 +1,4 @@
+
 import { NextResponse } from "next/server";
 import {
   createClient,
@@ -9,7 +10,6 @@ export const revalidate = 0;
 
 type TeamMember = {
   id: string;
-  user_id: string | null;
   first_name: string | null;
   last_name: string | null;
   employee_id: string | null;
@@ -46,6 +46,24 @@ type TimesheetRecord = {
   updated_at?: string;
 };
 
+type DailySubmissionStatus = {
+  date: string;
+  submitted: boolean;
+  hours: number;
+};
+
+type EmployeeSubmissionStatus = {
+  employeeUuid: string;
+  employeeId: string;
+  employee: string;
+  timesheetId: string | null;
+  status: "Submitted" | "Not Submitted";
+  submitted: boolean;
+  submittedDates: string[];
+  submittedHours: number;
+  dailyStatuses: DailySubmissionStatus[];
+};
+
 function jsonResponse(
   data: Record<string, unknown>,
   status = 200
@@ -72,6 +90,11 @@ function isValidDate(value: string) {
     !Number.isNaN(date.getTime()) &&
     date.toISOString().slice(0, 10) === value
   );
+}
+
+function isMonday(value: string) {
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return date.getUTCDay() === 1;
 }
 
 function getMonday(dateValue: string) {
@@ -179,23 +202,6 @@ function isSubmittedStatus(status: unknown) {
   ].includes(status.trim().toLowerCase());
 }
 
-/**
- * Returns the dates actually submitted by an employee.
- *
- * New daily workflow:
- * submittedDates = ["2026-12-01", "2026-12-02"]
- *
- * Alternative daily workflow:
- * statusByWeek = {
- *   "2026-12-01": "submitted",
- *   "2026-12-02": "draft"
- * }
- *
- * Legacy weekly workflow:
- * If no daily submission information exists and the
- * parent record status is submitted, all seven days
- * are treated as submitted.
- */
 function getSubmittedDates(record: TimesheetRecord) {
   const submittedDates = new Set<string>();
 
@@ -203,25 +209,26 @@ function getSubmittedDates(record: TimesheetRecord) {
 
   if (!data) {
     if (record.status?.toLowerCase() === "submitted") {
-      return new Set(getWeekDates(record.week_start_date));
+      return new Set(
+        getWeekDates(record.week_start_date)
+      );
     }
 
     return submittedDates;
   }
 
-  // 1. Read explicitly submitted dates.
   if (Array.isArray(data.submittedDates)) {
     data.submittedDates.forEach((date) => {
       if (
         typeof date === "string" &&
-        isValidDate(date)
+        isValidDate(date) &&
+        getMonday(date) === record.week_start_date
       ) {
         submittedDates.add(date);
       }
     });
   }
 
-  // 2. Read date-wise status from each timesheet entry.
   const entries = Array.isArray(data.entries)
     ? data.entries
     : [];
@@ -246,6 +253,7 @@ function getSubmittedDates(record: TimesheetRecord) {
       ([date, status]) => {
         if (
           isValidDate(date) &&
+          getMonday(date) === record.week_start_date &&
           isSubmittedStatus(status)
         ) {
           submittedDates.add(date);
@@ -254,27 +262,38 @@ function getSubmittedDates(record: TimesheetRecord) {
     );
   });
 
-  // 3. Legacy weekly submission fallback.
-  // Do not use this fallback when daily submission
-  // information exists, even if no day was submitted.
   if (
     !hasDailyStatusMetadata &&
     record.status?.toLowerCase() === "submitted"
   ) {
-    return new Set(getWeekDates(record.week_start_date));
+    return new Set(
+      getWeekDates(record.week_start_date)
+    );
   }
 
   return submittedDates;
 }
 
+function getEntryHours(
+  entry: TimesheetEntry,
+  date: string
+) {
+  const rawHours = entry.hours?.[date];
+  const hours = Number(rawHours ?? 0);
+
+  if (
+    !Number.isFinite(hours) ||
+    hours <= 0 ||
+    hours > 24
+  ) {
+    return 0;
+  }
+
+  return hours;
+}
+
 // =====================================================
 // GET TEAM TIMESHEETS
-//
-// ?date=2026-12-04
-// Returns submitted entries for that date.
-//
-// ?weekStartDate=2026-11-30
-// Returns submitted entries for the entire week.
 // =====================================================
 
 export async function GET(request: Request) {
@@ -294,6 +313,8 @@ export async function GET(request: Request) {
           success: false,
           error: "Unauthorized. Please log in again.",
           timesheets: [],
+          employeeStatuses: [],
+          dailySubmissionStatuses: [],
         },
         401
       );
@@ -327,6 +348,8 @@ export async function GET(request: Request) {
           success: false,
           error: "Manager employee profile not found.",
           timesheets: [],
+          employeeStatuses: [],
+          dailySubmissionStatuses: [],
         },
         404
       );
@@ -341,6 +364,8 @@ export async function GET(request: Request) {
           error:
             "You are not authorized as a Reporting Manager.",
           timesheets: [],
+          employeeStatuses: [],
+          dailySubmissionStatuses: [],
         },
         403
       );
@@ -363,6 +388,8 @@ export async function GET(request: Request) {
             success: false,
             error: "Invalid selected date.",
             timesheets: [],
+            employeeStatuses: [],
+            dailySubmissionStatuses: [],
           },
           400
         );
@@ -374,9 +401,7 @@ export async function GET(request: Request) {
       if (requestedWeek) {
         if (
           !isValidDate(requestedWeek) ||
-          new Date(
-            `${requestedWeek}T00:00:00.000Z`
-          ).getUTCDay() !== 1
+          !isMonday(requestedWeek)
         ) {
           return jsonResponse(
             {
@@ -384,6 +409,8 @@ export async function GET(request: Request) {
               error:
                 "Week start date must be a valid Monday.",
               timesheets: [],
+              employeeStatuses: [],
+              dailySubmissionStatuses: [],
             },
             400
           );
@@ -396,6 +423,8 @@ export async function GET(request: Request) {
               error:
                 "Selected date does not belong to the requested week.",
               timesheets: [],
+              employeeStatuses: [],
+              dailySubmissionStatuses: [],
             },
             400
           );
@@ -404,9 +433,7 @@ export async function GET(request: Request) {
     } else if (requestedWeek) {
       if (
         !isValidDate(requestedWeek) ||
-        new Date(
-          `${requestedWeek}T00:00:00.000Z`
-        ).getUTCDay() !== 1
+        !isMonday(requestedWeek)
       ) {
         return jsonResponse(
           {
@@ -414,6 +441,8 @@ export async function GET(request: Request) {
             error:
               "Week start date must be a valid Monday.",
             timesheets: [],
+            employeeStatuses: [],
+            dailySubmissionStatuses: [],
           },
           400
         );
@@ -423,6 +452,8 @@ export async function GET(request: Request) {
     } else {
       weekStartDate = getMonday(getTodayIndia());
     }
+
+    const weekDates = getWeekDates(weekStartDate);
 
     // 5. Fetch employees assigned to this manager.
 
@@ -445,7 +476,9 @@ export async function GET(request: Request) {
       throw teamError;
     }
 
-    if (!teamMembers || teamMembers.length === 0) {
+    const employees = (teamMembers ?? []) as TeamMember[];
+
+    if (employees.length === 0) {
       return jsonResponse({
         success: true,
         managerId: manager.id,
@@ -454,24 +487,21 @@ export async function GET(request: Request) {
         view: dailyFilter ? "day" : "week",
         teamCount: 0,
         timesheetCount: 0,
+        notSubmittedCount: 0,
         dailyEntryCount: 0,
         totalHours: 0,
         timesheets: [],
+        employeeStatuses: [],
+        dailySubmissionStatuses: [],
         message: "No employees are assigned to your team.",
       });
     }
-
-    const employees = teamMembers as TeamMember[];
 
     const employeeIds = employees.map(
       (employee) => employee.id
     );
 
     // 6. Fetch weekly records.
-    //
-    // Do not filter by parent status = submitted.
-    // A weekly record can be draft while individual
-    // days inside that record have been submitted.
 
     const {
       data: timesheetRecords,
@@ -506,7 +536,7 @@ export async function GET(request: Request) {
       throw timesheetError;
     }
 
-    // 7. Employee lookup.
+    // 7. Create employee lookup.
 
     const employeeMap = new Map<string, TeamMember>(
       employees.map((employee) => [
@@ -515,7 +545,33 @@ export async function GET(request: Request) {
       ])
     );
 
-    // 8. Convert weekly JSON into submitted daily records.
+    // 8. Prepare employee-level submission status.
+
+    const employeeStatusMap = new Map<
+      string,
+      EmployeeSubmissionStatus
+    >();
+
+    employees.forEach((employee) => {
+      employeeStatusMap.set(employee.id, {
+        employeeUuid: employee.id,
+        employeeId:
+          employee.employee_id || employee.id,
+        employee: getEmployeeName(employee),
+        timesheetId: null,
+        status: "Not Submitted",
+        submitted: false,
+        submittedDates: [],
+        submittedHours: 0,
+        dailyStatuses: weekDates.map((date) => ({
+          date,
+          submitted: false,
+          hours: 0,
+        })),
+      });
+    });
+
+    // 9. Flatten submitted daily entries.
 
     const flattenedTimesheets: Record<
       string,
@@ -530,7 +586,25 @@ export async function GET(request: Request) {
 
       if (!employee) continue;
 
+      const employeeStatus = employeeStatusMap.get(
+        record.employee_id
+      );
+
+      if (!employeeStatus) continue;
+
       const submittedDates = getSubmittedDates(record);
+
+      employeeStatus.timesheetId = record.id;
+
+      submittedDates.forEach((date) => {
+        if (!weekDates.includes(date)) return;
+
+        if (
+          !employeeStatus.submittedDates.includes(date)
+        ) {
+          employeeStatus.submittedDates.push(date);
+        }
+      });
 
       const entries = Array.isArray(
         record.timesheet_data?.entries
@@ -542,62 +616,46 @@ export async function GET(request: Request) {
         const dailyHours = entry.hours ?? {};
 
         Object.entries(dailyHours).forEach(
-          ([date, rawHours]) => {
+          ([date]) => {
             if (!isValidDate(date)) return;
 
-            const hours = Number(rawHours);
+            if (!weekDates.includes(date)) return;
 
-            if (
-              !Number.isFinite(hours) ||
-              hours <= 0 ||
-              hours > 24
-            ) {
-              return;
-            }
-
-            // Only include dates actually submitted.
-
-            if (!submittedDates.has(date)) {
-              return;
-            }
-
-            // Daily view: selected date only.
+            if (!submittedDates.has(date)) return;
 
             if (dailyFilter && date !== dailyFilter) {
               return;
             }
 
-            submittedEmployeeIds.add(record.employee_id);
+            const hours = getEntryHours(entry, date);
+
+            if (hours <= 0) return;
+
+            const dailyStatus =
+              employeeStatus.dailyStatuses.find(
+                (item) => item.date === date
+              );
+
+            if (dailyStatus) {
+              dailyStatus.hours += hours;
+            }
 
             flattenedTimesheets.push({
               id: `${record.id}-${entry.id ?? entryIndex}-${date}`,
-
               timesheetId: record.id,
-
               employee: getEmployeeName(employee),
-
               employeeId:
                 employee.employee_id || employee.id,
-
               employeeUuid: employee.id,
-
               date,
-
               weekStartDate: record.week_start_date,
-
               project: getDisplayProject(entry),
-
               task: getDisplayTask(entry),
-
               hours,
-
               status: "Submitted",
-
               submittedAt: record.submitted_at,
-
               managerComments:
                 record.manager_comments ?? "",
-
               billable: entry.billable ?? false,
             });
           }
@@ -605,7 +663,59 @@ export async function GET(request: Request) {
       });
     }
 
-    // 9. Sort by date and employee.
+    // 10. Finalize employee-level status.
+
+    employeeStatusMap.forEach((employeeStatus) => {
+      employeeStatus.submittedDates.sort();
+
+      employeeStatus.dailyStatuses.forEach(
+        (dailyStatus) => {
+          dailyStatus.submitted =
+            employeeStatus.submittedDates.includes(
+              dailyStatus.date
+            );
+        }
+      );
+
+      const relevantDates = dailyFilter
+        ? [dailyFilter]
+        : weekDates;
+
+      const hasSubmittedRelevantDate =
+        relevantDates.some((date) =>
+          employeeStatus.submittedDates.includes(date)
+        );
+
+      employeeStatus.submitted =
+        hasSubmittedRelevantDate;
+
+      employeeStatus.status = hasSubmittedRelevantDate
+        ? "Submitted"
+        : "Not Submitted";
+
+      employeeStatus.submittedHours =
+        employeeStatus.dailyStatuses.reduce(
+          (total, dailyStatus) => {
+            if (
+              dailyFilter &&
+              dailyStatus.date !== dailyFilter
+            ) {
+              return total;
+            }
+
+            return total + dailyStatus.hours;
+          },
+          0
+        );
+
+      if (hasSubmittedRelevantDate) {
+        submittedEmployeeIds.add(
+          employeeStatus.employeeUuid
+        );
+      }
+    });
+
+    // 11. Sort timesheet entries.
 
     flattenedTimesheets.sort((a, b) => {
       const dateCompare = String(a.date).localeCompare(
@@ -621,35 +731,65 @@ export async function GET(request: Request) {
       );
     });
 
-    // 10. Calculate total submitted hours.
+    // 12. Sort employee statuses.
+
+    const employeeStatuses = Array.from(
+      employeeStatusMap.values()
+    ).sort((a, b) =>
+      a.employee.localeCompare(b.employee)
+    );
+
+    // 13. Calculate total submitted hours.
 
     const totalHours = flattenedTimesheets.reduce(
-      (total, item) => total + Number(item.hours || 0),
+      (total, item) =>
+        total + Number(item.hours || 0),
       0
     );
 
-    // 11. Return response.
+    // 14. Return response.
 
     return jsonResponse({
       success: true,
-
       managerId: manager.id,
-
       weekStartDate,
-
       selectedDate: dailyFilter,
-
       view: dailyFilter ? "day" : "week",
-
       teamCount: employees.length,
-
       timesheetCount: submittedEmployeeIds.size,
-
+      notSubmittedCount:
+        employees.length - submittedEmployeeIds.size,
       dailyEntryCount: flattenedTimesheets.length,
-
       totalHours,
-
       timesheets: flattenedTimesheets,
+      employeeStatuses,
+      dailySubmissionStatuses: employeeStatuses.map(
+        (employee) => {
+          const selectedDailyStatus = dailyFilter
+            ? employee.dailyStatuses.find(
+                (item) => item.date === dailyFilter
+              )
+            : undefined;
+
+          const submitted = dailyFilter
+            ? employee.submittedDates.includes(dailyFilter)
+            : employee.submitted;
+
+          return {
+            employeeUuid: employee.employeeUuid,
+            employeeId: employee.employeeId,
+            employee: employee.employee,
+            date: dailyFilter,
+            submitted,
+            status: submitted
+              ? "Submitted"
+              : "Not Submitted",
+            submittedHours: dailyFilter
+              ? selectedDailyStatus?.hours ?? 0
+              : employee.submittedHours,
+          };
+        }
+      ),
     });
   } catch (error: unknown) {
     console.error(
@@ -665,6 +805,8 @@ export async function GET(request: Request) {
             ? error.message
             : "Unable to fetch team timesheets.",
         timesheets: [],
+        employeeStatuses: [],
+        dailySubmissionStatuses: [],
       },
       500
     );

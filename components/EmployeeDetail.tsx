@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase-browser";
 import Image from "next/image";
 import { toast } from "react-hot-toast";
-import { User, MapPin, Briefcase, CreditCard, FileText, Gift, Edit, DeleteIcon, LaptopMinimal, Phone, Eye, EyeOff, Copy, File } from "lucide-react";
+import { User, MapPin, Briefcase, CreditCard, FileText, Gift, KeyRound, Edit, UserX, LaptopMinimal, Phone, Eye, EyeOff, Copy, File } from "lucide-react";
 import Link from "next/link";
 import { useEffect,useState } from "react";
 import DocumentUpload from "./DocumentUpload";
@@ -15,6 +15,8 @@ interface EmployeeDetailProps {
   documents: EmployeeDocument[];
   educationRecords: Record<string, unknown>[];
   previousEmploymentRecords: Record<string, unknown>[];
+  resignationRequests: Record<string, unknown>[];
+  resignationRevertRequests: Record<string, unknown>[];
   role: UserRole;
 }
 
@@ -40,7 +42,67 @@ function DetailTile({ label, value }: { label: string; value: React.ReactNode })
   );
 }
 
-export default function EmployeeDetail({ employee, documents, educationRecords,previousEmploymentRecords,role }: EmployeeDetailProps) {
+function formatEmploymentDuration(
+  startDate: string | null,
+  endDate: string | null
+): string {
+  if (!startDate) return "N/A";
+
+  const startParts = startDate.slice(0, 10).split("-").map(Number);
+
+  const endParts = (endDate || new Date().toISOString().slice(0, 10))
+    .slice(0, 10)
+    .split("-")
+    .map(Number);
+
+  if (
+    startParts.length !== 3 ||
+    endParts.length !== 3 ||
+    [...startParts, ...endParts].some(Number.isNaN)
+  ) {
+    return "N/A";
+  }
+
+  const [startYear, startMonth, startDay] = startParts;
+  const [endYear, endMonth, endDay] = endParts;
+
+  const start = Date.UTC(startYear, startMonth - 1, startDay);
+  const end = Date.UTC(endYear, endMonth - 1, endDay);
+
+  if (end < start) return "N/A";
+
+  let years = endYear - startYear;
+  let months = endMonth - startMonth;
+  let days = endDay - startDay;
+
+  if (days < 0) {
+    months -= 1;
+    days += new Date(Date.UTC(endYear, endMonth - 1, 0)).getUTCDate();
+  }
+
+  if (months < 0) {
+    years -= 1;
+    months += 12;
+  }
+
+  const result: string[] = [];
+
+  if (years > 0) {
+    result.push(`${years} ${years === 1 ? "year" : "years"}`);
+  }
+
+  if (months > 0) {
+    result.push(`${months} ${months === 1 ? "month" : "months"}`);
+  }
+
+  if (days > 0) {
+    result.push(`${days} ${days === 1 ? "day" : "days"}`);
+  }
+
+  return result.length > 0 ? result.join(", ") : "Less than a day";
+}
+
+export default function EmployeeDetail({ employee, documents, educationRecords,previousEmploymentRecords,resignationRequests,resignationRevertRequests,role }: EmployeeDetailProps) {
   const router = useRouter();
   const [isLoading, setIsLoading] = useState(false);
   const [activeTab, setActiveTab] = useState(0);
@@ -57,6 +119,8 @@ export default function EmployeeDetail({ employee, documents, educationRecords,p
 
   const [earlyReleaseDate, setEarlyReleaseDate] = useState("");
   const [earlyReleaseReason, setEarlyReleaseReason] = useState("");
+  const [earlyReleaseRequestId, setEarlyReleaseRequestId] = useState<string | null>(null);
+  const [showResignationHistory, setShowResignationHistory] = useState(false);
   const [showEarlyReleaseForm, setShowEarlyReleaseForm] = useState(false);
   const [showCompleteNoticeConfirm, setShowCompleteNoticeConfirm] = useState(false);
   const [gratuityMessage, setGratuityMessage] = useState<{
@@ -64,7 +128,7 @@ export default function EmployeeDetail({ employee, documents, educationRecords,p
     message: string;
   } | null>(null);
   const [showExitMenu, setShowExitMenu] = useState(false);
-  const [exitAction, setExitAction] = useState< "resigned" | "laid_off" | "terminated" | null > (null);
+  const [exitAction, setExitAction] = useState<  "resignation" |"resigned" | "laid_off" | "terminated" | null > (null);
   const [exitReason, setExitReason] = useState("");
   const [exitDate, setExitDate] = useState("");
   const [exitLoginDays, setExitLoginDays] = useState("45");
@@ -83,8 +147,7 @@ export default function EmployeeDetail({ employee, documents, educationRecords,p
     return "*".repeat(str.length - visibleCount) + str.slice(-visibleCount);
   };
 
-  const renderSensitiveField = (label: string,value: string | null | undefined,fieldKey: string) => 
-    {
+  const renderSensitiveField = (label: string,value: string | null | undefined,fieldKey: string) => {
       const canReveal = role === "hr" || role === "ceo";
       const isRevealed = Boolean(revealedFields[fieldKey]);
       const hasValue = Boolean(value?.trim());
@@ -149,6 +212,26 @@ export default function EmployeeDetail({ employee, documents, educationRecords,p
     return new Date(dateStr).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
   };
 
+  const calculateAge = (dateStr?: string | null): string => {
+    if (!dateStr) return "N/A";
+
+    const dob = new Date(`${dateStr}T00:00:00`);
+    if (Number.isNaN(dob.getTime())) return "N/A";
+
+    const today = new Date();
+    let age = today.getFullYear() - dob.getFullYear();
+
+    if (
+      today.getMonth() < dob.getMonth() ||
+      (today.getMonth() === dob.getMonth() &&
+        today.getDate() < dob.getDate())
+    ) {
+      age--;
+    }
+
+    return age >= 0 ? `${age} Years` : "N/A";
+  };
+
   const calculatePlannedLastWorkingDate = (date: string,days: number) => 
   {
     if (!date || !Number.isInteger(days) || days < 1) return "";
@@ -180,20 +263,20 @@ export default function EmployeeDetail({ employee, documents, educationRecords,p
     educational_details?: Record<string, string> | null;
   }).educational_details || {};
 
-const educationSections = [
-  { title: "10th / SSC", prefix: "education_10th" },
-  { title: "12th / Intermediate", prefix: "education_12th" },
-  { title: "Graduation", prefix: "education_graduation" },
-  { title: "Post Graduation", prefix: "education_post_graduation" },
-  { title: "Diploma", prefix: "education_diploma" },
-];
-const getEducationValue = (value: unknown): string => {
-  if (value === null || value === undefined) {
-    return "";
-  }
+  const educationSections = [
+    { title: "10th / SSC", prefix: "education_10th" },
+    { title: "12th / Intermediate", prefix: "education_12th" },
+    { title: "Graduation", prefix: "education_graduation" },
+    { title: "Post Graduation", prefix: "education_post_graduation" },
+    { title: "Diploma", prefix: "education_diploma" },
+  ];
+  const getEducationValue = (value: unknown): string => {
+    if (value === null || value === undefined) {
+      return "";
+    }
 
-  return String(value).trim();
-};
+    return String(value).trim();
+  };
 
 
 //   const educationDetails =
@@ -541,6 +624,7 @@ const getEmployeeStatusLabel = () => {
   };
 
 
+
   const handleEarlyRelease = async () => {
     if (!earlyReleaseDate) {
       toast.error("Please select the actual release date");
@@ -564,6 +648,25 @@ const getEmployeeStatusLabel = () => {
       return;
     }
 
+    // The release date must be earlier than the approved planned LWD.
+    if (
+      plannedLastWorkingDate &&
+      earlyReleaseDate >= plannedLastWorkingDate
+    ) {
+      toast.error(
+        "Early-release date must be earlier than the planned last working date"
+      );
+      return;
+    }
+
+    if (
+      !window.confirm(
+        "Are you sure you want to approve early release for this employee?"
+      )
+    ) {
+      return;
+    }
+
     try {
       setIsLoading(true);
 
@@ -575,7 +678,6 @@ const getEmployeeStatusLabel = () => {
           notice_status: "early_release",
           early_release_date: earlyReleaseDate,
           early_release_reason: earlyReleaseReason.trim(),
-          exit_date: earlyReleaseDate,
           temporary_login_days: loginDays,
         }),
       });
@@ -587,17 +689,24 @@ const getEmployeeStatusLabel = () => {
       }
 
       toast.success("Early release recorded successfully");
+
       setShowEarlyReleaseForm(false);
       setEarlyReleaseDate("");
       setEarlyReleaseReason("");
+
       router.refresh();
     } catch (error: unknown) {
-      const msg = error instanceof Error ? error.message : "Failed to record early release";
+      const msg =
+        error instanceof Error
+          ? error.message
+          : "Failed to record early release";
+
       toast.error(msg);
     } finally {
       setIsLoading(false);
     }
   };
+
 
   const handleCompleteNotice = async () => {
     if (!plannedLastWorkingDate) {
@@ -652,18 +761,18 @@ const getEmployeeStatusLabel = () => {
     (currentStatus === "resigned" && currentNoticeStatus !== "notice_period");
 
   const tabs = [
-    { name: "Personal", icon: User },
-    { name: "Current Employment", icon: Briefcase },
-    { name: "Previous Employment", icon: Briefcase },
-    { name: "Education", icon: FileText },
-    { name: "Statutory", icon: File },
-    { name: "Skills & Certification", icon: FileText },
-    { name: "Bank & Identity", icon: CreditCard },
-    { name: "Address & Emergency", icon: MapPin },
-    { name: "Documentation", icon: FileText },
-    { name: "Accessory Management", icon: LaptopMinimal },
-    { name: "Gratuity", icon: Gift },
-    ...(!isExitStatus ? [{ name: "Terminated", icon: DeleteIcon }] : []),
+    { name: "Personal", icon: User },                         
+    { name: "Current Employment", icon: Briefcase },          
+    { name: "Previous Employment", icon: Briefcase },          
+    { name: "Education", icon: FileText },                    
+    { name: "Statutory", icon: File },                         
+    { name: "Skills & Certification", icon: KeyRound },        
+    { name: "Bank & Identity", icon: CreditCard },             
+    { name: "Address", icon: MapPin },                         
+    { name: "Documentation", icon: FileText },                 
+    { name: "Accessory Management", icon: LaptopMinimal },     
+    { name: "Gratuity", icon: Gift },                        
+    { name: "Employee Exit", icon: UserX },                    
   ];
 
   const handleTakeGratuity = () => {
@@ -727,7 +836,6 @@ const getEmployeeStatusLabel = () => {
     <div className="space-y-6">
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200/90 p-6 sm:p-7 flex flex-col md:flex-row items-start md:items-center justify-between gap-5">
         <div className="flex items-center gap-5">
-
           {/* Employee Profile Photo */}
           <div className="w-18 h-18 sm:w-20 sm:h-20 overflow-hidden rounded-2xl bg-indigo-100 shadow-md shadow-indigo-100">
             {employee.profile_photo_url ? (
@@ -745,6 +853,7 @@ const getEmployeeStatusLabel = () => {
               </div>
             )}
           </div>
+
           <div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
               {employee.first_name} {employee.last_name}
@@ -773,8 +882,11 @@ const getEmployeeStatusLabel = () => {
             </div>
           </div>
         </div>
-        {(role === "ceo" || role === "hr") && !["resigned", "laid_off", "terminated", "inactive"].includes( employee.status?.toLowerCase() || "") &&
-         (
+
+        {(role === "ceo" || role === "hr") &&
+          !["resigned", "laid_off", "terminated", "inactive"].includes(
+            employee.status?.toLowerCase() || ""
+          ) && (
             <Link
               href={`/dashboard/employees/${employee.id}/edit`}
               className="flex items-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm hover:shadow transition-all"
@@ -791,6 +903,7 @@ const getEmployeeStatusLabel = () => {
           {tabs.map((tab, idx) => {
             const Icon = tab.icon;
             const isActive = activeTab === idx;
+
             return (
               <button
                 key={tab.name}
@@ -801,7 +914,11 @@ const getEmployeeStatusLabel = () => {
                     : "text-slate-500 hover:text-slate-800 hover:bg-slate-100/60"
                 }`}
               >
-                <Icon className={`w-4 h-4 ${isActive ? "text-indigo-600" : "text-slate-400"}`} />
+                <Icon
+                  className={`w-4 h-4 ${
+                    isActive ? "text-indigo-600" : "text-slate-400"
+                  }`}
+                />
                 <span>{tab.name}</span>
               </button>
             );
@@ -811,275 +928,83 @@ const getEmployeeStatusLabel = () => {
         <div className="p-6 sm:p-7">
           {/* Personal */}
           {activeTab === 0 && (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              <DetailTile label="First Name" value={employee.first_name} />
-              <DetailTile label="Last Name" value={employee.last_name} />
-              <DetailTile label="Email Address" value={employee.email} />
-              <DetailTile label="Phone Number" value={employee.phone} />
-              <DetailTile label="Date of Birth" value={formatDate(employee.date_of_birth)} />
-              <DetailTile label="Gender" value={<span className="capitalize">{employee.gender || "N/A"}</span>} />
-              <DetailTile label="Blood Group" value={employee.blood_group} />
-              <DetailTile label="Marital Status" value={<span className="capitalize">{employee.marital_status || "N/A"}</span>} />
-            </div>
-          )}
-
-          {/*Curr Employment */}
-          {activeTab === 1 && (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              <DetailTile label="Employee ID" value={employee.employee_id} />
-              <DetailTile label="Department" value={employee.department?.name} />
-              <DetailTile label="Designation" value={employee.designation} />
-              <DetailTile label="Employment Type" value={<span className="capitalize">{employee.employment_type?.replace("-", " ") || "N/A"}</span>} />
-              <DetailTile label="Joining Date" value={formatDate(employee.joining_date)} />
-              <DetailTile label="Probation End Date" value={formatDate(employee.probation_end_date)} />
-              <DetailTile label="Confirmation Date" value={formatDate(employee.confirmation_date)} />
-              <DetailTile label="Shift" value={ employee.shift_type === "night" ? "Night (06:30 PM – 03:30 AM)" : "General (09:00 AM – 06:00 PM)"}/>
-              <DetailTile label="Experience Level" value={employee.experience_level === "fresher" ? "Fresher" : employee.experience_level === "experienced" ? "Experienced": "Not provided"}/>
-              <DetailTile label="Total Experience" value={employee.experience_level === "fresher"? "0 Years, 0 Months" : employee.experience_level === "experienced" ? employee.total_experience_years == null && employee.total_experience_months == null ? "Not provided": `${employee.total_experience_years ?? 0} Years, ${employee.total_experience_months ?? 0} Months` : "Not provided"}/>
-              <DetailTile label="Reporting Manager" value={employee.assigned_reporting_manager_name || "Not Assigned"} />
-              <DetailTile label="Work Location" value={employee.work_location} />
-            </div>
-          )}
-
-          {/* Skills & Certification */}
-          {activeTab === 5 && (
-            <div className="space-y-6">
-
-              {/* Professional Certification */}
-              <section className="rounded-xl border border-slate-200 bg-white p-5">
-                <h3 className="mb-4 text-sm font-bold uppercase tracking-wider text-slate-900">
-                  Professional Certification
-                </h3>
-
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  <DetailTile
-                    label="Certification Name"
-                    value={employee.professional_certification_name}
-                  />
-
-                  <DetailTile
-                    label="Organization"
-                    value={employee.professional_certification_organization}
-                  />
-
-                  <DetailTile
-                    label="Credential ID"
-                    value={employee.professional_certification_credential_id}
-                  />
-
-                  <DetailTile
-                    label="Issue Date"
-                    value={formatDate(employee.professional_certification_issue_date)}
-                  />
-
-                  <DetailTile
-                    label="Expiry Date"
-                    value={formatDate(employee.professional_certification_expiry_date)}
-                  />
-                </div>
-              </section>
-
-              {/* Technical Skills */}
-              <section className="rounded-xl border border-slate-200 bg-white p-5">
-                <h3 className="mb-4 text-sm font-bold uppercase tracking-wider text-slate-900">
-                  Technical Skills
-                </h3>
-
-                <div className="flex flex-wrap gap-2">
-                  {Array.isArray(employee.technical_skills) &&
-                  employee.technical_skills.length > 0 ? (
-                    employee.technical_skills.map((skill, index) => (
-                      <span
-                        key={`${skill}-${index}`}
-                        className="rounded-full bg-blue-50 px-3 py-1.5 text-sm font-medium text-blue-700"
-                      >
-                        {skill}
-                      </span>
-                    ))
-                  ) : (
-                    <p className="text-sm text-slate-500">
-                      No technical skills added.
+            <div className="space-y-8">
+              {/* PERSONAL INFORMATION */}
+              <section>
+                <div className="mb-5 flex items-center gap-3">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50">
+                    <User className="h-5 w-5 text-indigo-600" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Personal Information
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Employee&apos;s personal and family details
                     </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <DetailTile label="First Name" value={employee.first_name} />
+                  <DetailTile label="Last Name" value={employee.last_name} />
+                  <DetailTile label="Email Address" value={employee.email} />
+                  <DetailTile label="Phone Number" value={employee.phone} />
+                  <DetailTile
+                    label="Date of Birth"
+                    value={formatDate(employee.date_of_birth)}
+                  />
+                  <DetailTile
+                    label="Age"
+                    value={calculateAge(employee.date_of_birth)}
+                  />
+                  <DetailTile
+                    label="Gender"
+                    value={
+                      <span className="capitalize">
+                        {employee.gender || "N/A"}
+                      </span>
+                    }
+                  />
+                  <DetailTile label="Blood Group" value={employee.blood_group} />
+                  <DetailTile
+                    label="Marital Status"
+                    value={
+                      <span className="capitalize">
+                        {employee.marital_status || "N/A"}
+                      </span>
+                    }
+                  />
+
+                  {employee.mother_name?.trim() && (
+                    <DetailTile
+                      label="Mother's Name"
+                      value={employee.mother_name}
+                    />
+                  )}
+
+                  {employee.father_name?.trim() && (
+                    <DetailTile
+                      label="Father's Name"
+                      value={employee.father_name}
+                    />
+                  )}
+
+                  {employee.nominee_name?.trim() && (
+                    <DetailTile
+                      label="Nominee Name"
+                      value={employee.nominee_name}
+                    />
                   )}
                 </div>
               </section>
 
-              {/* Uploaded Certification Documents */}
-              <section className="rounded-xl border border-slate-200 bg-white p-5">
-                <h3 className="mb-4 text-sm font-bold uppercase tracking-wider text-slate-900">
-                  Uploaded Certification
-                </h3>
-
-                {certificationDocuments.length > 0 ? (
-                  <div className="space-y-3">
-                    {certificationDocuments.map((doc) => (
-                      <div
-                        key={doc.id}
-                        className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:flex-row sm:items-center"
-                      >
-                        <div className="flex min-w-0 items-center gap-3">
-                          <div className="rounded-lg bg-indigo-100 p-3">
-                            <FileText className="h-5 w-5 text-indigo-600" />
-                          </div>
-
-                          <div className="min-w-0">
-                            <p className="break-words text-sm font-semibold text-slate-900">
-                              {doc.document_name || "Professional Certification"}
-                            </p>
-
-                            <p className="text-xs text-slate-500">
-                              Professional Certification
-                            </p>
-                          </div>
-                        </div>
-
-                        {doc.document_url && (
-                          <a
-                            href={doc.document_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
-                          >
-                            <Eye className="h-4 w-4" />
-                            View Certificate
-                          </a>
-                        )}
-                      </div>
-                    ))}
+              {/* EMERGENCY CONTACTS */}
+              <section className="border-t border-slate-200 pt-7">
+                <div className="mb-5 flex items-center gap-3">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-50">
+                    <Phone className="h-5 w-5 text-rose-600" />
                   </div>
-                ) : (
-                  <p className="text-sm text-slate-500">
-                    No certification document uploaded.
-                  </p>
-                )}
-              </section>
-
-            </div>
-          )}
-
-          {/* Bank & Identity */}
-          {activeTab === 6 && (
-            <div className="space-y-6">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 mb-3 uppercase tracking-wider text-slate-400">Financial Details</h3>
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  <DetailTile label="Annual CTC" value={employee.salary ? `₹${employee.salary.toLocaleString('en-IN')}` : "N/A"} />
-                  <DetailTile label="Bank Name" value={employee.bank_name} />
-                  {renderSensitiveField("Bank Account Number",employee.bank_account_number,"bank_account_number")}
-                  {renderSensitiveField("IFSC Code", employee.ifsc_code, "ifsc_code")}
-                </div>
-              </div>
-
-              <div className="pt-2 border-t border-slate-100">
-                <h3 className="text-sm font-bold text-slate-900 mb-3 uppercase tracking-wider text-slate-400">Official Identification</h3>
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {renderSensitiveField("PAN Number",employee.pan_number,"pan_number")}
-                  {renderSensitiveField("Aadhaar Number",employee.aadhar_number,"aadhar_number")}
-                  {renderSensitiveField("Passport Number",employee.passport_number,"passport_number")}
-                  {renderSensitiveField("Driving License",employee.driving_license_number,"driving_license_number")}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Address & Emergency */}
-          {activeTab === 7 && (
-            <div className="space-y-8">
-
-              {/* ================= COMMUNICATION ADDRESS ================= */}
-              <div className="pt-6 border-t border-slate-100">
-                <div className="flex items-center gap-2 mb-4">
-                  <div className="w-8 h-8 rounded-lg bg-blue-50 flex items-center justify-center">
-                    <MapPin className="w-4 h-4 text-blue-600" />
-                  </div>
-
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">
-                      Communication Address
-                    </h3>
-                    <p className="text-xs text-slate-500">
-                      Employee&apos;s current or temporary residential address
-                    </p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  <div className="md:col-span-2 lg:col-span-3">
-                    <DetailTile
-                      label="Address"
-                      value={employee.temporary_address}
-                    />
-                  </div>
-
-                  <DetailTile
-                    label="City"
-                    value={employee.temporary_city}
-                  />
-
-                  <DetailTile
-                    label="State"
-                    value={employee.temporary_state}
-                  />
-
-                  <DetailTile
-                    label="Pincode"
-                    value={employee.temporary_pincode}
-                  />
-                </div>
-              </div>
-              {/* ================= PERMANENT ADDRESS ================= */}
-              <div>
-                <div className="flex items-center gap-2 mb-4">
-                  <div className="w-8 h-8 rounded-lg bg-indigo-50 flex items-center justify-center">
-                    <MapPin className="w-4 h-4 text-indigo-600" />
-                  </div>
-
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">
-                      Permanent Address
-                    </h3>
-                    <p className="text-xs text-slate-500">
-                      Employee&apos;s permanent residential address
-                    </p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  <div className="md:col-span-2 lg:col-span-3">
-                    <DetailTile
-                      label="Address"
-                      value={employee.permanent_address}
-                    />
-                  </div>
-
-                  <DetailTile
-                    label="City"
-                    value={employee.permanent_city}
-                  />
-
-                  <DetailTile
-                    label="State"
-                    value={employee.permanent_state}
-                  />
-
-                  <DetailTile
-                    label="Pincode"
-                    value={employee.permanent_pincode}
-                  />
-                </div>
-              </div>
-
-
-              
-
-
-              {/* ================= EMERGENCY CONTACTS ================= */}
-              <div className="pt-6 border-t border-slate-100">
-                <div className="flex items-center gap-2 mb-4">
-                  <div className="w-8 h-8 rounded-lg bg-rose-50 flex items-center justify-center">
-                    <Phone className="w-4 h-4 text-rose-600" />
-                  </div>
-
                   <div>
                     <h3 className="text-sm font-bold text-slate-900">
                       Emergency Contacts
@@ -1090,96 +1015,321 @@ const getEmployeeStatusLabel = () => {
                   </div>
                 </div>
 
-                <div className="space-y-6">
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+                  {[
+                    {
+                      name: employee.emergency_contact_name,
+                      relation: employee.emergency_contact_relation,
+                      phone: employee.emergency_contact_phone,
+                    },
+                    {
+                      name: employee.emergency_contact_name_2,
+                      relation: employee.emergency_contact_relation_2,
+                      phone: employee.emergency_contact_phone_2,
+                    },
+                    {
+                      name: employee.emergency_contact_name_3,
+                      relation: employee.emergency_contact_relation_3,
+                      phone: employee.emergency_contact_phone_3,
+                    },
+                  ]
+                    .filter(
+                      (contact) =>
+                        contact.name || contact.relation || contact.phone
+                    )
+                    .map((contact, index) => (
+                      <div
+                        key={index}
+                        className="rounded-xl border border-slate-200 bg-white p-5 transition-shadow hover:shadow-sm"
+                      >
+                        <div className="mb-4 flex items-center justify-between">
+                          <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                            Contact {index + 1}
+                          </span>
+                          <span className="rounded-lg bg-rose-50 px-2.5 py-1 text-[10px] font-bold text-rose-600">
+                            Emergency
+                          </span>
+                        </div>
 
-                  {/* ================= CONTACT 1 ================= */}
-                  <div className="rounded-xl border border-slate-200 p-5">
-                    <h4 className="text-sm font-bold text-slate-900 mb-4">
-                      Emergency Contact 1
-                    </h4>
+                        <div className="space-y-4">
+                          <div>
+                            <p className="mb-1 text-[11px] font-medium uppercase tracking-wide text-slate-400">
+                              Contact Name
+                            </p>
+                            <p className="text-sm font-semibold text-slate-900">
+                              {contact.name || "N/A"}
+                            </p>
+                          </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                      <DetailTile
-                        label="Contact Name"
-                        value={employee.emergency_contact_name}
-                      />
+                          <div>
+                            <p className="mb-1 text-[11px] font-medium uppercase tracking-wide text-slate-400">
+                              Relationship
+                            </p>
+                            <p className="text-sm font-medium capitalize text-slate-700">
+                              {contact.relation || "N/A"}
+                            </p>
+                          </div>
 
-                      <DetailTile
-                        label="Relationship"
-                        value={employee.emergency_contact_relation}
-                      />
+                          <div className="border-t border-slate-100 pt-3">
+                            <p className="mb-1 text-[11px] font-medium uppercase tracking-wide text-slate-400">
+                              Contact Phone
+                            </p>
+                            <div className="flex items-center gap-2">
+                              <Phone className="h-4 w-4 text-slate-400" />
+                              <p className="text-sm font-semibold text-slate-800">
+                                {contact.phone || "N/A"}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
 
-                      <DetailTile
-                        label="Contact Phone"
-                        value={employee.emergency_contact_phone}
-                      />
+                  {![
+                    employee.emergency_contact_name,
+                    employee.emergency_contact_relation,
+                    employee.emergency_contact_phone,
+                    employee.emergency_contact_name_2,
+                    employee.emergency_contact_relation_2,
+                    employee.emergency_contact_phone_2,
+                    employee.emergency_contact_name_3,
+                    employee.emergency_contact_relation_3,
+                    employee.emergency_contact_phone_3,
+                  ].some(Boolean) && (
+                    <div className="col-span-full rounded-xl border border-dashed border-slate-300 bg-slate-50 px-5 py-10 text-center">
+                      <Phone className="mx-auto mb-3 h-7 w-7 text-slate-300" />
+                      <p className="text-sm font-semibold text-slate-600">
+                        No Emergency Contacts
+                      </p>
+                      <p className="mt-1 text-xs text-slate-400">
+                        No emergency contact information has been provided.
+                      </p>
                     </div>
-                  </div>
-
-
-                  {/* ================= CONTACT 2 ================= */}
-                  <div className="rounded-xl border border-slate-200 p-5">
-                    <h4 className="text-sm font-bold text-slate-900 mb-4">
-                      Emergency Contact 2
-                    </h4>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                      <DetailTile
-                        label="Contact Name"
-                        value={employee.emergency_contact_name_2}
-                      />
-
-                      <DetailTile
-                        label="Relationship"
-                        value={employee.emergency_contact_relation_2}
-                      />
-
-                      <DetailTile
-                        label="Contact Phone"
-                        value={employee.emergency_contact_phone_2}
-                      />
-                    </div>
-                  </div>
-
-
-                  {/* ================= CONTACT 3 ================= */}
-                  <div className="rounded-xl border border-slate-200 p-5">
-                    <h4 className="text-sm font-bold text-slate-900 mb-4">
-                      Emergency Contact 3
-                    </h4>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                      <DetailTile
-                        label="Contact Name"
-                        value={employee.emergency_contact_name_3}
-                      />
-
-                      <DetailTile
-                        label="Relationship"
-                        value={employee.emergency_contact_relation_3}
-                      />
-
-                      <DetailTile
-                        label="Contact Phone"
-                        value={employee.emergency_contact_phone_3}
-                      />
-                    </div>
-                  </div>
-
+                  )}
                 </div>
-              </div>
-
+              </section>
             </div>
           )}
 
-          {/* Documents */}
-          {activeTab === 8 && (
-            <div>
-              <DocumentUpload
-                employeeId={employee.id}
-                documents={documents}
-                canUpload={false}
+          {/* Current Employment */}
+          {activeTab === 1 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              <DetailTile label="Employee ID" value={employee.employee_id} />
+              <DetailTile label="Department" value={employee.department?.name} />
+              <DetailTile label="Designation" value={employee.designation} />
+              <DetailTile
+                label="Annual CTC"
+                value={
+                  employee.salary
+                    ? `₹${employee.salary.toLocaleString("en-IN")}`
+                    : "N/A"
+                }
               />
+              <DetailTile
+                label="Employment Type"
+                value={
+                  <span className="capitalize">
+                    {employee.employment_type?.replace("-", " ") || "N/A"}
+                  </span>
+                }
+              />
+              <DetailTile
+                label="Joining Date"
+                value={formatDate(employee.joining_date)}
+              />
+              <DetailTile
+                label="Probation End Date"
+                value={formatDate(employee.probation_end_date)}
+              />
+              <DetailTile
+                label="Shift"
+                value={
+                  employee.shift_type === "night"
+                    ? "Night (06:30 PM – 03:30 AM)"
+                    : "General (09:00 AM – 06:00 PM)"
+                }
+              />
+              <DetailTile
+                label="Experience Level"
+                value={
+                  employee.experience_level === "fresher"
+                    ? "Fresher"
+                    : employee.experience_level === "experienced"
+                      ? "Experienced"
+                      : "Not provided"
+                }
+              />
+              <DetailTile
+                label="Total Experience"
+                value={
+                  employee.experience_level === "fresher"
+                    ? "0 Years, 0 Months"
+                    : employee.experience_level === "experienced"
+                      ? employee.total_experience_years == null &&
+                        employee.total_experience_months == null
+                        ? "Not provided"
+                        : `${employee.total_experience_years ?? 0} Years, ${
+                            employee.total_experience_months ?? 0
+                          } Months`
+                      : "Not provided"
+                }
+              />
+              <DetailTile
+                label="Reporting Manager"
+                value={employee.assigned_reporting_manager_name || "Not Assigned"}
+              />
+              <DetailTile label="Work Location" value={employee.work_location} />
+            </div>
+          )}
+
+          {/* Previous Employment - Read Only */}
+          {activeTab === 2 && (
+            <div className="space-y-6">
+              <div>
+                <h2 className="text-lg font-bold text-slate-800">
+                  Previous Employment
+                </h2>
+                <p className="text-sm text-slate-500 mt-1">
+                  Previous company details and employment history.
+                </p>
+              </div>
+
+              {previousEmploymentRecords &&
+              previousEmploymentRecords.length > 0 ? (
+                <div className="space-y-4">
+                  {previousEmploymentRecords.map((employment, index) => {
+                    const companyName =
+                      typeof employment.company_name === "string"
+                        ? employment.company_name
+                        : "";
+
+                    const designation =
+                      typeof employment.designation === "string"
+                        ? employment.designation
+                        : "";
+
+                    const joiningDate =
+                      typeof employment.employment_start_date === "string"
+                        ? employment.employment_start_date
+                        : null;
+
+                    const lastWorkingDate =
+                      typeof employment.employment_end_date === "string"
+                        ? employment.employment_end_date
+                        : null;
+
+                    const totalExperience = formatEmploymentDuration(
+                      joiningDate,
+                      lastWorkingDate
+                    );
+
+                    const experienceLetter =
+                      typeof employment.experience_letter_url === "string"
+                        ? employment.experience_letter_url
+                        : "";
+
+                    const relievingLetter =
+                      typeof employment.relieving_letter_url === "string"
+                        ? employment.relieving_letter_url
+                        : typeof employment.reliving_letter_url === "string"
+                          ? employment.reliving_letter_url
+                          : "";
+
+                    return (
+                      <div
+                        key={String(employment.id || index)}
+                        className="rounded-xl border border-slate-200 bg-white p-5"
+                      >
+                        <div className="flex items-center justify-between gap-3 mb-5">
+                          <h3 className="font-semibold text-slate-800">
+                            Previous Employment {index + 1}
+                          </h3>
+
+                          <span className="text-xs font-medium px-3 py-1 rounded-full bg-slate-100 text-slate-600">
+                            Previous Company
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                          <DetailTile
+                            label="Company Name"
+                            value={companyName || "N/A"}
+                          />
+
+                          <DetailTile
+                            label="Designation"
+                            value={designation || "N/A"}
+                          />
+
+                          <DetailTile
+                            label="Date of Joining"
+                            value={joiningDate ? formatDate(joiningDate) : "N/A"}
+                          />
+
+                          <DetailTile
+                            label="Last Working Date"
+                            value={
+                              lastWorkingDate
+                                ? formatDate(lastWorkingDate)
+                                : "N/A"
+                            }
+                          />
+                          <DetailTile
+                            label="Total Experience"
+                            value={totalExperience}
+                          />
+                        </div>
+
+                        {(experienceLetter || relievingLetter) && (
+                          <div className="mt-5 pt-4 border-t border-slate-100">
+                            <h4 className="text-sm font-semibold text-slate-700 mb-3">
+                              Employment Documents
+                            </h4>
+
+                            <div className="flex flex-wrap gap-3">
+                              {experienceLetter && (
+                                <a
+                                  href={experienceLetter}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 text-sm font-medium text-blue-600 hover:bg-blue-50"
+                                >
+                                  <FileText className="w-4 h-4" />
+                                  Experience Letter
+                                </a>
+                              )}
+
+                              {relievingLetter && (
+                                <a
+                                  href={relievingLetter}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 text-sm font-medium text-blue-600 hover:bg-blue-50"
+                                >
+                                  <FileText className="w-4 h-4" />
+                                  Relieving Letter
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-10 text-center">
+                  <Briefcase className="w-10 h-10 mx-auto text-slate-400 mb-3" />
+
+                  <h3 className="font-semibold text-slate-700">
+                    No Previous Employment Records
+                  </h3>
+
+                  <p className="text-sm text-slate-500 mt-1">
+                    No previous company details have been added for this employee.
+                  </p>
+                </div>
+              )}
             </div>
           )}
 
@@ -1225,11 +1375,20 @@ const getEmployeeStatusLabel = () => {
 
                     const fields = [
                       { label: "Course", value: getValue(record.course) },
-                      { label: "Specialization", value: getValue(record.specialization) },
+                      {
+                        label: "Specialization",
+                        value: getValue(record.specialization),
+                      },
                       { label: "Stream", value: getValue(record.stream) },
-                      { label: "Institution / College", value: getValue(record.institution_name) },
+                      {
+                        label: "Institution / College",
+                        value: getValue(record.institution_name),
+                      },
                       { label: "Board", value: getValue(record.board) },
-                      { label: "University", value: getValue(record.university) },
+                      {
+                        label: "University",
+                        value: getValue(record.university),
+                      },
                     ].filter((field) => field.value !== "");
 
                     return (
@@ -1237,7 +1396,6 @@ const getEmployeeStatusLabel = () => {
                         key={String(record.id ?? index)}
                         className="flex flex-col rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition-all hover:border-blue-200 hover:shadow-md"
                       >
-                        {/* Card Header */}
                         <div className="mb-4 flex items-start gap-3">
                           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
                             <svg
@@ -1267,17 +1425,17 @@ const getEmployeeStatusLabel = () => {
                           </div>
                         </div>
 
-                        {/* Passing Year */}
                         {getValue(record.year_of_passing) && (
                           <div className="mb-4 rounded-lg bg-slate-50 px-3 py-2">
-                            <p className="text-xs text-slate-400">Year of Passing</p>
+                            <p className="text-xs text-slate-400">
+                              Year of Passing
+                            </p>
                             <p className="mt-1 text-sm font-semibold text-slate-700">
                               {getValue(record.year_of_passing)}
                             </p>
                           </div>
                         )}
 
-                        {/* Academic Fields */}
                         <div className="flex-1 space-y-3">
                           {fields.map((field) => (
                             <div
@@ -1294,7 +1452,6 @@ const getEmployeeStatusLabel = () => {
                           ))}
                         </div>
 
-                        {/* Result */}
                         {(result || resultType) && (
                           <div className="mt-4 border-t border-slate-100 pt-4">
                             <p className="mb-2 text-xs font-medium text-slate-400">
@@ -1329,76 +1486,329 @@ const getEmployeeStatusLabel = () => {
             </div>
           )}
 
-          {/* Previous Employment - Read Only */}
-          {activeTab === 2 && (
-            <div className="space-y-5">
+          {/* Statutory Eligibility */}
+          {activeTab === 4 && (
+            <div className="space-y-6">
               <div>
-                <h3 className="text-sm font-bold uppercase tracking-wider text-slate-400">
-                  Previous Employment Details
+                <h3 className="text-sm font-bold text-slate-900 mb-3 uppercase tracking-wider text-slate-400">
+                  Statutory Eligibility
                 </h3>
-                <p className="mt-1 text-xs text-slate-500">
-                  Previous employment history submitted during onboarding. These records are read-only.
-                </p>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <DetailTile
+                    label="ESI / Health Care Eligible"
+                    value={employee.esi_healthcare_eligible ? "Yes" : "No"}
+                  />
+
+                  {employee.esi_healthcare_eligible && (
+                    <DetailTile
+                      label="ESI Number"
+                      value={employee.esi_number}
+                    />
+                  )}
+
+                  <DetailTile
+                    label="P.F Eligible"
+                    value={employee.pf_eligible ? "Yes" : "No"}
+                  />
+
+                  {employee.pf_eligible && (
+                    <DetailTile
+                      label="UAN Number"
+                      value={employee.uan_number}
+                    />
+                  )}
+
+                  <DetailTile
+                    label="P.T Eligible"
+                    value={employee.pt_eligible ? "Yes" : "No"}
+                  />
+
+                  {employee.pt_eligible && (
+                    <DetailTile
+                      label="P.T Number"
+                      value={employee.pt_number}
+                    />
+                  )}
+
+                  <DetailTile
+                    label="T.D.S Eligible"
+                    value={employee.tds_eligible ? "Yes" : "No"}
+                  />
+                </div>
               </div>
-
-              {previousEmploymentRecords.length > 0 ? (
-                <div className="space-y-4">
-                  {previousEmploymentRecords.map((record, index) => (
-                    <div
-                      key={String(record.id ?? index)}
-                      className="rounded-xl border border-slate-200 bg-white p-5"
-                    >
-                      <h4 className="mb-4 text-sm font-bold text-slate-900">
-                        {String(record.company_name || `Previous Employer ${index + 1}`)}
-                      </h4>
-
-                      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-                        <DetailTile label="Designation" value={record.designation as string} />
-                        <DetailTile label="Employment Start Date" value={record.employment_start_date as string} />
-                        <DetailTile label="Employment End Date" value={record.employment_end_date as string} />
-                        <DetailTile label="Reference Person" value={record.reference_person_name as string} />
-                        <DetailTile label="Reference Designation" value={record.reference_person_designation as string} />
-                        <DetailTile label="Reference Contact" value={record.reference_contact_number as string} />
-                        <DetailTile label="Reference Official Email" value={record.reference_official_email as string} />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-8 text-center">
-                  <p className="text-sm text-slate-500">
-                    No previous employment records available.
-                  </p>
-                </div>
-              )}
             </div>
           )}
 
+          {/* Skills & Certification */}
+          {activeTab === 5 && (
+            <div className="space-y-6">
+              <section className="rounded-xl border border-slate-200 bg-white p-5">
+                <h3 className="mb-4 text-sm font-bold uppercase tracking-wider text-slate-900">
+                  Professional Certification
+                </h3>
+
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <DetailTile
+                    label="Certification Name"
+                    value={employee.professional_certification_name}
+                  />
+                  <DetailTile
+                    label="Organization"
+                    value={employee.professional_certification_organization}
+                  />
+                  <DetailTile
+                    label="Credential ID"
+                    value={employee.professional_certification_credential_id}
+                  />
+                  <DetailTile
+                    label="Issue Date"
+                    value={formatDate(
+                      employee.professional_certification_issue_date
+                    )}
+                  />
+                  <DetailTile
+                    label="Expiry Date"
+                    value={formatDate(
+                      employee.professional_certification_expiry_date
+                    )}
+                  />
+                </div>
+              </section>
+
+              <section className="rounded-xl border border-slate-200 bg-white p-5">
+                <h3 className="mb-4 text-sm font-bold uppercase tracking-wider text-slate-900">
+                  Technical Skills
+                </h3>
+
+                <div className="flex flex-wrap gap-2">
+                  {Array.isArray(employee.technical_skills) &&
+                  employee.technical_skills.length > 0 ? (
+                    employee.technical_skills.map((skill, index) => (
+                      <span
+                        key={`${skill}-${index}`}
+                        className="rounded-full bg-blue-50 px-3 py-1.5 text-sm font-medium text-blue-700"
+                      >
+                        {skill}
+                      </span>
+                    ))
+                  ) : (
+                    <p className="text-sm text-slate-500">
+                      No technical skills added.
+                    </p>
+                  )}
+                </div>
+              </section>
+
+              <section className="rounded-xl border border-slate-200 bg-white p-5">
+                <h3 className="mb-4 text-sm font-bold uppercase tracking-wider text-slate-900">
+                  Uploaded Certification
+                </h3>
+
+                {certificationDocuments.length > 0 ? (
+                  <div className="space-y-3">
+                    {certificationDocuments.map((doc) => (
+                      <div
+                        key={doc.id}
+                        className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:flex-row sm:items-center"
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <div className="rounded-lg bg-indigo-100 p-3">
+                            <FileText className="h-5 w-5 text-indigo-600" />
+                          </div>
+
+                          <div className="min-w-0">
+                            <p className="break-words text-sm font-semibold text-slate-900">
+                              {doc.document_name ||
+                                "Professional Certification"}
+                            </p>
+                            <p className="text-xs text-slate-500">
+                              Professional Certification
+                            </p>
+                          </div>
+                        </div>
+
+                        {doc.document_url && (
+                          <a
+                            href={doc.document_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                          >
+                            <Eye className="h-4 w-4" />
+                            View Certificate
+                          </a>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-sm text-slate-500">
+                    No certification document uploaded.
+                  </p>
+                )}
+              </section>
+            </div>
+          )}
+
+          {/* Bank & Identity */}
+          {activeTab === 6 && (
+            <div className="space-y-6">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 mb-3 uppercase tracking-wider text-slate-400">
+                  Financial Details
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <DetailTile
+                    label="Bank Account Name"
+                    value={employee.bank_account_holder_name}
+                  />
+                  <DetailTile label="Bank Name" value={employee.bank_name} />
+                  {renderSensitiveField(
+                    "Bank Account Number",
+                    employee.bank_account_number,
+                    "bank_account_number"
+                  )}
+                  {renderSensitiveField(
+                    "IFSC Code",
+                    employee.ifsc_code,
+                    "ifsc_code"
+                  )}
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-slate-100">
+                <h3 className="text-sm font-bold text-slate-900 mb-3 uppercase tracking-wider text-slate-400">
+                  Official Identification
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {renderSensitiveField(
+                    "PAN Number",
+                    employee.pan_number,
+                    "pan_number"
+                  )}
+                  {renderSensitiveField(
+                    "Aadhaar Number",
+                    employee.aadhar_number,
+                    "aadhar_number"
+                  )}
+                  {renderSensitiveField(
+                    "Passport Number",
+                    employee.passport_number,
+                    "passport_number"
+                  )}
+                  {renderSensitiveField(
+                    "Driving License",
+                    employee.driving_license_number,
+                    "driving_license_number"
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Address */}
+          {activeTab === 7 && (
+            <div className="space-y-8">
+              {/* COMMUNICATION ADDRESS */}
+              <div className="pt-6 border-t border-slate-100">
+                <div className="flex items-center gap-2 mb-4">
+                  <div className="w-8 h-8 rounded-lg bg-blue-50 flex items-center justify-center">
+                    <MapPin className="w-4 h-4 text-blue-600" />
+                  </div>
+
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Communication Address
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Employee&apos;s current or temporary residential address
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div className="md:col-span-2 lg:col-span-3">
+                    <DetailTile
+                      label="Address"
+                      value={employee.temporary_address}
+                    />
+                  </div>
+                  <DetailTile label="City" value={employee.temporary_city} />
+                  <DetailTile label="State" value={employee.temporary_state} />
+                  <DetailTile
+                    label="Pincode"
+                    value={employee.temporary_pincode}
+                  />
+                </div>
+              </div>
+
+              {/* PERMANENT ADDRESS */}
+              <div>
+                <div className="flex items-center gap-2 mb-4">
+                  <div className="w-8 h-8 rounded-lg bg-indigo-50 flex items-center justify-center">
+                    <MapPin className="w-4 h-4 text-indigo-600" />
+                  </div>
+
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Permanent Address
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Employee&apos;s permanent residential address
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div className="md:col-span-2 lg:col-span-3">
+                    <DetailTile
+                      label="Address"
+                      value={employee.permanent_address}
+                    />
+                  </div>
+                  <DetailTile label="City" value={employee.permanent_city} />
+                  <DetailTile label="State" value={employee.permanent_state} />
+                  <DetailTile
+                    label="Pincode"
+                    value={employee.permanent_pincode}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Documents */}
+          {activeTab === 8 && (
+            <div>
+              <DocumentUpload
+                employeeId={employee.id}
+                documents={documents}
+                canUpload={false}
+              />
+            </div>
+          )}
+
+          {/* Accessory Management */}
           {activeTab === 9 && (
             <div className="space-y-6">
-
-              {/* Main Accessory */}
               <div>
                 <h3 className="text-sm font-bold text-slate-900 mb-3 uppercase tracking-wider text-slate-400">
                   Assigned Equipment
                 </h3>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-
                   <DetailTile
                     label="Accessory Type"
                     value={employee.accessory_type}
                   />
-
                   <DetailTile
                     label="Serial Number"
                     value={employee.accessory_serial}
                   />
-
                 </div>
               </div>
 
-              {/* Peripherals */}
               <div className="pt-5 border-t border-slate-100">
                 <h3 className="text-sm font-bold text-slate-900 mb-3 uppercase tracking-wider text-slate-400">
                   Peripherals
@@ -1406,7 +1816,6 @@ const getEmployeeStatusLabel = () => {
 
                 {employee.peripherals && employee.peripherals.length > 0 ? (
                   <div className="space-y-3">
-
                     {employee.peripherals.map((item, index) => (
                       <div
                         key={index}
@@ -1416,7 +1825,6 @@ const getEmployeeStatusLabel = () => {
                           <p className="text-sm font-bold text-slate-900">
                             {item.type}
                           </p>
-
                           <p className="text-xs text-slate-500">
                             S.No: {item.serial}
                           </p>
@@ -1427,7 +1835,6 @@ const getEmployeeStatusLabel = () => {
                         </span>
                       </div>
                     ))}
-
                   </div>
                 ) : (
                   <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center">
@@ -1437,101 +1844,19 @@ const getEmployeeStatusLabel = () => {
                   </div>
                 )}
               </div>
-
             </div>
           )}
 
-          {/* {tab 2: options to selct eligabilty of pt ,tds} */}
-          {activeTab === 4 && (
-            <div className="space-y-6">
-
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 mb-3 uppercase tracking-wider text-slate-400">
-                  Statutory Eligibility
-                </h3>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-
-                  {/* ESI */}
-                  <DetailTile
-                    label="ESI / Health Care Eligible"
-                    value={
-                      employee.esi_healthcare_eligible
-                        ? "Yes"
-                        : "No"
-                    }
-                  />
-
-                  {employee.esi_healthcare_eligible && (
-                    <DetailTile
-                      label="ESI Number"
-                      value={employee.esi_number}
-                    />
-                  )}
-
-                  {/* PF */}
-                  <DetailTile
-                    label="P.F Eligible"
-                    value={
-                      employee.pf_eligible
-                        ? "Yes"
-                        : "No"
-                    }
-                  />
-
-                  {employee.pf_eligible && (
-                    <DetailTile
-                      label="UAN Number"
-                      value={employee.uan_number}
-                    />
-                  )}
-
-                  {/* PT */}
-                  <DetailTile
-                    label="P.T Eligible"
-                    value={
-                      employee.pt_eligible
-                        ? "Yes"
-                        : "No"
-                    }
-                  />
-
-                  {employee.pt_eligible && (
-                    <DetailTile
-                      label="P.T Number"
-                      value={employee.pt_number}
-                    />
-                  )}
-
-                  {/* TDS */}
-                  <DetailTile
-                    label="T.D.S Eligible"
-                    value={
-                      employee.tds_eligible
-                        ? "Yes"
-                        : "No"
-                    }
-                  />
-
-                </div>
-              </div>
-
-            </div>
-          )}
-
-          {/* ================= GRATUITY ================= */}
+          {/* GRATUITY */}
           {activeTab === 10 && (
             <div className="space-y-6">
-
-              {/* HEADER */}
               <div>
                 <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
                   Gratuity
                 </h3>
-
                 <p className="text-xs text-slate-500 mt-1">
-                  Gratuity is automatically calculated based on
-                  completed service and the latest basic salary.
+                  Gratuity is automatically calculated based on completed
+                  service and the latest basic salary.
                 </p>
               </div>
 
@@ -1541,30 +1866,21 @@ const getEmployeeStatusLabel = () => {
                 </div>
               ) : gratuity ? (
                 <>
-                  {/* =====================================================
-                      SERVICE INFORMATION
-                  ===================================================== */}
                   <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-
                     <DetailTile
                       label="Joining Date"
                       value={formatDate(employee.joining_date)}
                     />
-
                     <DetailTile
                       label="Service Period"
                       value={gratuity.serviceYearsText}
                     />
-
                     <DetailTile
                       label="Gratuity Service Years"
                       value={`${gratuity.gratuityServiceYears} ${
-                        gratuity.gratuityServiceYears === 1
-                          ? "Year"
-                          : "Years"
+                        gratuity.gratuityServiceYears === 1 ? "Year" : "Years"
                       }`}
                     />
-
                     <DetailTile
                       label="Monthly Basic"
                       value={`₹${Number(
@@ -1573,21 +1889,14 @@ const getEmployeeStatusLabel = () => {
                         minimumFractionDigits: 2,
                       })}`}
                     />
-
                   </div>
 
-                  {/* =====================================================
-                      CURRENT GRATUITY
-                  ===================================================== */}
                   <div className="rounded-xl border border-slate-200 p-5">
-
                     <div className="flex items-center justify-between gap-4 mb-5">
-
                       <div>
                         <h4 className="text-sm font-bold text-slate-900">
                           {gratuity.serviceYearsText} Gratuity
                         </h4>
-
                         <p className="text-xs text-slate-500 mt-1">
                           Current gratuity based on actual service period.
                         </p>
@@ -1598,22 +1907,19 @@ const getEmployeeStatusLabel = () => {
                           gratuity.gratuity5YearTaken
                             ? "bg-blue-50 text-blue-700 border-blue-200"
                             : (gratuity.gratuityServiceYears ?? 0) >= 5
-                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                            : "bg-slate-50 text-slate-500 border-slate-200"
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                              : "bg-slate-50 text-slate-500 border-slate-200"
                         }`}
                       >
                         {gratuity.gratuity5YearTaken
                           ? "Taken"
                           : (gratuity.gratuityServiceYears ?? 0) >= 5
-                          ? "Available"
-                          : "Not Eligible"}
+                            ? "Available"
+                            : "Not Eligible"}
                       </span>
-
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-
-                      {/* CURRENT AMOUNT */}
                       <DetailTile
                         label="Current Gratuity Amount"
                         value={
@@ -1627,7 +1933,6 @@ const getEmployeeStatusLabel = () => {
                         }
                       />
 
-                      {/* SERVICE YEARS */}
                       <DetailTile
                         label="Calculation Service"
                         value={
@@ -1641,30 +1946,23 @@ const getEmployeeStatusLabel = () => {
                         }
                       />
 
-                      {/* STATUS */}
                       <DetailTile
                         label="Status"
                         value={
                           gratuity.gratuity5YearTaken
                             ? "Taken"
                             : (gratuity.gratuityServiceYears ?? 0) >= 5
-                            ? "Available"
-                            : "Not Eligible"
+                              ? "Available"
+                              : "Not Eligible"
                         }
                       />
-
                     </div>
 
-                    {/* ===================================================
-                        TAKEN INFORMATION
-                    =================================================== */}
                     {gratuity.gratuity5YearTaken && (
                       <div className="mt-4 p-3 rounded-lg bg-blue-50 border border-blue-100 text-xs text-blue-700">
                         Gratuity already taken on{" "}
                         {gratuity.gratuity5YearTakenDate
-                          ? formatDate(
-                              gratuity.gratuity5YearTakenDate
-                            )
+                          ? formatDate(gratuity.gratuity5YearTakenDate)
                           : "N/A"}
                         .
                         {gratuity.gratuity5YearTakenAmount
@@ -1677,9 +1975,6 @@ const getEmployeeStatusLabel = () => {
                       </div>
                     )}
 
-                    {/* ===================================================
-                        TAKE GRATUITY
-                    =================================================== */}
                     {!gratuity.gratuity5YearTaken &&
                       (gratuity.gratuityServiceYears ?? 0) >= 5 &&
                       (role === "hr" || role === "ceo") && (
@@ -1694,28 +1989,19 @@ const getEmployeeStatusLabel = () => {
                             : "Take Gratuity"}
                         </button>
                       )}
-
                   </div>
 
-                  {/* =====================================================
-                      FORMULA
-                  ===================================================== */}
                   <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-
                     <p className="text-xs font-semibold text-slate-700">
                       Gratuity Calculation
                     </p>
-
                     <p className="mt-2 text-xs text-slate-500">
                       Monthly Basic × 15 × Gratuity Service Years ÷ 26
                     </p>
-
                     <p className="mt-2 text-xs text-slate-500">
-                      Service of 6 months or more after a completed year
-                      is rounded up to the next year for gratuity
-                      calculation.
+                      Service of 6 months or more after a completed year is
+                      rounded up to the next year for gratuity calculation.
                     </p>
-
                   </div>
                 </>
               ) : (
@@ -1723,424 +2009,258 @@ const getEmployeeStatusLabel = () => {
                   Gratuity information is unavailable.
                 </div>
               )}
-
             </div>
           )}
 
-          {/* Delete */}
-          {!isExitStatus && activeTab === 11 && (
+          {/* Employee Exit */}
+          {activeTab === 11 && (
             <div className="space-y-6">
-              {isOnNotice && (
-                <div className="rounded-xl border border-amber-200 bg-amber-50 p-5 space-y-4">
+
+              {/* =====================================================
+                  EMPLOYEE EXIT ACTIONS
+              ====================================================== */}
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div>
-                    <h3 className="text-lg font-bold text-amber-900">
-                      Notice Period
+                    <h3 className="text-base font-bold text-slate-900">
+                      Employee Exit Actions
                     </h3>
-                    <p className="text-sm text-amber-800 mt-1">
-                      This employee is currently serving their notice period.
+                    <p className="mt-1 text-sm text-slate-500">
+                      View resignation history or manage employee exit actions.
                     </p>
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <DetailTile
-                      label="Resignation Date"
-                      value={formatDate(noticeEmployee.resignation_date)}
-                    />
-                    <DetailTile
-                      label="Notice Duration"
-                      value={
-                        noticeEmployee.notice_period_days
-                          ? `${noticeEmployee.notice_period_days} days`
-                          : "N/A"
-                      }
-                    />
-                    <DetailTile
-                      label="Planned Last Working Day"
-                      value={
-                        plannedLastWorkingDate
-                          ? formatDate(plannedLastWorkingDate)
-                          : "N/A"
-                      }
-                    />
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowExitMenu((previous) => !previous);
+                      setExitAction(null);
+                    }}
+                    className="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-700"
+                  >
+                    {showExitMenu ? "Close Actions" : "Exit Actions"}
+                  </button>
+                </div>
 
-                  <div className="flex flex-wrap gap-3">
+                {/* =====================================================
+                    ACTION SELECTION
+                ====================================================== */}
+                {showExitMenu && (
+                  <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
+
+                    {/* RESIGNATION */}
                     <button
                       type="button"
-                      disabled={isLoading}
-                      onClick={() => setShowEarlyReleaseForm((value) => !value)}
-                      className="rounded-lg bg-amber-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+                      onClick={() => {
+                        setExitAction("resignation");
+                        setShowExitMenu(false);
+                      }}
+                      className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-left transition hover:bg-blue-100"
                     >
-                      Early Release
+                      <div className="mb-2 text-xl">📋</div>
+                      <p className="font-bold text-blue-800">Resignation</p>
+                      <p className="mt-1 text-sm text-blue-700">
+                        View resignation and reversal history.
+                      </p>
                     </button>
 
-                    <button
-                      type="button"
-                      disabled={isLoading}
-                      onClick={() => setShowCompleteNoticeConfirm(true)}
-                      className="rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                    >
-                      Complete Notice
-                    </button>
+                    {/* LAY OFF */}
+                    {!isExitStatus && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExitAction("laid_off");
+                          setShowExitMenu(false);
+                        }}
+                        className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-left transition hover:bg-amber-100"
+                      >
+                        <div className="mb-2 text-xl">⚠️</div>
+                        <p className="font-bold text-amber-800">Lay Off</p>
+                        <p className="mt-1 text-sm text-amber-700">
+                          Initiate employee layoff.
+                        </p>
+                      </button>
+                    )}
+
+                    {/* TERMINATION */}
+                    {!isExitStatus && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExitAction("terminated");
+                          setShowExitMenu(false);
+                        }}
+                        className="rounded-xl border border-red-200 bg-red-50 p-4 text-left transition hover:bg-red-100"
+                      >
+                        <div className="mb-2 text-xl">🚫</div>
+                        <p className="font-bold text-red-800">Termination</p>
+                        <p className="mt-1 text-sm text-red-700">
+                          Initiate employee termination.
+                        </p>
+                      </button>
+                    )}
                   </div>
+                )}
 
-                  {showEarlyReleaseForm && (
-                    <div className="rounded-lg border border-amber-200 bg-white p-4 space-y-4">
+                {/* =====================================================
+                    RESIGNATION HISTORY
+                    Show only after selecting Resignation.
+                    No empty-state message when there are no records.
+                ====================================================== */}
+                {exitAction === "resignation" && (
+                  <div className="mt-6">
+                    {resignationRequests.length > 0 ? (
+                      <div className="space-y-5">
+                        {/* KEEP YOUR EXISTING resignationRequests.map(...) HERE */}
+                      </div>
+                    ) : (
+                      <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-5 py-10 text-center">
+                        <div className="mb-3 text-3xl">📋</div>
+                        <h4 className="text-sm font-bold text-slate-800">
+                          No Resignation History
+                        </h4>
+                        <p className="mt-1 text-sm text-slate-500">
+                          No resignation requests or reversal records are available for this employee.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* =====================================================
+                    LAY OFF / TERMINATION FORM
+                ====================================================== */}
+                {(exitAction === "laid_off" || exitAction === "terminated") && (
+                  <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-5">
+                    <div className="mb-5">
                       <h4 className="font-bold text-slate-900">
-                        Record Early Release
+                        {exitAction === "laid_off"
+                          ? "Lay Off Employee"
+                          : "Terminate Employee"}
                       </h4>
+                      <p className="mt-1 text-sm text-slate-500">
+                        Enter the details below to record this employee exit.
+                      </p>
+                    </div>
 
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+
+                      {/* EXIT DATE */}
                       <div>
-                        <label className="mb-1 block text-sm font-medium text-slate-700">
-                          Actual Release Date *
+                        <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                          Exit Date *
                         </label>
                         <input
                           type="date"
-                          value={earlyReleaseDate}
-                          onChange={(e) => setEarlyReleaseDate(e.target.value)}
-                          max={noticeEmployee.planned_last_working_date || undefined}
-                          className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                          value={exitDate}
+                          onChange={(event) => setExitDate(event.target.value)}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                         />
                       </div>
 
+                      {/* TEMPORARY LOGIN DAYS */}
                       <div>
-                        <label className="mb-1 block text-sm font-medium text-slate-700">
-                          Reason for Early Release *
+                        <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                          Temporary Login Access (Days)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={45}
+                          value={exitLoginDays}
+                          onChange={(event) => setExitLoginDays(event.target.value)}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                        />
+                        <p className="mt-1 text-xs text-slate-500">
+                          Enter 0 to disable access or up to 45 days.
+                        </p>
+                      </div>
+
+                      {/* EXIT REASON */}
+                      <div className="md:col-span-2">
+                        <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                          Reason *
                         </label>
                         <textarea
-                          value={earlyReleaseReason}
-                          onChange={(e) => setEarlyReleaseReason(e.target.value)}
-                          rows={3}
-                          placeholder="Enter the reason for early release"
-                          className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                          rows={4}
+                          value={exitReason}
+                          onChange={(event) => setExitReason(event.target.value)}
+                          placeholder="Enter the reason for employee exit..."
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                         />
                       </div>
 
-                      <div>
-                        <label className="mb-1 block text-sm font-medium text-slate-700">
-                          Login Access After Exit (0–45 days) *
+                      {/* SUPPORTING DOCUMENT */}
+                      <div className="md:col-span-2">
+                        <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                          Supporting Document *
                         </label>
                         <input
-                          type="number"
-                          min={0}
-                          max={45}
-                          value={exitLoginDays}
-                          onChange={(e) => setExitLoginDays(e.target.value)}
-                          className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                          type="file"
+                          accept=".pdf,.jpg,.jpeg,.png"
+                          onChange={(event) =>
+                            setExitDocument(event.target.files?.[0] || null)
+                          }
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm file:mr-3 file:rounded-md file:border-0 file:bg-slate-100 file:px-3 file:py-1.5 file:text-xs file:font-semibold"
                         />
-                      </div>
 
-                      <div className="flex justify-end gap-3">
-                        <button
-                          type="button"
-                          disabled={isLoading}
-                          onClick={() => setShowEarlyReleaseForm(false)}
-                          className="rounded-lg border border-slate-300 px-4 py-2 text-sm"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isLoading}
-                          onClick={handleEarlyRelease}
-                          className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
-                        >
-                          {isLoading ? "Processing..." : "Confirm Early Release"}
-                        </button>
+                        <p className="mt-1 text-xs text-slate-500">
+                          Upload a PDF, JPG or PNG supporting document.
+                        </p>
+
+                        {exitDocument && (
+                          <p className="mt-2 text-sm font-medium text-emerald-700">
+                            Selected: {exitDocument.name}
+                          </p>
+                        )}
                       </div>
                     </div>
-                  )}
 
-                  {showCompleteNoticeConfirm && (
-                    <div className="rounded-lg border border-emerald-200 bg-white p-4 space-y-4">
-                      <h4 className="font-bold text-slate-900">
-                        Complete Notice Period
-                      </h4>
+                    {/* FORM ACTIONS */}
+                    <div className="mt-5 flex flex-wrap justify-end gap-3">
+                      <button
+                        type="button"
+                        disabled={isLoading}
+                        onClick={() => {
+                          setExitAction(null);
+                          setExitDate("");
+                          setExitReason("");
+                          setExitDocument(null);
+                          setExitLoginDays("0");
+                        }}
+                        className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                      >
+                        Cancel
+                      </button>
 
-                      <p className="text-sm text-slate-600">
-                        The employee&apos;s final exit date will be{" "}
-                        <strong>{formatDate(plannedLastWorkingDate)}</strong>.
-                      </p>
-
-                      <div>
-                        <label className="mb-1 block text-sm font-medium text-slate-700">
-                          Login Access After Exit (0–45 days) *
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          max={45}
-                          value={exitLoginDays}
-                          onChange={(e) => setExitLoginDays(e.target.value)}
-                          className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                        />
-                      </div>
-
-                      <div className="flex justify-end gap-3">
-                        <button
-                          type="button"
-                          disabled={isLoading}
-                          onClick={() => setShowCompleteNoticeConfirm(false)}
-                          className="rounded-lg border border-slate-300 px-4 py-2 text-sm"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isLoading}
-                          onClick={handleCompleteNotice}
-                          className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
-                        >
-                          {isLoading ? "Processing..." : "Confirm Completion"}
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        disabled={isLoading}
+                        onClick={handleConfirmExit}
+                        className={`rounded-lg px-5 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50 ${
+                          exitAction === "laid_off"
+                            ? "bg-amber-600 hover:bg-amber-700"
+                            : "bg-red-600 hover:bg-red-700"
+                        }`}
+                      >
+                        {isLoading
+                          ? "Processing..."
+                          : exitAction === "laid_off"
+                            ? "Confirm Lay Off"
+                            : "Confirm Termination"}
+                      </button>
                     </div>
-                  )}
-                </div>
-              )}
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 mb-3 uppercase tracking-wider text-center text-slate-400"> Employee Exit </h3>
-                {!isOnNotice && (
-                  <div className="flex justify-center gap-3 mt-4">
-                    <button
-                      type="button"
-                      onClick={() => setShowExitMenu(true)}
-                      className="px-6 py-2.5 rounded-lg bg-[#4F46E5] text-white font-medium hover:bg-[#4338CA] disabled:opacity-50"
-                    >
-                      Employee Exit
-                    </button>
                   </div>
                 )}
               </div>
-
-              {showExitMenu && (
-                <div className="border rounded-xl p-4 bg-white shadow-sm space-y-3">
-                  <h4 className="font-semibold text-slate-900 text-center">
-                    Select Exit Action
-                  </h4>
-
-                  <div className="flex justify-center gap-3 mt-4">
-                    {/* <button
-                      type="button"
-                      onClick={() => {
-                        setExitAction("resigned");
-                        setShowExitMenu(false);
-                      }}
-                      className="px-4 py-2 rounded-lg border border-slate-300"
-                    >
-                      Resign
-                    </button> */}
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setExitAction("laid_off");
-                        setShowExitMenu(false);
-                      }}
-                      className="px-4 py-2 rounded-lg border border-slate-300"
-                    >
-                      Lay Off
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                       setExitAction("terminated");
-                       setShowExitMenu(false);
-                      }}
-                      className="px-6 py-2.5 rounded-lg bg-[#4F46E5] text-white font-medium hover:bg-[#4338CA] disabled:opacity-50"
-                    >
-                      Terminate
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {exitAction === "resigned" && (
-                <>
-                  <div>
-                    <label className="mb-2 block text-sm font-medium text-slate-700">
-                      Resignation Date *
-                    </label>
-                    <input
-                      type="date"
-                      value={resignationDate}
-                      onChange={(e) => setResignationDate(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="mb-2 block text-sm font-medium text-slate-700">
-                      Notice Period *
-                    </label>
-                    <select
-                      value={noticePeriodDays}
-                      onChange={(e) => setNoticePeriodDays(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                    >
-                      <option value="30">30 days</option>
-                      <option value="60">60 days</option>
-                      <option value="90">90 days</option>
-                      <option value="custom">Custom</option>
-                    </select>
-
-                    {noticePeriodDays === "custom" && (
-                      <input
-                        type="number"
-                        min={1}
-                        max={365}
-                        placeholder="Enter custom notice period in days"
-                        value={customNoticeDays}
-                        onChange={(e) => setCustomNoticeDays(e.target.value)}
-                        className="mt-3 w-full rounded-lg border border-slate-300 px-3 py-2"
-                      />
-                    )}
-                  </div>
-
-                  <div>
-                    <label className="mb-2 block text-sm font-medium text-slate-700">
-                      Planned Last Working Day
-                    </label>
-                    <input
-                      type="text"
-                      readOnly
-                      value={
-                        plannedLastWorkingDate
-                          ? formatDate(plannedLastWorkingDate)
-                          : ""
-                      }
-                      className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2"
-                    />
-                  </div>
-                </>
-              )}
-              {(exitAction === "laid_off" || exitAction === "terminated") && (
-                <div className="mt-5 rounded-xl border border-slate-200 bg-white p-5 space-y-4">
-                  <div>
-                    <h4 className="text-lg font-bold text-slate-900">
-                      {exitAction === "laid_off" ? "Lay Off Employee" : "Terminate Employee"}
-                    </h4>
-                    <p className="mt-1 text-sm text-slate-500">
-                      Enter the exit details and upload the supporting document.
-                    </p>
-                  </div>
-
-                  {/* Exit Date */}
-                  <div>
-                    <label className="mb-2 block text-sm font-medium text-slate-700">
-                      {exitAction === "laid_off" ? "Lay Off Date *" : "Termination Date *"}
-                    </label>
-                    <input
-                      type="date"
-                      value={exitDate}
-                      onChange={(e) => setExitDate(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                      required
-                    />
-                  </div>
-
-                  {/* Reason */}
-                  <div>
-                    <label className="mb-2 block text-sm font-medium text-slate-700">
-                      Reason *
-                    </label>
-                    <textarea
-                      value={exitReason}
-                      onChange={(e) => setExitReason(e.target.value)}
-                      placeholder="Enter the reason for employee exit"
-                      rows={3}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                      required
-                    />
-                  </div>
-
-                  {/* Supporting Document */}
-                  <div>
-                    <label className="mb-2 block text-sm font-medium text-slate-700">
-                      Supporting Document *
-                    </label>
-                    <input
-                      type="file"
-                      accept=".pdf,.jpg,.jpeg,.png,.doc,.docx"
-                      onChange={(e) => setExitDocument(e.target.files?.[0] || null)}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                      required
-                    />
-                    {exitDocument && (
-                      <p className="mt-2 text-sm text-emerald-700">
-                        Selected: {exitDocument.name}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Temporary Login */}
-                  <div>
-                    <label className="mb-2 block text-sm font-medium text-slate-700">
-                      Login Access After Exit (0–45 days) *
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={45}
-                      value={exitLoginDays}
-                      onChange={(e) => setExitLoginDays(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                      required
-                    />
-                    <p className="mt-1 text-xs text-slate-500">
-                      The employee&aposs temporary login access will expire according to this
-                      period after the exit date.
-                    </p>
-                  </div>
-
-                  {/* Actions */}
-                  <div className="flex justify-end gap-3 pt-2">
-                    <button
-                      type="button"
-                      disabled={isLoading}
-                      onClick={() => {
-                        setExitAction(null);
-                        setExitReason("");
-                        setExitDate("");
-                        setExitDocument(null);
-                      }}
-                      className="rounded-lg border border-slate-300 px-5 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                    >
-                      Cancel
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={isLoading}
-                      onClick={handleConfirmExit}
-                      className={`rounded-lg px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50 ${
-                        exitAction === "laid_off"
-                          ? "bg-amber-600 hover:bg-amber-700"
-                          : "bg-red-600 hover:bg-red-700"
-                      }`}
-                    >
-                      {isLoading
-                        ? "Processing..."
-                        : exitAction === "laid_off"
-                          ? "Confirm Lay Off"
-                          : "Confirm Termination"}
-                    </button>
-                  </div>
-                </div>
-              )}
-
             </div>
           )}
         </div>
       </div>
-      {/* =========================================================
-          GRATUITY CONFIRMATION MODAL
-      ========================================================= */}
+
+      {/* GRATUITY CONFIRMATION MODAL */}
       {gratuityConfirm && (
         <div className="fixed inset-0 z-[99999] flex items-center justify-center">
-
-          {/* FULL SCREEN BACKDROP */}
           <div
             className="absolute inset-0 bg-black/50"
             style={{
@@ -2149,15 +2269,10 @@ const getEmployeeStatusLabel = () => {
             }}
           />
 
-          {/* CONFIRMATION BOX */}
           <div className="relative z-10 w-[90%] max-w-md rounded-2xl bg-white p-6 shadow-2xl">
             <div className="text-center">
-
-              {/* ICON */}
               <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-amber-100">
-                <span className="text-xl font-bold text-amber-600">
-                  !
-                </span>
+                <span className="text-xl font-bold text-amber-600">!</span>
               </div>
 
               <h3 className="text-lg font-semibold text-gray-900">
@@ -2174,22 +2289,15 @@ const getEmployeeStatusLabel = () => {
 
               {gratuity && (
                 <div className="mt-4 rounded-lg bg-slate-50 border border-slate-200 p-4">
-                  <p className="text-xs text-slate-500">
-                    Service Period
-                  </p>
-
+                  <p className="text-xs text-slate-500">Service Period</p>
                   <p className="mt-1 text-sm font-semibold text-slate-900">
                     {gratuity.serviceYearsText}
                   </p>
 
-                  <p className="mt-3 text-xs text-slate-500">
-                    Gratuity Amount
-                  </p>
-
+                  <p className="mt-3 text-xs text-slate-500">Gratuity Amount</p>
                   <p className="mt-1 text-lg font-bold text-indigo-600">
-                    ₹{Number(
-                      gratuity.gratuityAmount
-                    ).toLocaleString("en-IN", {
+                    ₹
+                    {Number(gratuity.gratuityAmount).toLocaleString("en-IN", {
                       minimumFractionDigits: 2,
                     })}
                   </p>
@@ -2197,8 +2305,6 @@ const getEmployeeStatusLabel = () => {
               )}
 
               <div className="mt-6 flex justify-center gap-3">
-
-                {/* CANCEL */}
                 <button
                   type="button"
                   onClick={() => setGratuityConfirm(false)}
@@ -2208,30 +2314,23 @@ const getEmployeeStatusLabel = () => {
                   Cancel
                 </button>
 
-                {/* CONFIRM */}
                 <button
                   type="button"
                   onClick={processGratuity}
                   disabled={gratuityProcessing}
                   className="rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {gratuityProcessing
-                    ? "Processing..."
-                    : "Confirm"}
+                  {gratuityProcessing ? "Processing..." : "Confirm"}
                 </button>
-
               </div>
             </div>
           </div>
         </div>
       )}
-      {/* =========================================================
-          GRATUITY RESULT MODAL
-      ========================================================= */}
+
+      {/* GRATUITY RESULT MODAL */}
       {gratuityMessage && (
         <div className="fixed inset-0 z-[99999] flex items-center justify-center">
-
-          {/* FULL SCREEN BACKDROP */}
           <div
             className="absolute inset-0 bg-black/50"
             style={{
@@ -2240,10 +2339,7 @@ const getEmployeeStatusLabel = () => {
             }}
           />
 
-          {/* RESULT BOX */}
           <div className="relative z-10 w-[90%] max-w-md rounded-2xl bg-white p-6 text-center shadow-2xl">
-
-            {/* ICON */}
             <div
               className={`mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full ${
                 gratuityMessage.type === "success"
@@ -2258,25 +2354,20 @@ const getEmployeeStatusLabel = () => {
                     : "text-red-600"
                 }`}
               >
-                {gratuityMessage.type === "success"
-                  ? "✓"
-                  : "!"}
+                {gratuityMessage.type === "success" ? "✓" : "!"}
               </span>
             </div>
 
-            {/* TITLE */}
             <h3 className="text-lg font-semibold text-gray-900">
               {gratuityMessage.type === "success"
                 ? "Gratuity Taken"
                 : "Failed"}
             </h3>
 
-            {/* MESSAGE */}
             <p className="mt-2 text-sm text-gray-600">
               {gratuityMessage.message}
             </p>
 
-            {/* OK */}
             <button
               type="button"
               onClick={() => setGratuityMessage(null)}
@@ -2288,7 +2379,6 @@ const getEmployeeStatusLabel = () => {
             >
               OK
             </button>
-
           </div>
         </div>
       )}

@@ -52,7 +52,11 @@ function calculateHours(
     ? new Date(checkOut).getTime()
     : Date.now();
 
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) {
+  if (
+    !Number.isFinite(start) ||
+    !Number.isFinite(end) ||
+    end < start
+  ) {
     return 0;
   }
 
@@ -60,7 +64,10 @@ function calculateHours(
 }
 
 function normalizeStatus(value?: string | null) {
-  return (value || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  return (value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
 }
 
 export async function GET(request: NextRequest) {
@@ -112,7 +119,9 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const requestedDate = request.nextUrl.searchParams.get("date");
+    const requestedDate =
+      request.nextUrl.searchParams.get("date");
+
     const selectedDate = requestedDate || getIndiaDate();
 
     if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedDate)) {
@@ -126,10 +135,11 @@ export async function GET(request: NextRequest) {
     }
 
     // Fetch employees assigned to this reporting manager.
+    // Include employment status to exclude resigned and terminated members.
     const { data: team, error: teamError } = await admin
       .from("employees")
       .select(
-        "id, user_id, employee_id, first_name, last_name"
+        "id, user_id, employee_id, first_name, last_name, status"
       )
       .eq("reporting_manager_id", manager.id);
 
@@ -145,16 +155,37 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const teamMembers = team || [];
-    const employeeIds = teamMembers.map((employee) => employee.id);
+    // Exclude terminated and resigned employees.
+    const teamMembers = (team || []).filter((employee) => {
+      const employeeStatus = normalizeStatus(employee.status);
 
+      return ![
+        "terminated",
+        "resigned",
+      ].includes(employeeStatus);
+    });
+
+    // Only eligible team members are used for attendance.
+    const employeeIds = teamMembers.map(
+      (employee) => employee.id
+    );
+
+    // Return empty result when no eligible employees exist.
     if (employeeIds.length === 0) {
-      return NextResponse.json({
-        success: true,
-        date: selectedDate,
-        teamCount: 0,
-        attendance: [],
-      });
+      return NextResponse.json(
+        {
+          success: true,
+          date: selectedDate,
+          teamCount: 0,
+          attendance: [],
+        },
+        {
+          headers: {
+            "Cache-Control":
+              "no-store, no-cache, must-revalidate",
+          },
+        }
+      );
     }
 
     // Fetch attendance records for the selected date.
@@ -191,13 +222,14 @@ export async function GET(request: NextRequest) {
     }
 
     // Fetch WFH requests for the selected date.
-    const { data: wfhRequests, error: wfhError } = await admin
-      .from("wfh_requests")
-      .select(
-        "id, employee_id, request_date, status"
-      )
-      .in("employee_id", employeeIds)
-      .eq("request_date", selectedDate);
+    const { data: wfhRequests, error: wfhError } =
+      await admin
+        .from("wfh_requests")
+        .select(
+          "id, employee_id, request_date, status"
+        )
+        .in("employee_id", employeeIds)
+        .eq("request_date", selectedDate);
 
     if (wfhError) {
       console.error("WFH query error:", wfhError);
@@ -211,6 +243,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    // Create attendance lookup.
     const attendanceByEmployee = new Map<
       string,
       NonNullable<typeof attendanceLogs>[number]
@@ -220,6 +253,7 @@ export async function GET(request: NextRequest) {
       attendanceByEmployee.set(log.employee_id, log);
     }
 
+    // Create WFH lookup.
     const wfhByEmployee = new Map<
       string,
       NonNullable<typeof wfhRequests>[number]
@@ -231,6 +265,7 @@ export async function GET(request: NextRequest) {
 
     const today = getIndiaDate();
 
+    // Build attendance response for eligible employees only.
     const attendance = teamMembers.map((employee) => {
       const log = attendanceByEmployee.get(employee.id);
       const wfh = wfhByEmployee.get(employee.id);
@@ -259,13 +294,9 @@ export async function GET(request: NextRequest) {
         rawStatus === "on_leave"
       ) {
         status = "Leave";
-      } else if (
-        rawStatus === "absent"
-      ) {
+      } else if (rawStatus === "absent") {
         status = "Absent";
-      } else if (
-        rawStatus === "half_day"
-      ) {
+      } else if (rawStatus === "half_day") {
         status = "Half Day";
       } else if (
         workMode?.toLowerCase() === "wfh" ||
@@ -289,7 +320,10 @@ export async function GET(request: NextRequest) {
       return {
         id: log?.id || employee.id,
         employeeUuid: employee.id,
-        employee: employeeName || employee.employee_id || "Unknown employee",
+        employee:
+          employeeName ||
+          employee.employee_id ||
+          "Unknown employee",
         employeeId: employee.employee_id || "-",
         date: selectedDate,
         checkIn: log?.check_in_time || null,
@@ -298,7 +332,8 @@ export async function GET(request: NextRequest) {
         checkOutFormatted: formatTime(log?.check_out_time),
         workingHours: hours,
         status,
-        workMode: workMode || (isApprovedWfh ? "WFH" : "WFO"),
+        workMode:
+          workMode || (isApprovedWfh ? "WFH" : "WFO"),
         isLate: Boolean(log?.is_late),
         isRegularized: Boolean(log?.is_regularized),
         wfhRequestStatus: wfh?.status || null,
@@ -314,7 +349,8 @@ export async function GET(request: NextRequest) {
       },
       {
         headers: {
-          "Cache-Control": "no-store, no-cache, must-revalidate",
+          "Cache-Control":
+            "no-store, no-cache, must-revalidate",
         },
       }
     );

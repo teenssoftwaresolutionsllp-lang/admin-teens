@@ -13,6 +13,12 @@ const MAX_BODY_SIZE = 64 * 1024;
 
 const SECTION_FIELDS = {
   personalDetails: {
+    // Identity and family details added to the candidate onboarding form.
+    nameAsPerAadhaar: 150,
+    gender: 30,
+    motherFullName: 150,
+    fatherFullName: 150,
+    nomineeFullName: 150,
     dateOfBirth: 10,
     bloodGroup: 10,
     maritalStatus: 30,
@@ -28,6 +34,7 @@ const SECTION_FIELDS = {
     temporaryPincode: 6,
   },
   bankDetails: {
+    accountHolderName: 150,
     bankName: 150,
     bankAccountNumber: 40,
     bankIfsc: 11,
