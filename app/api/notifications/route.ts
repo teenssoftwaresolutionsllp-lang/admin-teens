@@ -135,7 +135,9 @@ export async function GET() {
     if (!reportingManager) {
       recipientQuery = recipientQuery
         .neq("type", "manager_leave")
-        .neq("type", "timesheet_submitted");
+        .neq("type", "timesheet_submitted")
+        .neq("type", "manager_assignment")
+        .neq("type", "manager_unassignment");
     }
 
     const {

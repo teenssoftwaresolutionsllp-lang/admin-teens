@@ -32,7 +32,7 @@ type ReportStatus =
   | "Approved Leave"
   | "Holiday"
   | "Weekend"
-  | "No Punch"
+  | "Unswiped"
   | "Not Employed"
   | "Review Calendar"
   | "Review Leave"
@@ -104,48 +104,60 @@ function isEligibleLeaveType(leave: ApprovedLeave) {
   return ["CL", "SL", "ML", "PL"].includes(getLeaveType(leave));
 }
 
+
 function getEmployeeCalendarId(
   employee: Employee,
   year: number,
   projects: Project[],
   calendars: HolidayCalendar[]
 ): string | null {
+  // 1. Use the project calendar when assigned and available.
   if (employee.project_id) {
     const project = projects.find(
       (item) => item.id === employee.project_id
     );
 
-    return project?.calendar_id ?? null;
+    if (project?.calendar_id) {
+      const projectCalendar = calendars.find(
+        (calendar) => calendar.id === project.calendar_id
+      );
+
+      if (projectCalendar) {
+        return projectCalendar.id;
+      }
+    }
   }
 
-  const hasRetainedSettings =
-    Boolean(employee.retained_calendar_id) ||
-    Boolean(employee.retained_shift_start_time) ||
+  // 2. Use retained calendar only when all retained
+  // calendar and shift settings are available.
+  const hasCompleteRetainedSettings =
+    Boolean(employee.retained_calendar_id) &&
+    Boolean(employee.retained_shift_start_time) &&
     Boolean(employee.retained_shift_end_time);
 
-  if (hasRetainedSettings) {
-    if (
-      employee.retained_calendar_id &&
-      employee.retained_shift_start_time &&
-      employee.retained_shift_end_time
-    ) {
-      return employee.retained_calendar_id;
-    }
+  if (hasCompleteRetainedSettings) {
+    const retainedCalendar = calendars.find(
+      (calendar) =>
+        calendar.id === employee.retained_calendar_id
+    );
 
-    return null;
+    if (retainedCalendar) {
+      return retainedCalendar.id;
+    }
   }
 
+  // 3. Fall back to the normal India calendar.
   const shiftType =
     employee.shift_type === "night" ? "night" : "general";
 
-  return (
-    calendars.find(
-      (calendar) =>
-        calendar.country_code === "IN" &&
-        Number(calendar.calendar_year) === year &&
-        calendar.shift_type === shiftType
-    )?.id ?? null
+  const normalCalendar = calendars.find(
+    (calendar) =>
+      calendar.country_code === "IN" &&
+      Number(calendar.calendar_year) === year &&
+      calendar.shift_type === shiftType
   );
+
+  return normalCalendar?.id ?? null;
 }
 
 function getLastWorkingDate(employee: Employee) {
@@ -425,7 +437,7 @@ export default function AttendanceReports({
       return { date, status: "Approved Leave" };
     }
 
-    return { date, status: "No Punch" };
+    return { date, status: "Unswiped" };
   };
 
   // Calculate weekly credits from Monday through Sunday.
@@ -582,7 +594,7 @@ export default function AttendanceReports({
 
     if (
       weeklyMinimumWeekend &&
-      result.status === "No Punch"
+      result.status === "Unswiped"
     ) {
       return {
         date,
@@ -789,7 +801,7 @@ export default function AttendanceReports({
         return "bg-purple-100 text-purple-800";
       case "Weekend":
         return "bg-gray-100 text-gray-600";
-      case "No Punch":
+      case "Unswiped":
         return "bg-orange-100 text-orange-800";
       case "Not Employed":
         return "bg-gray-200 text-gray-600";
@@ -1208,7 +1220,7 @@ export default function AttendanceReports({
                 "Approved Leave",
                 "Holiday",
                 "Weekend",
-                "No Punch",
+                "Unswiped",
                 "Not Employed",
               ] as ReportStatus[]
             ).map((status) => (
@@ -1351,17 +1363,21 @@ export default function AttendanceReports({
                                           ? "H"
                                           : result.status === "Weekend"
                                             ? "W"
-                                            : result.status === "No Punch"
-                                              ? "NP"
-                                              : result.status === "Future"
-                                                ? "—"
-                                                : result.status === "Not Employed"
-                                                  ? "NE"
-                                                  : "!"}
-                            </span>
-                          </td>
-                        );
-                      })}
+                                            : result.status === "Unswiped"
+                                              ? "US"
+                                              : result.status === "Review Calendar"
+                                                ? "RC"
+                                                : result.status === "Review Leave"
+                                                  ? "RL"
+                                                  : result.status === "Future"
+                                                    ? "—"
+                                                    : result.status === "Not Employed"
+                                                      ? "NE"
+                                                      : "!"}
+                                                          </span>
+                                                        </td>
+                                                      );
+                                                    })}
 
                       {summaryColumns.map((column, index) => (
                         <td
@@ -1411,7 +1427,8 @@ export default function AttendanceReports({
             <p className="mt-4 rounded-lg bg-gray-50 px-3 py-3 text-[11px] leading-5 text-gray-500">
               <strong className="text-gray-700">Legend:</strong> P = Present,
               HD = Half Day, A = Absent, AL = Approved Leave, H = Holiday,
-              W = Weekend, NP = No Punch, NE = Not Employed, ! = Review
+              W = Weekend, US = Unswiped, RC = Review Calendar,
+              RL = Review Leave, NE = Not Employed.
               required. Dates before joining are marked NE.
             </p>
           </div>

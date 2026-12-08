@@ -82,17 +82,19 @@ export async function PATCH(
       );
     }
 
-    // Expire overdue pending requests using the India date.
+
+    // HR can review a leave request only on its start date (IST).
     const today = getIndiaDate();
 
-    if (leaveRequest.end_date < today) {
+
+    if (leaveRequest.start_date < today) {
       const { data: expiredRequest, error: expiryError } =
         await adminSupabase
           .from("leave_requests")
           .update({ status: "expired" })
           .eq("id", id)
           .eq("status", "pending")
-          .lt("end_date", today)
+          .lt("start_date", today)
           .select("id")
           .maybeSingle();
 
@@ -106,9 +108,7 @@ export async function PATCH(
         {
           success: false,
           expired: Boolean(expiredRequest),
-          error: expiredRequest
-            ? "This leave request has expired because its leave period has already ended."
-            : "This leave request is no longer pending or has already been updated.",
+          error: "This leave request has expired. HR can no longer review it.",
         },
         { status: 409 }
       );
