@@ -714,23 +714,9 @@ export default function AttendanceTimesheet() {
     );
   }
 
-  function hasSubmittedTimesheet(item: Attendance) {
-    const employeeStatus = employeeStatuses.find(
-      (status) =>
-        status.employeeUuid === item.employeeUuid ||
-        status.employeeId === item.employeeId
-    );
-
-    const submittedForSelectedDate =
-      employeeStatus?.submittedDates?.some(
-        (date) => date.slice(0, 10) === item.date.slice(0, 10)
-      ) ?? false;
-
-    return (
-      getSubmittedTimesheets(item).length > 0 ||
-      submittedForSelectedDate
-    );
-  }
+function hasSubmittedTimesheet(item: Attendance) {
+  return getSubmittedTimesheets(item).length > 0;
+}
 
   function getTimesheetStatus(item: Attendance) {
     return hasAttendanceLogs(item) && hasSubmittedTimesheet(item)
@@ -1025,6 +1011,7 @@ async function raiseAttendanceTimesheetTicket(
 
 
 
+
 async function submitDailyAttendanceToHR() {
   if (dailyReportSubmitted || submittingDailyReport) {
     return;
@@ -1053,7 +1040,6 @@ async function submitDailyAttendanceToHR() {
     return;
   }
 
-  // Validate employee IDs before submitting.
   const invalidEmployee = dailyAttendanceRows.find(
     (employee) =>
       !employee.employeeUuid ||
@@ -1067,7 +1053,6 @@ async function submitDailyAttendanceToHR() {
     return;
   }
 
-  // Prevent duplicate employee records.
   const employeeIds = dailyAttendanceRows.map(
     (employee) => employee.employeeUuid
   );
@@ -1097,6 +1082,17 @@ async function submitDailyAttendanceToHR() {
       remarks: employee.remarks || "",
     }));
 
+    console.log("DAILY ATTENDANCE DEBUG:", {
+  selectedDate,
+  totalEmployees: employees.length,
+  employees: employees.map((employee) => ({
+    employeeUuid: employee.employeeUuid,
+    employeeId: employee.employeeId,
+    employee: employee.employee,
+    status: employee.status,
+  })),
+});
+
     const response = await fetch(
       "/api/manager/daily-attendance",
       {
@@ -1112,7 +1108,36 @@ async function submitDailyAttendanceToHR() {
       }
     );
 
-    const result = await response.json();
+    // Read response safely, even if the API returns non-JSON.
+    const responseText = await response.text();
+
+    console.log(
+      "Daily Attendance HTTP Status:",
+      response.status
+    );
+
+    console.log(
+      "Daily Attendance Raw Response:",
+      responseText
+    );
+
+    let result: {
+      success?: boolean;
+      error?: string;
+      message?: string;
+      report?: { id?: string };
+      notificationSent?: boolean;
+    } = {};
+
+    try {
+      result = responseText.trim()
+        ? JSON.parse(responseText)
+        : {};
+    } catch {
+      throw new Error(
+        `Invalid API response. HTTP ${response.status}: ${responseText}`
+      );
+    }
 
     if (response.status === 409) {
       setDailyReportSubmitted(true);
@@ -1127,12 +1152,16 @@ async function submitDailyAttendanceToHR() {
     if (!response.ok || !result.success) {
       console.error(
         "Daily attendance submission failed:",
-        result
+        {
+          status: response.status,
+          result,
+        }
       );
 
       throw new Error(
         result.error ||
-          "Unable to submit daily attendance to HR."
+          result.message ||
+          `Unable to submit daily attendance. HTTP ${response.status}`
       );
     }
 
@@ -1145,6 +1174,11 @@ async function submitDailyAttendanceToHR() {
         : "Daily attendance report successfully submitted to HR."
     );
   } catch (error) {
+    console.error(
+      "Daily attendance submission error:",
+      error
+    );
+
     setDailyReportError(
       error instanceof Error
         ? error.message
@@ -1154,6 +1188,7 @@ async function submitDailyAttendanceToHR() {
     setSubmittingDailyReport(false);
   }
 }
+
 
 
   function openTicket(row: ReconciliationRow) {
@@ -1510,7 +1545,7 @@ async function submitDailyAttendanceToHR() {
                         "Work Mode",
                         // "Attendance Status",
                         " Status",
-                        "Action",
+                        // "Action",
                       ].map((label) => (
                         <th
                           key={label}
@@ -1615,7 +1650,7 @@ async function submitDailyAttendanceToHR() {
                             </div>
                           </td> */}
 
-                          <td className="px-5 py-3">
+                          {/* <td className="px-5 py-3">
                             <div className="flex flex-col items-start gap-2">
                               <StatusBadge status={timesheetStatus} />
 
@@ -1630,11 +1665,11 @@ async function submitDailyAttendanceToHR() {
                                 View
                               </button>
                             </div>
-                          </td>
+                          </td> */}
 
-    <td className="px-5 py-3">
+<td className="px-5 py-3">
   {hasAttendanceLogs(item) && !hasSubmittedTimesheet(item) ? (
-    // Attendance completed, but timesheet not submitted
+    // Attendance completed, timesheet not submitted
     <button
       type="button"
       disabled={creatingTimesheetTicket !== null}
@@ -1647,18 +1682,14 @@ async function submitDailyAttendanceToHR() {
       className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-amber-600 px-3 py-2 text-xs font-medium text-white hover:bg-amber-700 disabled:opacity-50"
     >
       {creatingTimesheetTicket === ticketKey ? (
-        <RefreshCw
-          size={14}
-          className="animate-spin"
-        />
+        <RefreshCw size={14} className="animate-spin" />
       ) : (
         <Send size={14} />
       )}
-
       Raise Ticket to Employee
     </button>
   ) : !hasAttendanceLogs(item) && hasSubmittedTimesheet(item) ? (
-    // Timesheet submitted, but attendance missing
+    // Timesheet submitted, attendance missing
     <button
       type="button"
       disabled={creatingTimesheetTicket !== null}
@@ -1671,26 +1702,22 @@ async function submitDailyAttendanceToHR() {
       className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
     >
       {creatingTimesheetTicket === ticketKey ? (
-        <RefreshCw
-          size={14}
-          className="animate-spin"
-        />
+        <RefreshCw size={14} className="animate-spin" />
       ) : (
         <Send size={14} />
       )}
-
       Raise Ticket to HR
     </button>
   ) : hasAttendanceLogs(item) && hasSubmittedTimesheet(item) ? (
-    // Attendance and timesheet both completed
-    <CheckCircle2
-      size={20}
-      className="text-green-600"
-    />
-  ) : (
-    // Both attendance and timesheet missing
-    <span className="text-xs text-gray-400">
+    // Both completed
+    <span className="inline-flex items-center gap-1 text-sm font-medium text-green-600">
+      <CheckCircle2 size={18} />
       No Action Required
+    </span>
+  ) : (
+    // Both missing
+    <span className="text-xs text-amber-600">
+      Pending
     </span>
   )}
 </td>
@@ -2351,7 +2378,7 @@ async function submitDailyAttendanceToHR() {
                   </div>
 
                   {/* Skills */}
-                  <div>
+                  {/* <div>
                     <div className="mb-3 flex items-center gap-2">
                       <GraduationCap
                         size={18}
@@ -2359,11 +2386,11 @@ async function submitDailyAttendanceToHR() {
                       />
 
                       <h3 className="text-sm font-semibold text-gray-900">
-                        Skills
+                         Skills 
                       </h3>
-                    </div>
+                    </div> */}
 
-                    {skills.length > 0 ? (
+                    {/* {skills.length > 0 ? (
                       <div className="flex flex-wrap gap-2">
                         {skills.map((skill, index) => (
                           <span
@@ -2377,10 +2404,10 @@ async function submitDailyAttendanceToHR() {
                     ) : (
                       <EmptyProfileValue message="No skills available." />
                     )}
-                  </div>
+                  </div> */}
 
                   {/* Certifications */}
-                  <div>
+                  {/* <div>
                     <div className="mb-3 flex items-center gap-2">
                       <Award
                         size={18}
@@ -2415,7 +2442,95 @@ async function submitDailyAttendanceToHR() {
                     ) : (
                       <EmptyProfileValue message="No certifications available." />
                     )}
-                  </div>
+                  </div> */}
+                  {/* Timesheet Details */}
+<div>
+  <div className="mb-3 flex items-center gap-2">
+    <FileText size={18} className="text-blue-600" />
+
+    <h3 className="text-sm font-semibold text-gray-900">
+      Timesheet Details
+    </h3>
+  </div>
+
+  {(() => {
+    const entries = getSubmittedTimesheets(employee);
+
+    const totalHours = entries.reduce(
+      (sum, entry) => sum + entry.hours,
+      0
+    );
+
+    return (
+      <div className="space-y-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <InfoCard
+            label="Timesheet Date"
+            value={formatDate(selectedDate)}
+          />
+
+          <InfoCard
+            label="Timesheet Status"
+            value={
+              entries.length > 0
+                ? "Submitted"
+                : "Not Submitted"
+            }
+          />
+
+          <InfoCard
+            label="Total Timesheet Hours"
+            value={`${totalHours.toFixed(2)} hrs`}
+          />
+
+          <InfoCard
+            label="Total Entries"
+            value={String(entries.length)}
+          />
+        </div>
+
+        {entries.length > 0 ? (
+          <div className="overflow-x-auto rounded-lg border border-gray-200">
+            <table className="w-full min-w-[500px] text-left text-sm">
+              <thead className="bg-gray-50 text-gray-600">
+                <tr>
+                  <th className="px-4 py-3">Project</th>
+                  <th className="px-4 py-3">Task</th>
+                  <th className="px-4 py-3">Hours</th>
+                  <th className="px-4 py-3">Status</th>
+                </tr>
+              </thead>
+
+              <tbody className="divide-y divide-gray-100">
+                {entries.map((entry) => (
+                  <tr key={entry.id}>
+                    <td className="px-4 py-3 font-medium text-gray-800">
+                      {entry.project || "-"}
+                    </td>
+
+                    <td className="px-4 py-3 text-gray-600">
+                      {entry.task || "-"}
+                    </td>
+
+                    <td className="px-4 py-3">
+                      {entry.hours.toFixed(2)} hrs
+                    </td>
+
+                    <td className="px-4 py-3">
+                      <StatusBadge status={entry.status} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <EmptyProfileValue message="No submitted timesheet entries for this date." />
+        )}
+      </div>
+    );
+  })()}
+</div>
 
                   {/* Projects */}
                   <div>

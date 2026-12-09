@@ -1,7 +1,9 @@
+
 import {
   createClient,
   createAdminClient,
 } from "@/lib/supabase-server";
+
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
@@ -13,16 +15,13 @@ import TeamWFHRequests from "@/components/manager/TeamWFHRequest";
 
 import {
   FolderKanban,
-  ListTodo,
   Users,
   Plane,
   UserCheck,
   CalendarCheck,
-  ClipboardList,
   BriefcaseBusiness,
   House,
   ShieldCheck,
-  MoreVertical,
 } from "lucide-react";
 
 function getInitials(
@@ -59,8 +58,15 @@ function formatTime(value?: string | null) {
   });
 }
 
+function normalizeStatus(status?: string | null) {
+  return String(status || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+}
+
 function statusStyle(status?: string | null) {
-  const value = String(status || "").toLowerCase();
+  const value = normalizeStatus(status);
 
   if (
     value.includes("approved") ||
@@ -132,9 +138,9 @@ function EmployeeAvatar({
 }
 
 export default async function ManagerPage() {
+  // AUTHENTICATION
   const supabase = await createClient();
 
-  // AUTHENTICATION
   const {
     data: { user },
   } = await supabase.auth.getUser();
@@ -143,6 +149,7 @@ export default async function ManagerPage() {
     redirect("/login");
   }
 
+  // PROFILE
   const { data: profile, error: profileError } = await supabase
     .from("profiles")
     .select("role")
@@ -188,7 +195,7 @@ export default async function ManagerPage() {
 
   const firstName = employee.first_name || "Manager";
 
-  // TODAY'S DATE - INDIA TIMEZONE
+  // INDIA TODAY
   const today = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Kolkata",
     year: "numeric",
@@ -196,11 +203,11 @@ export default async function ManagerPage() {
     day: "2-digit",
   }).format(new Date());
 
-  // TEAM MEMBERS
+  // DIRECT TEAM ONLY
   const { data: teamMembersData, error: teamError } = await admin
     .from("employees")
     .select(
-      "id, first_name, last_name, email, designation, status, project_id, profile_photo_url"
+      "id, first_name, last_name, email, designation, status, project_id, profile_photo_url, planned_last_working_date, exit_date"
     )
     .eq("reporting_manager_id", employee.id)
     .order("first_name", { ascending: true });
@@ -209,10 +216,37 @@ export default async function ManagerPage() {
     console.error("Manager team fetch error:", teamError.message);
   }
 
-  const teamMembers = teamMembersData || [];
+  // FILTER EMPLOYEES
+  // Keep notice-period employees until their last working date.
+  const teamMembers = (teamMembersData || []).filter((member) => {
+    const status = normalizeStatus(member.status);
+
+    if (
+      [
+        "terminated",
+        "inactive",
+        "laid_off",
+      ].includes(status)
+    ) {
+      return false;
+    }
+
+    const lastWorkingDate =
+      member.planned_last_working_date || member.exit_date;
+
+    if (
+      lastWorkingDate &&
+      today > String(lastWorkingDate).slice(0, 10)
+    ) {
+      return false;
+    }
+
+    return true;
+  });
+
   const teamIds = teamMembers.map((member) => member.id);
 
-  // EMPLOYEE NAME HELPER
+  // EMPLOYEE NAME
   function getEmployeeName(employeeId: string) {
     const member = teamMembers.find(
       (item) => item.id === employeeId
@@ -225,30 +259,37 @@ export default async function ManagerPage() {
       .join(" ");
   }
 
+  // PROJECT IDS
+  const projectIds = Array.from(
+    new Set(
+      teamMembers
+        .map((member) => member.project_id)
+        .filter(
+          (projectId): projectId is string =>
+            typeof projectId === "string" && projectId.length > 0
+        )
+    )
+  );
+
   // PROJECTS
-  const { data: projectsData } =
-    teamIds.length > 0
+  const { data: projectsData, error: projectsError } =
+    projectIds.length > 0
       ? await admin
           .from("projects")
           .select(
             "id, name, timezone, shift_start_time, shift_end_time"
           )
-          .in(
-            "id",
-            Array.from(
-              new Set(
-                teamMembers
-                  .map((member) => member.project_id)
-                  .filter(Boolean)
-              )
-            )
-          )
+          .in("id", projectIds)
           .order("name", { ascending: true })
-      : { data: [] };
+      : { data: [], error: null };
+
+  if (projectsError) {
+    console.error("Manager projects error:", projectsError.message);
+  }
 
   const projects = projectsData || [];
 
-  // TODAY'S TEAM ATTENDANCE
+  // TODAY'S ATTENDANCE
   const { data: attendanceData, error: attendanceError } =
     teamIds.length > 0
       ? await admin
@@ -271,7 +312,7 @@ export default async function ManagerPage() {
 
   // PRESENT COUNT
   const presentCount = attendance.filter((item) => {
-    const status = String(item.status || "").toLowerCase();
+    const status = normalizeStatus(item.status);
 
     return (
       status.includes("present") ||
@@ -280,12 +321,12 @@ export default async function ManagerPage() {
     );
   }).length;
 
-  // LATE ARRIVALS COUNT
+  // LATE COUNT
   const lateCount = attendance.filter(
     (item) => item.is_late === true
   ).length;
 
-  // TODAY'S HR-APPROVED WFH REQUESTS
+  // APPROVED WFH
   const {
     data: approvedWfhData,
     error: approvedWfhError,
@@ -314,7 +355,7 @@ export default async function ManagerPage() {
 
   // WFO COUNT
   const wfoCount = attendance.filter((item) => {
-    const status = String(item.status || "").toLowerCase();
+    const status = normalizeStatus(item.status);
 
     const isPresent =
       status.includes("present") ||
@@ -327,7 +368,7 @@ export default async function ManagerPage() {
     );
   }).length;
 
-  // EMPLOYEES TO DISPLAY IN TODAY'S ATTENDANCE
+  // ATTENDANCE DISPLAY ROWS
   const attendanceDisplayRows = teamMembers
     .filter(
       (member) =>
@@ -343,7 +384,7 @@ export default async function ManagerPage() {
       isApprovedWfh: approvedWfhEmployeeIds.has(member.id),
     }));
 
-  // TEAM LEAVE REQUESTS
+  // LEAVE REQUESTS
   const {
     data: leaveRequestsData,
     error: leaveRequestsError,
@@ -367,12 +408,12 @@ export default async function ManagerPage() {
 
   const leaveRequests = (leaveRequestsData || []).filter(
     (leave) =>
-      String(leave.status || "").toLowerCase() === "pending_manager"
+      normalizeStatus(leave.status) === "pending_manager"
   );
 
   const pendingLeaves = leaveRequests;
 
-  // TEAM WFH REQUESTS
+  // WFH REQUESTS
   const {
     data: wfhRequestsData,
     error: wfhRequestsError,
@@ -396,12 +437,10 @@ export default async function ManagerPage() {
 
   const wfhRequests = wfhRequestsData || [];
 
-  // ONLY REQUESTS WAITING FOR MANAGER APPROVAL
   const pendingWFHRequests = wfhRequests
     .filter(
       (request) =>
-        String(request.status || "").toLowerCase() ===
-        "pending_manager"
+        normalizeStatus(request.status) === "pending_manager"
     )
     .map((request) => ({
       ...request,
@@ -426,15 +465,6 @@ export default async function ManagerPage() {
     );
   }
 
-  type ManagerNotificationRow = {
-    id: string;
-    title: string | null;
-    message: string | null;
-    type: string | null;
-    is_read: boolean | null;
-    created_at: string;
-  };
-
   type ManagerNotification = {
     id: string;
     title: string;
@@ -444,20 +474,25 @@ export default async function ManagerPage() {
     created_at: string;
   };
 
-  const notificationRows = (notificationsData ?? []) as unknown as ManagerNotificationRow[];
+  const notifications: ManagerNotification[] = (
+    (notificationsData ?? []) as unknown as Array<{
+      id: string;
+      title: string | null;
+      message: string | null;
+      type: string | null;
+      is_read: boolean | null;
+      created_at: string;
+    }>
+  ).map((item) => ({
+    id: item.id,
+    title: item.title ?? "",
+    message: item.message ?? "",
+    type: item.type ?? "",
+    is_read: item.is_read ?? false,
+    created_at: item.created_at,
+  }));
 
-  const notifications: ManagerNotification[] = notificationRows.map(
-    (item) => ({
-      id: item.id,
-      title: item.title ?? "",
-      message: item.message ?? "",
-      type: item.type ?? "",
-      is_read: item.is_read ?? false,
-      created_at: item.created_at,
-    })
-  );
-
-  // STATISTICS
+  // DASHBOARD STATISTICS
   const stats = [
     {
       title: "Team Members",
@@ -503,6 +538,7 @@ export default async function ManagerPage() {
             <h1 className="text-2xl font-bold tracking-tight">
               Overview
             </h1>
+
             <p className="mt-1 text-sm text-slate-500">
               Welcome back, {managerName || firstName}
             </p>
@@ -559,9 +595,11 @@ export default async function ManagerPage() {
                     <p className="text-xs text-slate-500">
                       {stat.title}
                     </p>
+
                     <p className="mt-1 text-2xl font-bold">
                       {stat.value}
                     </p>
+
                     <p className="mt-1 text-[10px] text-slate-400">
                       {stat.subtitle}
                     </p>
@@ -575,10 +613,12 @@ export default async function ManagerPage() {
         {/* PROJECTS AND ATTENDANCE */}
         <div className="mb-6 grid grid-cols-1 gap-4 xl:grid-cols-5">
 
-          {/* PROJECTS */}
+          {/* PROJECT OVERVIEW */}
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm xl:col-span-3">
             <div className="mb-5 flex items-center justify-between">
-              <h2 className="text-sm font-bold">Project Overview</h2>
+              <h2 className="text-sm font-bold">
+                Project Overview
+              </h2>
 
               <Link
                 href="/manager/projects"
@@ -591,9 +631,11 @@ export default async function ManagerPage() {
             {projects.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-200 py-10 text-center">
                 <FolderKanban className="mx-auto mb-2 h-8 w-8 text-slate-300" />
+
                 <p className="text-sm font-medium text-slate-600">
                   No projects found
                 </p>
+
                 <p className="mt-1 text-xs text-slate-400">
                   Projects assigned to your team will appear here.
                 </p>
@@ -605,27 +647,30 @@ export default async function ManagerPage() {
                     key={project.id}
                     className="rounded-xl border border-slate-100 p-4 transition hover:border-purple-200 hover:shadow-sm"
                   >
-                    <div className="mb-3 flex items-center justify-between">
-                      <span className="rounded-full bg-purple-50 px-2 py-1 text-[10px] font-semibold text-purple-700">
+                    {/* PROJECT LABEL - THREE DOTS REMOVED */}
+                    <div className="mb-3">
+                      <span className="rounded-full bg-purple-50 px-2 py-1 text-[10px] font-bold text-purple-700">
                         Team Project
                       </span>
-                      <MoreVertical className="h-4 w-4 text-slate-400" />
                     </div>
 
-                    <h3 className="text-sm font-bold">
+                    {/* PROJECT NAME */}
+                    <h3 className="text-sm font-bold text-slate-900">
                       {project.name}
                     </h3>
 
-                    <p className="mt-2 text-[11px] text-slate-400">
+                    <p className="mt-2 text-[11px] font-semibold text-slate-500">
                       Project configuration
                     </p>
 
+                    {/* PROJECT DETAILS */}
                     <div className="mt-4 space-y-2 border-t border-slate-100 pt-3">
                       <div className="flex items-center justify-between text-[10px]">
-                        <span className="text-slate-400">
+                        <span className="font-bold text-slate-600">
                           Team members
                         </span>
-                        <span className="font-semibold text-slate-700">
+
+                        <span className="font-bold text-slate-900">
                           {
                             teamMembers.filter(
                               (member) =>
@@ -637,10 +682,11 @@ export default async function ManagerPage() {
 
                       {project.timezone && (
                         <div className="flex items-center justify-between gap-2 text-[10px]">
-                          <span className="text-slate-400">
+                          <span className="font-bold text-slate-600">
                             Timezone
                           </span>
-                          <span className="truncate font-medium text-slate-600">
+
+                          <span className="truncate font-bold text-slate-900">
                             {project.timezone}
                           </span>
                         </div>
@@ -649,10 +695,11 @@ export default async function ManagerPage() {
                       {project.shift_start_time &&
                         project.shift_end_time && (
                           <div className="flex items-center justify-between text-[10px]">
-                            <span className="text-slate-400">
+                            <span className="font-bold text-slate-600">
                               Shift
                             </span>
-                            <span className="font-medium text-slate-600">
+
+                            <span className="font-bold text-slate-900">
                               {project.shift_start_time} -{" "}
                               {project.shift_end_time}
                             </span>
@@ -683,6 +730,7 @@ export default async function ManagerPage() {
                 <p className="text-[10px] text-emerald-700">
                   Present
                 </p>
+
                 <p className="mt-1 text-2xl font-bold text-emerald-700">
                   {presentCount}
                 </p>
@@ -692,6 +740,7 @@ export default async function ManagerPage() {
                 <p className="text-[10px] text-amber-700">
                   Late Arrivals
                 </p>
+
                 <p className="mt-1 text-2xl font-bold text-amber-700">
                   {lateCount}
                 </p>
@@ -701,6 +750,7 @@ export default async function ManagerPage() {
                 <p className="text-[10px] text-purple-700">
                   WFH
                 </p>
+
                 <p className="mt-1 text-2xl font-bold text-purple-700">
                   {wfhCount}
                 </p>
@@ -710,16 +760,18 @@ export default async function ManagerPage() {
                 <p className="text-[10px] text-blue-700">
                   WFO
                 </p>
+
                 <p className="mt-1 text-2xl font-bold text-blue-700">
                   {wfoCount}
                 </p>
               </div>
             </div>
 
-            {/* EMPLOYEE ATTENDANCE LIST */}
+            {/* ATTENDANCE EMPLOYEE LIST */}
             {attendanceDisplayRows.length === 0 ? (
               <div className="py-8 text-center">
                 <CalendarCheck className="mx-auto mb-2 h-8 w-8 text-slate-300" />
+
                 <p className="text-xs text-slate-500">
                   No attendance records found for today.
                 </p>
@@ -782,40 +834,24 @@ export default async function ManagerPage() {
                         </div>
                       </div>
                     );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* TEAM MEMBERS */}
-            {/* <div
-              id="team-members"
-              className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm xl:col-span-2"
-            >
-              <div className="mb-5 flex items-center justify-between">
-                <h2 className="text-sm font-bold">Team Members</h2>
-
-                <Link
-                  href="/manager/team"
-                  className="text-xs font-medium text-purple-700 hover:underline"
-                >
-                  View All
-                </Link>
+                  }
+                )}
               </div>
-            )} */}
-          {/* </div> */}
+            )}
+          </div>
         </div>
 
         {/* LEAVE REQUESTS AND TEAM MEMBERS */}
         <div className="mb-6 grid grid-cols-1 gap-4 xl:grid-cols-5">
 
-          {/* LEAVE REQUESTS */}
+          {/* TEAM LEAVE REQUESTS */}
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm xl:col-span-3">
             <div className="mb-5 flex items-center justify-between">
               <div>
                 <h2 className="text-sm font-bold">
                   Team Leave Requests
                 </h2>
+
                 <p className="mt-1 text-[10px] text-slate-400">
                   Review leave requests submitted by your team
                 </p>
@@ -829,9 +865,11 @@ export default async function ManagerPage() {
             {leaveRequests.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-200 py-10 text-center">
                 <Plane className="mx-auto mb-2 h-8 w-8 text-slate-300" />
+
                 <p className="text-sm font-medium text-slate-600">
                   No leave requests
                 </p>
+
                 <p className="mt-1 text-xs text-slate-400">
                   Your team&apos;s leave requests will appear here.
                 </p>
@@ -840,12 +878,10 @@ export default async function ManagerPage() {
               <div className="space-y-3">
                 {leaveRequests.map((leave) => {
                   const isManagerPending =
-                    String(leave.status || "").toLowerCase() ===
-                    "pending_manager";
+                    normalizeStatus(leave.status) === "pending_manager";
 
                   const isHrPending =
-                    String(leave.status || "").toLowerCase() ===
-                    "pending";
+                    normalizeStatus(leave.status) === "pending";
 
                   return (
                     <div
@@ -916,7 +952,9 @@ export default async function ManagerPage() {
           {/* TEAM MEMBERS */}
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm xl:col-span-2">
             <div className="mb-5 flex items-center justify-between">
-              <h2 className="text-sm font-bold">Team Members</h2>
+              <h2 className="text-sm font-bold">
+                Team Members
+              </h2>
 
               <Link
                 href="/manager/team"
@@ -934,6 +972,7 @@ export default async function ManagerPage() {
             {teamMembers.length === 0 ? (
               <div className="py-8 text-center">
                 <Users className="mx-auto mb-2 h-8 w-8 text-slate-300" />
+
                 <p className="text-xs text-slate-500">
                   No employees assigned to you.
                 </p>
@@ -957,6 +996,7 @@ export default async function ManagerPage() {
                         <p className="truncate text-[10px] font-bold">
                           {member.first_name} {member.last_name}
                         </p>
+
                         <p className="truncate text-[8px] text-slate-400">
                           {member.email}
                         </p>
@@ -979,6 +1019,7 @@ export default async function ManagerPage() {
             <div>
               <div className="flex items-center gap-2">
                 <House className="h-5 w-5 text-purple-600" />
+
                 <h2 className="text-sm font-bold">
                   Team WFH Requests
                 </h2>
@@ -997,29 +1038,7 @@ export default async function ManagerPage() {
           <TeamWFHRequests requests={pendingWFHRequests} />
         </div>
 
-        {/* MY TASKS */}
-        <div className="mb-6 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="mb-4 flex items-center justify-between">
-            <div>
-              <h2 className="text-sm font-bold">My Tasks</h2>
-              <p className="mt-1 text-[10px] text-slate-400">
-                Task management is not enabled in this workspace.
-              </p>
-            </div>
-
-            <ListTodo className="h-5 w-5 text-slate-400" />
-          </div>
-
-          <div className="rounded-xl border border-dashed border-slate-200 py-7 text-center">
-            <ClipboardList className="mx-auto mb-2 h-7 w-7 text-slate-300" />
-            <p className="text-xs font-medium text-slate-500">
-              No task information available
-            </p>
-            <p className="mt-1 text-[10px] text-slate-400">
-              This section is kept for the existing dashboard layout.
-            </p>
-          </div>
-        </div>
+        {/* MY TASKS SECTION REMOVED */}
 
         {/* FOOTER */}
         <footer className="mt-7 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-5 text-xs text-slate-400">

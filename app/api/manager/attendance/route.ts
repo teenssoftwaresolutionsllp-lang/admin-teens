@@ -70,6 +70,48 @@ function normalizeStatus(value?: string | null) {
     .replace(/[\s-]+/g, "_");
 }
 
+// Check whether an employee is eligible for attendance.
+function isEligibleEmployee(
+  employee: {
+    status?: string | null;
+    planned_last_working_date?: string | null;
+    exit_date?: string | null;
+  },
+  selectedDate: string
+) {
+  const employeeStatus = normalizeStatus(employee.status);
+
+  // Exclude employees whose employment has ended.
+  if (
+    [
+      "terminated",
+      "resigned",
+      "inactive",
+      "terminated_member",
+      "resigned_member",
+    ].includes(employeeStatus)
+  ) {
+    return false;
+  }
+
+  // Use planned last working date first.
+  // Fall back to exit date when planned date is not available.
+  const lastWorkingDate =
+    employee.planned_last_working_date ||
+    employee.exit_date;
+
+  // Keep employee through the last working date.
+  // Exclude employee from the following day.
+  if (
+    lastWorkingDate &&
+    selectedDate > lastWorkingDate
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
 export async function GET(request: NextRequest) {
   try {
     const supabase = await createClient();
@@ -134,13 +176,19 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Fetch employees assigned to this reporting manager.
-    // Include employment status to exclude resigned and terminated members.
+    // Fetch only this manager's direct team.
     const { data: team, error: teamError } = await admin
       .from("employees")
-      .select(
-        "id, user_id, employee_id, first_name, last_name, status"
-      )
+      .select(`
+        id,
+        user_id,
+        employee_id,
+        first_name,
+        last_name,
+        status,
+        exit_date,
+        planned_last_working_date
+      `)
       .eq("reporting_manager_id", manager.id);
 
     if (teamError) {
@@ -155,17 +203,12 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Exclude terminated and resigned employees.
-    const teamMembers = (team || []).filter((employee) => {
-      const employeeStatus = normalizeStatus(employee.status);
+    // Exclude terminated, resigned and employees
+    // whose last working date has passed.
+    const teamMembers = (team || []).filter((employee) =>
+      isEligibleEmployee(employee, selectedDate)
+    );
 
-      return ![
-        "terminated",
-        "resigned",
-      ].includes(employeeStatus);
-    });
-
-    // Only eligible team members are used for attendance.
     const employeeIds = teamMembers.map(
       (employee) => employee.id
     );
@@ -188,7 +231,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Fetch attendance records for the selected date.
+    // Fetch attendance records for eligible employees only.
     const { data: attendanceLogs, error: attendanceError } =
       await admin
         .from("attendance_logs")
@@ -221,13 +264,11 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Fetch WFH requests for the selected date.
+    // Fetch WFH requests for eligible employees only.
     const { data: wfhRequests, error: wfhError } =
       await admin
         .from("wfh_requests")
-        .select(
-          "id, employee_id, request_date, status"
-        )
+        .select("id, employee_id, request_date, status")
         .in("employee_id", employeeIds)
         .eq("request_date", selectedDate);
 

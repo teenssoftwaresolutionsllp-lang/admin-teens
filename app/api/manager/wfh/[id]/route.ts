@@ -15,6 +15,11 @@ type RouteContext = {
   params: Promise<{ id: string }>;
 };
 
+type WFHReviewBody = {
+  status?: string;
+  rejectionReason?: string;
+};
+
 export async function PATCH(
   request: Request,
   { params }: RouteContext
@@ -43,7 +48,7 @@ export async function PATCH(
     const admin = await createAdminClient();
 
     // =========================================
-    // 2. GET AND VALIDATE WFH REQUEST ID
+    // 2. VALIDATE WFH REQUEST ID
     // =========================================
 
     const { id } = await params;
@@ -62,10 +67,7 @@ export async function PATCH(
     // 3. READ MANAGER ACTION
     // =========================================
 
-    let body: {
-      status?: string;
-      rejectionReason?: string;
-    };
+    let body: WFHReviewBody;
 
     try {
       body = await request.json();
@@ -220,17 +222,15 @@ export async function PATCH(
     // =========================================
     // 8. UPDATE WFH REQUEST
     //
-    // Manager approves -> pending (HR review)
+    // Manager approves -> approved
     // Manager rejects  -> rejected
+    // No HR approval
     // =========================================
-
-    const nextStatus =
-      newStatus === "approved" ? "pending" : "rejected";
 
     const { data: updatedRequest, error: updateError } = await admin
       .from("wfh_requests")
       .update({
-        status: nextStatus,
+        status: newStatus,
       })
       .eq("id", id)
       .eq("status", "pending_manager")
@@ -267,107 +267,62 @@ export async function PATCH(
     const requestDate = wfhRequest.request_date;
 
     // =========================================
-    // 10. MANAGER REJECTS
-    // Notify employee only.
+    // 10. SEND NOTIFICATION TO EMPLOYEE
     // =========================================
 
-    if (newStatus === "rejected") {
-      if (!employee.user_id) {
-        console.error(
-          "Employee has no linked user account:",
-          employee.id
-        );
-
-        return NextResponse.json({
-          success: true,
-          message:
-            "WFH request rejected, but employee notification could not be sent because the employee account is not linked.",
-          request: updatedRequest,
-        });
-      }
-
-      const { error: notificationError } = await admin
-        .from("notifications")
-        .insert({
-          recipient_user_id: employee.user_id,
-          employee_id: employee.id,
-          title: "WFH Request Rejected",
-          message: `Your WFH request for ${requestDate} was rejected by your reporting manager. Reason: ${rejectionReason}`,
-          type: "wfh",
-          is_read: false,
-        });
-
-      if (notificationError) {
-        console.error(
-          "WFH employee notification error:",
-          notificationError
-        );
-      }
-
-      return NextResponse.json({
-        success: true,
-        message: notificationError
-          ? "WFH request rejected, but the employee notification could not be sent."
-          : "WFH request rejected successfully. Employee has been notified.",
-        request: updatedRequest,
-      });
-    }
-
-    // =========================================
-    // 11. MANAGER APPROVES
-    // Move request to HR approval.
-    // =========================================
-
-    const { data: hrUsers, error: hrError } = await admin
-      .from("profiles")
-      .select("id")
-      .in("role", ["hr", "ceo"]);
-
-    if (hrError) {
-      console.error("HR users lookup error:", hrError);
-
-      return NextResponse.json({
-        success: true,
-        message:
-          "WFH request moved to HR approval, but HR notifications could not be prepared.",
-        request: updatedRequest,
-      });
-    }
-
-    if (!hrUsers || hrUsers.length === 0) {
-      return NextResponse.json({
-        success: true,
-        message:
-          "WFH request moved to HR approval, but no HR users were found for notification.",
-        request: updatedRequest,
-      });
-    }
-
-    const hrNotifications = hrUsers.map((hrUser) => ({
-      recipient_user_id: hrUser.id,
-      employee_id: employee.id,
-      title: "New WFH Request - HR Approval",
-      message: `${employeeName}'s WFH request for ${requestDate} has been approved by the reporting manager and is waiting for your final approval.`,
-      type: "wfh",
-      is_read: false,
-    }));
-
-    const { error: hrNotificationError } = await admin
-      .from("notifications")
-      .insert(hrNotifications);
-
-    if (hrNotificationError) {
+    if (!employee.user_id) {
       console.error(
-        "HR WFH notification error:",
-        hrNotificationError
+        "Employee has no linked user account:",
+        employee.id
+      );
+
+      return NextResponse.json({
+        success: true,
+        message:
+          `WFH request ${newStatus} successfully, but employee notification could not be sent because the employee account is not linked.`,
+        request: updatedRequest,
+      });
+    }
+
+    const isApproved = newStatus === "approved";
+
+    const notificationTitle = isApproved
+      ? "WFH Request Approved"
+      : "WFH Request Rejected";
+
+    const notificationMessage = isApproved
+      ? `Your WFH request for ${requestDate} has been approved by your reporting manager.`
+      : `Your WFH request for ${requestDate} was rejected by your reporting manager. Reason: ${rejectionReason}`;
+
+    const { error: notificationError } = await admin
+      .from("notifications")
+      .insert({
+        recipient_user_id: employee.user_id,
+        employee_id: employee.id,
+        title: notificationTitle,
+        message: notificationMessage,
+        type: "wfh",
+        is_read: false,
+      });
+
+    if (notificationError) {
+      console.error(
+        "WFH employee notification error:",
+        notificationError
       );
     }
 
+    // =========================================
+    // 11. RETURN RESPONSE
+    // =========================================
+
     return NextResponse.json({
       success: true,
-      message: hrNotificationError
-        ? "WFH request moved to HR approval, but HR notification could not be sent."
-        : "WFH request approved by manager and sent to HR for final approval.",
+      message: notificationError
+        ? `WFH request ${newStatus} successfully, but employee notification could not be sent.`
+        : isApproved
+          ? "WFH request approved successfully. Employee has been notified."
+          : "WFH request rejected successfully. Employee has been notified.",
       request: updatedRequest,
     });
   } catch (error) {
