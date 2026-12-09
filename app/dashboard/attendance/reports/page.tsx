@@ -30,6 +30,29 @@ export default async function AdminAttendanceReportsPage() {
 
   const logs = (attendanceLogs ?? []) as AttendanceLog[];
 
+
+  // Load submitted manager attendance reports.
+  const { data: dailyAttendanceReports, error: managerReportsError } =
+    await admin
+      .from("daily_attendance_reports")
+      .select(`
+        id,
+        attendance_date,
+        employee_details,
+        status,
+        submitted_at
+      `)
+      .eq("status", "submitted")
+      .order("submitted_at", { ascending: false });
+
+  if (managerReportsError) {
+    console.error(
+      "Manager attendance reports loading failed:",
+      managerReportsError
+    );
+    throw new Error("Unable to load manager attendance reports.");
+  }
+
   // Load approved leaves with leave type codes.
   const { data: approvedLeaves, error: leaveError } = await admin
     .from("leave_requests")
@@ -105,6 +128,7 @@ export default async function AdminAttendanceReportsPage() {
       attendanceSettings={attendanceSettings ?? []}
       globalAttendanceSetting={globalAttendanceSetting}
       holidayCalendars={holidayCalendars}
+      dailyAttendanceReports={dailyAttendanceReports ?? []}
     />
   );
 }

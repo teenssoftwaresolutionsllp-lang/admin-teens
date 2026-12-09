@@ -51,7 +51,7 @@ type DailyAttendanceReport = {
     checkOut: string;
     hours: number;
     workMode: string;
-    status: "Present" | "Absent" | "WFH" | "On Leave";
+    status: "Present" | "Absent" | "WFH" | "On Leave"| "Pending";
     remarks: string;
   }[];
   status: string;
@@ -117,33 +117,54 @@ function formatDuration(
  * Determines the final attendance status using both system attendance
  * and the reporting manager's submitted attendance report.
  *
- * Only three final statuses are returned:
- * Present, Absent, Pending Manager Report.
+ * Approved leave is shown separately from worked attendance.
  */
+type FinalAttendanceStatus =
+  | "Present"
+  | "Absent"
+  | "Pending"
+  | "On Leave"
+  | "Half Day Leave";
+
 function getFinalAttendanceStatus(
   log: AttendanceLog | undefined,
   managerStatus:
     | DailyAttendanceReport["employee_details"][number]["status"]
     | null
-): "Present" | "Absent" | "Pending" {
-  // Manager has not submitted attendance.
-  // Pending applies regardless of system attendance.
-  if (!managerStatus) {
+    | undefined,
+  approvedLeave?: ApprovedLeaveForAttendance
+): FinalAttendanceStatus {
+  // Approved leave takes priority over Pending/Absent. Keep half-day leave distinct.
+  if (approvedLeave) {
+    return approvedLeave.is_half_day ? "Half Day Leave" : "On Leave";
+  }
+
+  const normalizedManagerStatus = managerStatus
+    ?.trim()
+    .toLowerCase();
+
+  // Approved regularized Present attendance takes priority.
+  if (log?.is_regularized && log.status === "present") {
+    return "Present";
+  }
+
+  // Manager has not submitted attendance or marked it Pending.
+  if (
+    !normalizedManagerStatus ||
+    normalizedManagerStatus === "pending"
+  ) {
     return "Pending";
   }
 
-  // Approved regularization takes priority once manager has submitted.
-  if (log?.is_regularized) {
+  // Both system and manager must confirm Present.
+  if (
+    log?.status === "present" &&
+    normalizedManagerStatus === "present"
+  ) {
     return "Present";
   }
 
-  // Both system attendance and manager attendance
-  // must confirm Present.
-  if (log?.status === "present" && managerStatus === "Present") {
-    return "Present";
-  }
-
-  // All other submitted combinations are Absent.
+  // Other submitted attendance combinations.
   return "Absent";
 }
 
@@ -152,6 +173,7 @@ export default function AttendanceManager({
   logs: initialLogs,
   employees,
   projects,
+  approvedLeaves,
   attendanceSettings,
   canManageAttendanceSettings,
   globalAttendanceSetting,
@@ -386,6 +408,15 @@ export default function AttendanceManager({
     );
   };
 
+  // approvedLeaves contains approved requests only. Dates are inclusive.
+  const getApprovedLeaveForEmployee = (empId: string) =>
+    approvedLeaves.find(
+      (leave) =>
+        leave.employee_id === empId &&
+        leave.start_date <= selectedDate &&
+        leave.end_date >= selectedDate
+    );
+
   // Only submitted reports are authoritative for the Reporting Manager column.
   // Match by the employee table UUID stored as employeeUuid in employee_details.
   const getManagerAttendanceForEmployee = (empId: string) => {
@@ -414,8 +445,13 @@ export default function AttendanceManager({
     );
   };
 
+  // Only active and on-notice employees are eligible for attendance.
+  const eligibleEmployees = employees.filter(
+    (emp) => emp.status === "active" || emp.status === "on_notice"
+  );
+
   // Employee list filters.
-  const filteredEmployees = employees.filter((emp) => {
+  const filteredEmployees = eligibleEmployees.filter((emp) => {
     const query = searchTerm.trim().toLowerCase();
 
     const matchesSearch =
@@ -426,9 +462,11 @@ export default function AttendanceManager({
 
     const log = getLogForEmployee(emp.id);
     const managerAttendance = getManagerAttendanceForEmployee(emp.id);
+    const approvedLeave = getApprovedLeaveForEmployee(emp.id);
     const finalStatus = getFinalAttendanceStatus(
       log,
-      managerAttendance?.status ?? null
+      managerAttendance?.status ?? null,
+      approvedLeave
     );
 
     let matchesStatus = true;
@@ -439,8 +477,11 @@ export default function AttendanceManager({
       matchesStatus = finalStatus === "Absent";
     } else if (statusFilter === "pending") {
       matchesStatus = finalStatus === "Pending";
+    } else if (statusFilter === "leave") {
+      matchesStatus = finalStatus === "On Leave";
+    } else if (statusFilter === "half_day_leave") {
+      matchesStatus = finalStatus === "Half Day Leave";
     }
-
 
     const matchesClient =
       clientFilter === "all" ||
@@ -451,13 +492,15 @@ export default function AttendanceManager({
   });
 
   // Summary cards use the exact same final-status calculation as the table.
-  const finalStatusCounts = employees.reduce(
+  const finalStatusCounts = eligibleEmployees.reduce(
     (counts, employee) => {
       const log = getLogForEmployee(employee.id);
       const managerAttendance = getManagerAttendanceForEmployee(employee.id);
+      const approvedLeave = getApprovedLeaveForEmployee(employee.id);
       const finalStatus = getFinalAttendanceStatus(
         log,
-        managerAttendance?.status ?? null
+        managerAttendance?.status ?? null,
+        approvedLeave
       );
 
       counts[finalStatus] += 1;
@@ -466,13 +509,17 @@ export default function AttendanceManager({
     {
       Present: 0,
       Absent: 0,
-      "Pending": 0,
-    } as Record<"Present" | "Absent" | "Pending", number>
+      Pending: 0,
+      "On Leave": 0,
+      "Half Day Leave": 0,
+    } as Record<FinalAttendanceStatus, number>
   );
 
   const presentCount = finalStatusCounts.Present;
   const absentCount = finalStatusCounts.Absent;
-  const pendingManagerReportCount = finalStatusCounts["Pending"];
+  const pendingManagerReportCount = finalStatusCounts.Pending;
+  const onLeaveCount = finalStatusCounts["On Leave"];
+  const halfDayLeaveCount = finalStatusCounts["Half Day Leave"];
 
   const employeesForSettings = employees.filter((emp) => {
     const query = settingsSearch.trim().toLowerCase();
@@ -532,7 +579,7 @@ export default function AttendanceManager({
       </section>
 
       {/* Final Attendance Summary */}
-      <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
         {[
           {
             filter: "present",
@@ -558,6 +605,22 @@ export default function AttendanceManager({
             icon: Clock,
             color: "amber",
           },
+          {
+            filter: "leave",
+            label: "On Leave",
+            count: onLeaveCount,
+            description: "Approved full-day leave",
+            icon: CalendarDays,
+            color: "violet",
+          },
+          {
+            filter: "half_day_leave",
+            label: "Half Day Leave",
+            count: halfDayLeaveCount,
+            description: "Approved half-day leave",
+            icon: CalendarDays,
+            color: "sky",
+          },
         ].map((item) => {
           const Icon = item.icon;
 
@@ -565,12 +628,16 @@ export default function AttendanceManager({
             emerald: "bg-emerald-50 text-emerald-600",
             rose: "bg-rose-50 text-rose-600",
             amber: "bg-amber-50 text-amber-600",
+            violet: "bg-violet-50 text-violet-600",
+            sky: "bg-sky-50 text-sky-600",
           };
 
           const numberClasses: Record<string, string> = {
             emerald: "text-emerald-700",
             rose: "text-rose-700",
             amber: "text-amber-700",
+            violet: "text-violet-700",
+            sky: "text-sky-700",
           };
 
           return (
@@ -1016,7 +1083,9 @@ export default function AttendanceManager({
                 <option value="all">All Final Statuses</option>
                 <option value="present">Present</option>
                 <option value="absent">Absent</option>
-                <option value="pending_manager_report">Pending</option>
+                <option value="pending">Pending</option>
+                <option value="leave">On Leave</option>
+                <option value="half_day_leave">Half Day Leave</option>
               </select>
 
               <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -1055,11 +1124,32 @@ export default function AttendanceManager({
                   getManagerAttendanceForEmployee(emp.id);
 
                 const managerStatus = managerAttendance?.status ?? null;
+                const approvedLeave = getApprovedLeaveForEmployee(emp.id);
 
                 const finalStatus = getFinalAttendanceStatus(
                   log,
-                  managerStatus
+                  managerStatus,
+                  approvedLeave
                 );
+
+                if (emp.employee_id === "TN5111") {
+                  console.log(
+                    "TN5111 FULL DEBUG:",
+                    JSON.stringify(
+                      {
+                        employeeUuid: emp.id,
+                        employeeId: emp.employee_id,
+                        selectedDate,
+                        log,
+                        managerAttendance,
+                        managerStatus,
+                        finalStatus,
+                      },
+                      null,
+                      2
+                    )
+                  );
+                }
 
                 const managerBadgeClass =
                   managerStatus === "Present"
@@ -1078,7 +1168,11 @@ export default function AttendanceManager({
                     ? "border-emerald-200 bg-emerald-50 text-emerald-700"
                     : finalStatus === "Pending"
                       ? "border-orange-200 bg-orange-50 text-orange-700"
-                      : "border-rose-200 bg-rose-50 text-rose-700";
+                      : finalStatus === "On Leave"
+                        ? "border-violet-200 bg-violet-50 text-violet-700"
+                        : finalStatus === "Half Day Leave"
+                          ? "border-sky-200 bg-sky-50 text-sky-700"
+                          : "border-rose-200 bg-rose-50 text-rose-700";
 
                 return (
                   <tr

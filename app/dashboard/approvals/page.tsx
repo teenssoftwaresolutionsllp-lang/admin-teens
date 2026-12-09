@@ -36,6 +36,114 @@ export default async function ApprovalsPage({
     redirect("/dashboard");
   }
 
+  // Always load fresh attendance tickets for this page request.
+  const admin = await createAdminClient();
+
+  const { data: attendanceTicketRows, error: attendanceTicketError } =
+    await admin
+      .from("attendance_timesheet_tickets")
+      .select("*")
+      .eq("ticket_type", "attendance_missing")
+      .eq("recipient_type", "hr")
+      .order("created_at", { ascending: false });
+
+  if (attendanceTicketError) {
+    console.error(
+      "Failed to load attendance-timesheet tickets:",
+      attendanceTicketError
+    );
+    throw new Error("Failed to load attendance-timesheet tickets.");
+  }
+
+  const attendanceTickets = attendanceTicketRows ?? [];
+
+  const attendanceRelatedEmployeeIds = [
+    ...new Set(
+      attendanceTickets
+        .flatMap((ticket) => [
+          ticket.employee_id,
+          ticket.manager_id,
+        ])
+        .filter((id): id is string => Boolean(id))
+    ),
+  ];
+
+  let attendanceRelatedEmployees: Array<{
+    id: string;
+    employee_id: string | null;
+    first_name: string | null;
+    last_name: string | null;
+  }> = [];
+
+  if (attendanceRelatedEmployeeIds.length > 0) {
+    const { data: relatedEmployees, error: relatedEmployeesError } =
+      await admin
+        .from("employees")
+        .select("id, employee_id, first_name, last_name")
+        .in("id", attendanceRelatedEmployeeIds);
+
+    if (relatedEmployeesError) {
+      console.error(
+        "Failed to load attendance ticket employees:",
+        relatedEmployeesError
+      );
+      throw new Error(
+        "Failed to load attendance ticket employee details."
+      );
+    }
+
+    attendanceRelatedEmployees = relatedEmployees ?? [];
+  }
+
+  const attendanceReviewerIds = [
+    ...new Set(
+      attendanceTickets
+        .map((ticket) => ticket.reviewed_by)
+        .filter((id): id is string => Boolean(id))
+    ),
+  ];
+
+  let attendanceReviewers: Array<{
+    id: string;
+    full_name: string | null;
+  }> = [];
+
+  if (attendanceReviewerIds.length > 0) {
+    const { data: reviewerRows, error: reviewerError } = await admin
+      .from("profiles")
+      .select("id, full_name")
+      .in("id", attendanceReviewerIds);
+
+    if (reviewerError) {
+      console.error(
+        "Failed to load attendance ticket reviewers:",
+        reviewerError
+      );
+      throw new Error(
+        "Failed to load attendance ticket reviewer details."
+      );
+    }
+
+    attendanceReviewers = reviewerRows ?? [];
+  }
+
+  const initialAttendanceTickets = attendanceTickets.map((ticket) => ({
+    ...ticket,
+    employee:
+      attendanceRelatedEmployees.find(
+        (employee) => employee.id === ticket.employee_id
+      ) ?? null,
+    manager:
+      attendanceRelatedEmployees.find(
+        (employee) => employee.id === ticket.manager_id
+      ) ?? null,
+    reviewer:
+      attendanceReviewers.find(
+        (reviewer) => reviewer.id === ticket.reviewed_by
+      ) ?? null,
+  }));
+
+
   const [
     profileRequests,
     leaveRequests,
@@ -47,7 +155,6 @@ export default async function ApprovalsPage({
   ]);
 
   // Load resignation requests.
-  const admin = await createAdminClient();
 
   const { data: resignationRows, error: resignationError } =
     await admin
@@ -224,14 +331,15 @@ export default async function ApprovalsPage({
 
 
   return (
-  <ApprovalsHub
-    initialProfileRequests={profileRequests}
-    initialLeaveRequests={leaveRequests}
-    initialRegularizations={regularizations}
-    initialResignationRequests={initialResignationRequests}
-    initialWfhRequests={initialWfhRequests}
-    selectedLeaveId={leaveId ?? null}
-    initialLeaveStatus={status ?? "pending"}
-  />
+    <ApprovalsHub
+      initialProfileRequests={profileRequests}
+      initialLeaveRequests={leaveRequests}
+      initialRegularizations={regularizations}
+      initialAttendanceTickets={initialAttendanceTickets}
+      initialResignationRequests={initialResignationRequests}
+      initialWfhRequests={initialWfhRequests}
+      selectedLeaveId={leaveId ?? null}
+      initialLeaveStatus={status ?? "pending"}
+    />
   );
 }

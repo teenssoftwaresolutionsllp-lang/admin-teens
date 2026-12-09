@@ -25,6 +25,19 @@ type AttendanceSetting = {
   count_approved_leaves_toward_weekly_minimum: boolean;
 };
 
+type DailyAttendanceReport = {
+  id: string;
+  attendance_date: string;
+  employee_details: {
+    employeeUuid: string;
+    status: "Present" | "Absent" | "WFH" | "On Leave" | "pending" | string;
+  }[];
+  status: string;
+  submitted_at: string;
+};
+
+type FinalAttendanceStatus = "Present" | "Absent" | "Pending";
+
 type ReportStatus =
   | "Present"
   | "Half Day"
@@ -33,6 +46,7 @@ type ReportStatus =
   | "Holiday"
   | "Weekend"
   | "Unswiped"
+  | "Pending"
   | "Not Employed"
   | "Review Calendar"
   | "Review Leave"
@@ -46,6 +60,7 @@ interface Props {
   attendanceSettings: AttendanceSetting[];
   globalAttendanceSetting: AttendanceSetting | null;
   holidayCalendars: HolidayCalendar[];
+  dailyAttendanceReports: DailyAttendanceReport[];
 }
 
 type DayResult = {
@@ -210,6 +225,31 @@ function isEmployedDuringMonth(
   return true;
 }
 
+function getFinalAttendanceStatus(
+  log: AttendanceLog | undefined,
+  managerStatus: string | null | undefined
+): FinalAttendanceStatus {
+  const normalizedManagerStatus = managerStatus?.trim().toLowerCase();
+
+  // Approved regularized Present attendance takes priority.
+  if (log?.is_regularized && log.status === "present") {
+    return "Present";
+  }
+
+  // No submitted manager report, or manager marked the employee Pending.
+  if (!normalizedManagerStatus || normalizedManagerStatus === "pending") {
+    return "Pending";
+  }
+
+  // Both system and manager must confirm Present.
+  if (log?.status === "present" && normalizedManagerStatus === "present") {
+    return "Present";
+  }
+
+  // Any other submitted combination is Absent.
+  return "Absent";
+}
+
 export default function AttendanceReports({
   logs,
   employees,
@@ -218,6 +258,7 @@ export default function AttendanceReports({
   attendanceSettings,
   globalAttendanceSetting,
   holidayCalendars,
+  dailyAttendanceReports,
 }: Props) {
   const today = localDateString();
 
@@ -229,7 +270,7 @@ export default function AttendanceReports({
   // Daily report filters
   const [selectedDate, setSelectedDate] = useState(today);
   const [selectedDailyStatus, setSelectedDailyStatus] = useState<
-    "all" | "Present" | "Absent" | "Holiday"
+    "all" | "Present" | "Absent" | "Holiday" | "Pending"
   >("all");
   const [dailyDepartment, setDailyDepartment] = useState("all");
 
@@ -253,6 +294,53 @@ export default function AttendanceReports({
 
     return map;
   }, [logs]);
+
+  // Use the latest submitted manager report for each employee/date,
+  // matching the selection behavior in Attendance Manager.
+  const getManagerAttendanceForEmployee = (
+    employeeId: string,
+    date: string
+  ) => {
+    const matchingReports = dailyAttendanceReports
+      .filter(
+        (report) =>
+          report.attendance_date === date &&
+          report.status === "submitted" &&
+          Array.isArray(report.employee_details) &&
+          report.employee_details.some(
+            (detail) => detail.employeeUuid === employeeId
+          )
+      )
+      .sort(
+        (a, b) =>
+          new Date(b.submitted_at).getTime() -
+          new Date(a.submitted_at).getTime()
+      );
+
+    const report = matchingReports[0];
+
+    return (
+      report?.employee_details.find(
+        (detail) => detail.employeeUuid === employeeId
+      ) ?? null
+    );
+  };
+
+  const getEmployeeFinalAttendanceStatus = (
+    employeeId: string,
+    date: string,
+    log: AttendanceLog | undefined
+  ): FinalAttendanceStatus => {
+    const managerAttendance = getManagerAttendanceForEmployee(
+      employeeId,
+      date
+    );
+
+    return getFinalAttendanceStatus(
+      log,
+      managerAttendance?.status ?? null
+    );
+  };
 
   const employeeSettingMap = useMemo(() => {
     const map = new Map<string, boolean>();
@@ -395,49 +483,25 @@ export default function AttendanceReports({
       };
     }
 
-    if (log?.is_regularized) {
-      if (log.status === "present") {
-        return {
-          date,
-          status: "Present",
-          detail: "Regularized",
-        };
-      }
+    const finalStatus = getEmployeeFinalAttendanceStatus(
+      employee.id,
+      date,
+      log
+    );
 
-      if (log.status === "half_day") {
-        return {
-          date,
-          status: "Half Day",
-          detail: "Regularized",
-        };
-      }
+    if (finalStatus === "Present") {
+      return {
+        date,
+        status: "Present",
+        detail: log?.is_regularized ? "Regularized" : undefined,
+      };
     }
 
-    if (log?.status === "present") {
-      return { date, status: "Present" };
-    }
-
-    if (log?.status === "half_day") {
-      return { date, status: "Half Day" };
-    }
-
-    if (log?.status === "absent") {
+    if (finalStatus === "Absent") {
       return { date, status: "Absent" };
     }
 
-    if (log?.status === "holiday") {
-      return { date, status: "Holiday" };
-    }
-
-    if (log?.status === "weekend") {
-      return { date, status: "Weekend" };
-    }
-
-    if (log?.status === "on_leave") {
-      return { date, status: "Approved Leave" };
-    }
-
-    return { date, status: "Unswiped" };
+    return { date, status: "Pending" };
   };
 
   // Calculate weekly credits from Monday through Sunday.
@@ -512,10 +576,14 @@ export default function AttendanceReports({
 
       let dailyCredit = 0;
 
-      if (log?.status === "present") {
+      const finalStatus = getEmployeeFinalAttendanceStatus(
+        employee.id,
+        date,
+        log
+      );
+
+      if (finalStatus === "Present") {
         dailyCredit = 1;
-      } else if (log?.status === "half_day") {
-        dailyCredit = 0.5;
       }
 
       if (
@@ -704,6 +772,11 @@ export default function AttendanceReports({
       (employee) =>
         getEmployeeDayResult(employee, selectedDate).status === "Holiday"
     ).length,
+
+    pending: dailyFilteredEmployees.filter(
+      (employee) =>
+        getEmployeeDayResult(employee, selectedDate).status === "Pending"
+    ).length,
   };
 
 
@@ -714,10 +787,13 @@ export default function AttendanceReports({
     let lop = 0;
 
     // Count only employed dates up to today.
+    // Pending days are provisional until the manager submits attendance.
+    // Exclude them from both payable days and LOP calculations.
     const payableCalendarDays = results.filter(
       (result) =>
         result.status !== "Not Employed" &&
-        result.status !== "Future"
+        result.status !== "Future" &&
+        result.status !== "Pending"
     ).length;
 
     results.forEach((result) => {
@@ -775,6 +851,10 @@ export default function AttendanceReports({
         (result) => result.status === "Weekend"
       ).length,
 
+      pending: results.filter(
+        (result) => result.status === "Pending"
+      ).length,
+
       totalDaysToPay: Math.max(
         0,
         payableCalendarDays - lop
@@ -803,6 +883,8 @@ export default function AttendanceReports({
         return "bg-gray-100 text-gray-600";
       case "Unswiped":
         return "bg-orange-100 text-orange-800";
+      case "Pending":
+        return "bg-amber-100 text-amber-800";
       case "Not Employed":
         return "bg-gray-200 text-gray-600";
       default:
@@ -822,6 +904,7 @@ export default function AttendanceReports({
     { key: "weekend", label: "Weekend", width: 72 },
     { key: "totalDaysToPay", label: "Total Days to Pay", width: 112 },
     { key: "lop", label: "LOP", width: 64 },
+    { key: "pending", label: "Pending", width: 76 },
   ] as const;
 
   const getSummaryRight = (index: number) =>
@@ -962,6 +1045,7 @@ export default function AttendanceReports({
                           | "Present"
                           | "Absent"
                           | "Holiday"
+                          | "Pending"
                       )
                     }
                     className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
@@ -970,6 +1054,7 @@ export default function AttendanceReports({
                     <option value="Present">Present</option>
                     <option value="Absent">Absent</option>
                     <option value="Holiday">On Holiday</option>
+                    <option value="Pending">Pending Manager Report</option>
                   </select>
                 </div>
               </div>
@@ -977,7 +1062,7 @@ export default function AttendanceReports({
           </div>
 
           {/* DAILY SUMMARY */}
-          <div className="grid grid-cols-2 gap-3 border-b border-gray-100 bg-gray-50/70 p-5 sm:grid-cols-4 sm:px-6">
+          <div className="grid grid-cols-2 gap-3 border-b border-gray-100 bg-gray-50/70 p-5 sm:grid-cols-5 sm:px-6">
             <div className="rounded-xl border border-green-100 bg-white p-4 shadow-sm">
               <p className="text-xs font-semibold text-gray-500">Present</p>
               <p className="mt-2 text-3xl font-bold text-green-700">
@@ -1007,6 +1092,16 @@ export default function AttendanceReports({
               </p>
               <p className="mt-1 text-xs text-gray-400">
                 Holiday employees
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-amber-100 bg-white p-4 shadow-sm">
+              <p className="text-xs font-semibold text-gray-500">Pending</p>
+              <p className="mt-2 text-3xl font-bold text-amber-700">
+                {dailyStatusCounts.pending}
+              </p>
+              <p className="mt-1 text-xs text-gray-400">
+                Awaiting manager report
               </p>
             </div>
 
@@ -1043,7 +1138,9 @@ export default function AttendanceReports({
                   ? "All statuses"
                   : selectedDailyStatus === "Holiday"
                     ? "On Holiday"
-                    : selectedDailyStatus}
+                    : selectedDailyStatus === "Pending"
+                      ? "Pending Manager Report"
+                      : selectedDailyStatus}
               </span>
             </div>
 
@@ -1221,6 +1318,7 @@ export default function AttendanceReports({
                 "Holiday",
                 "Weekend",
                 "Unswiped",
+                "Pending",
                 "Not Employed",
               ] as ReportStatus[]
             ).map((status) => (
@@ -1365,7 +1463,9 @@ export default function AttendanceReports({
                                             ? "W"
                                             : result.status === "Unswiped"
                                               ? "US"
-                                              : result.status === "Review Calendar"
+                                              : result.status === "Pending"
+                                                ? "PM"
+                                                : result.status === "Review Calendar"
                                                 ? "RC"
                                                 : result.status === "Review Leave"
                                                   ? "RL"
@@ -1413,7 +1513,7 @@ export default function AttendanceReports({
                   {monthlyRows.length === 0 && (
                     <tr>
                       <td
-                        colSpan={monthDates(selectedMonth).length + 9}
+                        colSpan={monthDates(selectedMonth).length + 10}
                         className="px-4 py-12 text-center text-sm text-gray-500"
                       >
                         No employees found for this month.
@@ -1427,8 +1527,8 @@ export default function AttendanceReports({
             <p className="mt-4 rounded-lg bg-gray-50 px-3 py-3 text-[11px] leading-5 text-gray-500">
               <strong className="text-gray-700">Legend:</strong> P = Present,
               HD = Half Day, A = Absent, AL = Approved Leave, H = Holiday,
-              W = Weekend, US = Unswiped, RC = Review Calendar,
-              RL = Review Leave, NE = Not Employed.
+              W = Weekend, US = Unswiped, PM = Pending Manager Report,
+              RC = Review Calendar, RL = Review Leave, NE = Not Employed.
               required. Dates before joining are marked NE.
             </p>
           </div>

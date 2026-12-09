@@ -64,6 +64,15 @@ function parseEmployeeIds(body: Record<string, unknown>): string[] {
   return [];
 }
 
+function isOperationalEmployee(status: string | null | undefined): boolean {
+  const normalizedStatus = String(status || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+
+  return ["active", "on_notice"].includes(normalizedStatus);
+}
+
 type EmployeeNotificationTarget = {
   id: string;
   employee_id: string | null;
@@ -386,10 +395,10 @@ export async function POST(request: Request) {
       );
     }
 
-    // 4. Verify the selected manager.
+    // 4. Verify the selected manager (must be a provisioned, operational manager).
     const { data: manager, error: selectedManagerError } = await admin
       .from("employees")
-      .select("id, user_id, project_id, is_reporting_manager")
+      .select("id, user_id, project_id, is_reporting_manager, status")
       .eq("id", managerId)
       .maybeSingle();
 
@@ -400,14 +409,23 @@ export async function POST(request: Request) {
       );
     }
 
-    if (
-      manager.is_reporting_manager !== true ||
-      !manager.user_id
-    ) {
+    if (manager.is_reporting_manager !== true || !manager.user_id) {
       return NextResponse.json(
         {
           success: false,
           error: "The selected employee is not an active Reporting Manager account.",
+        },
+        { status: 400 }
+      );
+    }
+
+    // NEW: managers must themselves be Active / On Notice to receive team members.
+    if (!isOperationalEmployee(manager.status)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            "Only Active or On Notice Reporting Managers can receive assignments.",
         },
         { status: 400 }
       );
@@ -429,7 +447,7 @@ export async function POST(request: Request) {
       const { data: existingEmployees, error: existingError } = await admin
         .from("employees")
         .select(
-          "id, employee_id, first_name, last_name, designation, reporting_manager_id"
+          "id, employee_id, first_name, last_name, designation, status, reporting_manager_id"
         )
         .in("id", employeeIds);
 
@@ -445,6 +463,22 @@ export async function POST(request: Request) {
         return NextResponse.json(
           { success: false, error: "One or more selected employees were not found." },
           { status: 404 }
+        );
+      }
+
+      const ineligibleEmployees = existingEmployees.filter(
+        (emp) => !isOperationalEmployee(emp.status)
+      );
+
+      if (ineligibleEmployees.length > 0) {
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              "Only Active and On Notice employees can be assigned. Please remove inactive or exited employees from your selection.",
+            ineligibleEmployeeIds: ineligibleEmployees.map((emp) => emp.id),
+          },
+          { status: 400 }
         );
       }
 
@@ -497,9 +531,7 @@ export async function POST(request: Request) {
 
     const { data: employee, error: employeeError } = await admin
       .from("employees")
-      .select(
-        "id, employee_id, first_name, last_name, designation, project_id, reporting_manager_id"
-      )
+      .select("id, employee_id, first_name, last_name, designation, status, project_id, reporting_manager_id")
       .eq("id", employeeId)
       .maybeSingle();
 
@@ -507,6 +539,15 @@ export async function POST(request: Request) {
       return NextResponse.json(
         { success: false, error: "Employee not found." },
         { status: 404 }
+      );
+    }
+    if (!isOperationalEmployee(employee.status)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Only Active and On Notice employees can be assigned.",
+        },
+        { status: 400 }
       );
     }
 
@@ -666,9 +707,7 @@ export async function DELETE(request: Request) {
 
     const { data: existingEmployees, error: existingError } = await admin
       .from("employees")
-      .select(
-        "id, employee_id, first_name, last_name, designation, reporting_manager_id"
-      )
+      .select("id, employee_id, first_name, last_name, designation, status, reporting_manager_id")
       .in("id", employeeIds);
 
     if (existingError) {
@@ -676,6 +715,32 @@ export async function DELETE(request: Request) {
       return NextResponse.json(
         { success: false, error: "Failed to verify selected employees." },
         { status: 500 }
+      );
+    }
+
+    if (!existingEmployees || existingEmployees.length !== employeeIds.length) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "One or more selected employees were not found.",
+        },
+        { status: 404 }
+      );
+    }
+
+    const ineligibleEmployees = existingEmployees.filter(
+      (emp) => !isOperationalEmployee(emp.status)
+    );
+
+    if (ineligibleEmployees.length > 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            "Only Active and On Notice employees can be unassigned. Inactive or exited employees cannot be changed.",
+          ineligibleEmployeeIds: ineligibleEmployees.map((emp) => emp.id),
+        },
+        { status: 400 }
       );
     }
 
