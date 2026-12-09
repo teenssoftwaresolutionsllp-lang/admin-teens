@@ -27,6 +27,15 @@ type EmployeeAttendance = {
   remarks: string;
 };
 
+type TeamEmployee = {
+  id: string;
+  employee_id: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  status: string | null;
+  early_release_date: string | null;
+};
+
 type AssignedEmployee = {
   id: string;
   employee_id: string | null;
@@ -45,7 +54,7 @@ type Manager = {
 type ManagerContext = {
   manager: Manager;
   userId: string;
-  admin: any;
+  admin: Awaited<ReturnType<typeof createAdminClient>>;
 };
 
 type ManagerContextResult =
@@ -367,13 +376,15 @@ export async function POST(request: NextRequest) {
     }
 
     // 3. Get employees assigned to this manager.
+
+    // 3. Get eligible employees assigned to this manager.
     const {
       data: team,
       error: teamError,
     } = await admin
       .from("employees")
       .select(
-        "id, employee_id, first_name, last_name"
+        "id, employee_id, first_name, last_name, status, early_release_date"
       )
       .eq("reporting_manager_id", manager.id);
 
@@ -389,8 +400,29 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Only active and on-notice employees are eligible.
+    // Exclude employees whose early release has taken effect
+    // on or before the selected attendance date.
+    const eligibleTeam = ((team ?? []) as TeamEmployee[]).filter((employee) => {
+      const employeeStatus = String(employee.status ?? "")
+        .trim()
+        .toLowerCase()
+        .replace(/[\s-]+/g, "_");
+
+      const isEligibleStatus = [
+        "active",
+        "on_notice",
+      ].includes(employeeStatus);
+
+      const earlyReleaseEffective =
+        employee.early_release_date &&
+        employee.early_release_date <= attendanceDate;
+
+      return isEligibleStatus && !earlyReleaseEffective;
+    });
+
     const assignedTeam: AssignedEmployee[] =
-      (team ?? []).map((employee: any) => ({
+      eligibleTeam.map((employee) => ({
         id: String(employee.id),
         employee_id: employee.employee_id ?? null,
         first_name: employee.first_name ?? null,
@@ -399,9 +431,10 @@ export async function POST(request: NextRequest) {
 
     if (assignedTeam.length === 0) {
       return errorResponse(
-        "No employees are assigned to this reporting manager."
+        "No eligible employees are assigned to this reporting manager for the selected date."
       );
     }
+
 
     // 4. Create employee lookup using database employee IDs.
     const assignedEmployees = new Map<
@@ -615,6 +648,8 @@ export async function POST(request: NextRequest) {
       ).length,
     };
 
+
+
     // 9. Check for an existing report.
     const {
       data: existingReport,
@@ -638,51 +673,52 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (existingReport) {
-      return NextResponse.json(
-        {
-          success: false,
-          error:
-            "Daily attendance for this date has already been submitted to HR.",
-          report: existingReport,
-        },
-        { status: 409 }
-      );
-    }
-
-    // 10. Save daily attendance report.
+    // 10. Insert a new report or update the existing report.
     const now = new Date().toISOString();
+
+    const reportPayload = {
+      manager_employee_id: manager.id,
+      manager_user_id: userId,
+      attendance_date: attendanceDate,
+      total_employees: summary.total,
+      present_count: summary.present,
+      absent_count: summary.absent,
+      wfh_count: summary.wfh,
+      leave_count: summary.leave,
+      employee_details: normalizedEmployees,
+      status: "submitted",
+      submitted_at: now,
+    };
+
+    const isUpdate = Boolean(existingReport);
+
+    const saveResult = existingReport
+      ? await admin
+          .from("daily_attendance_reports")
+          .update(reportPayload)
+          .eq("id", existingReport.id)
+          .select("*")
+          .single()
+      : await admin
+          .from("daily_attendance_reports")
+          .insert(reportPayload)
+          .select("*")
+          .single();
 
     const {
       data: report,
-      error: insertError,
-    } = await admin
-      .from("daily_attendance_reports")
-      .insert({
-        manager_employee_id: manager.id,
-        manager_user_id: userId,
-        attendance_date: attendanceDate,
-        total_employees: summary.total,
-        present_count: summary.present,
-        absent_count: summary.absent,
-        wfh_count: summary.wfh,
-        leave_count: summary.leave,
-        employee_details: normalizedEmployees,
-        status: "submitted",
-        submitted_at: now,
-      })
-      .select("*")
-      .single();
+      error: saveError,
+    } = saveResult;
 
-    if (insertError || !report) {
+    if (saveError || !report) {
       console.error(
-        "Daily attendance insert failed:",
-        insertError
+        "Daily attendance report save failed:",
+        saveError
       );
 
-      if (insertError?.code === "23505") {
+      if (saveError?.code === "23505") {
         return errorResponse(
-          "This daily attendance report has already been submitted.",
+          "A daily attendance report already exists for this date. Please try again.",
           409
         );
       }
@@ -749,9 +785,11 @@ export async function POST(request: NextRequest) {
       (recipientId: string) => ({
         recipient_user_id: recipientId,
         employee_id: manager.id,
-        title: "Daily Attendance Report Submitted",
+        title: isUpdate
+          ? "Daily Attendance Report Updated"
+          : "Daily Attendance Report Submitted",
         message:
-          `${managerName} submitted the daily attendance report for ${attendanceDate}. ` +
+          `${managerName} ${isUpdate ? "updated" : "submitted"} the daily attendance report for ${attendanceDate}. ` +
           `Total: ${summary.total}, Present: ${summary.present}, ` +
           `Absent: ${summary.absent}, WFH: ${summary.wfh}, ` +
           `On Leave: ${summary.leave}, Pending: ${summary.pending}. ` +
@@ -773,17 +811,17 @@ export async function POST(request: NextRequest) {
         "Daily attendance notification insert failed:",
         notificationError
       );
-
-      return NextResponse.json({
-        success: true,
-        message:
-          "Attendance report saved successfully, but notifications could not be created.",
-        report,
-        summary,
-        notificationSent: false,
-        notificationWarning:
-          "The report is saved, but notification creation failed. Please check the notifications table schema.",
-      });
+    return NextResponse.json({
+      success: true,
+      message: isUpdate
+        ? "Daily attendance report successfully updated."
+        : "Daily attendance successfully submitted to HR.",
+      updated: isUpdate,
+      report,
+      summary,
+      notificationSent: true,
+      notificationsSent: recipientIds.length,
+    });
     }
 
     // 13. Return success.

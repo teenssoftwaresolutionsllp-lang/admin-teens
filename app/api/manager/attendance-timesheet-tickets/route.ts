@@ -1,4 +1,3 @@
-
 import { NextRequest, NextResponse } from "next/server";
 import {
   createClient,
@@ -27,7 +26,7 @@ type ManagerAuthResult =
         id: string;
         user_id: string;
       };
-      admin: any;
+      admin:  Awaited<ReturnType<typeof createAdminClient>>;
     }
   | {
       success: false;
@@ -401,13 +400,13 @@ export async function POST(request: NextRequest) {
           500
         );
       }
-const recipients: string[] = Array.from(
-  new Set(
-    (hrUsers ?? [])
-      .map((profile: { id: string }) => profile.id)
-      .filter(Boolean)
-  )
-);
+      recipients = Array.from(
+        new Set(
+          (hrUsers ?? [])
+            .map((profile: { id: string }) => profile.id)
+            .filter(Boolean)
+        )
+      );
 
       if (recipients.length === 0) {
         return jsonError(
@@ -468,6 +467,7 @@ const recipients: string[] = Array.from(
       (recipientUserId) => ({
         employee_id: employee.id,
         recipient_user_id: recipientUserId,
+        ticket_id: recipientType === "hr" ? ticket.id : null,
         title,
         message,
         type: "attendance",
@@ -476,10 +476,19 @@ const recipients: string[] = Array.from(
       })
     );
 
-    const { error: notificationError } =
-      await admin
-        .from("notifications")
-        .insert(notifications);
+    const {
+      data: insertedNotifications,
+      error: notificationError,
+    } = await admin
+      .from("notifications")
+      .insert(notifications)
+      .select(
+        "id, employee_id, recipient_user_id, title, created_at"
+      );
+
+    console.log("Notification recipients:", recipients);
+    console.log("Notification payload:", notifications);
+    console.log("Inserted notifications:", insertedNotifications);
 
     if (notificationError) {
       console.error(
@@ -517,6 +526,7 @@ const recipients: string[] = Array.from(
         ticket,
         notificationSent: true,
         notificationsSent: recipients.length,
+        insertedNotifications,
       },
       { status: 201 }
     );

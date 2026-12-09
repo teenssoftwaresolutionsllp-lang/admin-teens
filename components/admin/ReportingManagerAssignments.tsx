@@ -50,7 +50,7 @@ interface ReportingManagerAssignmentsProps {
   projects: AssignmentOption[];
 }
 
-type ActiveTab = "assignments" | "managers";
+type ActiveTab = "assignments" | "managers" | "others";
 type AssignmentFilter = "all" | "unassigned" | "assigned";
 type StatusScope = "active_only" | "all";
 
@@ -189,6 +189,11 @@ export default function ReportingManagerAssignments({
   const [managerSearch, setManagerSearch] = useState("");
   const [expandedManagerIds, setExpandedManagerIds] = useState<string[]>([]);
 
+  // Other Employees tab state (notice completed / resigned / inactive / exited)
+  const [otherSearch, setOtherSearch] = useState("");
+  const [otherStatusFilter, setOtherStatusFilter] = useState("all");
+  const [otherManagerFilter, setOtherManagerFilter] = useState("all");
+
   const departmentMap = useMemo(() => {
     const map = new Map<string, string>();
     departments.forEach((d) => map.set(d.id, d.name));
@@ -207,7 +212,7 @@ export default function ReportingManagerAssignments({
     return map;
   }, [employees]);
 
-  // Eligible reporting managers: must have is_reporting_manager === true and a login account (user_id).
+  // Provisioned reporting managers: is_reporting_manager === true and a login account (user_id).
   const reportingManagers = useMemo(() => {
     return employees
       .filter((emp) => emp.is_reporting_manager === true && Boolean(emp.user_id))
@@ -219,16 +224,27 @@ export default function ReportingManagerAssignments({
       });
   }, [employees]);
 
-  // Direct reports grouped by manager ID
-  const directReportsByManager = useMemo(() => {
-    const map = new Map<string, AssignmentEmployee[]>();
+  // Only Active / On Notice managers can receive new assignments.
+  const assignableManagers = useMemo(
+    () => reportingManagers.filter((m) => isOperationalEmployee(m.status)),
+    [reportingManagers]
+  );
+
+  // Direct reports grouped by manager ID, split into
+  // team (Active / On Notice) and other employees (inactive / exited / etc.)
+  const { activeReportsByManager, otherReportsByManager } = useMemo(() => {
+    const active = new Map<string, AssignmentEmployee[]>();
+    const other = new Map<string, AssignmentEmployee[]>();
+
     employees.forEach((emp) => {
       if (!emp.reporting_manager_id) return;
-      const list = map.get(emp.reporting_manager_id) ?? [];
+      const target = isOperationalEmployee(emp.status) ? active : other;
+      const list = target.get(emp.reporting_manager_id) ?? [];
       list.push(emp);
-      map.set(emp.reporting_manager_id, list);
+      target.set(emp.reporting_manager_id, list);
     });
-    return map;
+
+    return { activeReportsByManager: active, otherReportsByManager: other };
   }, [employees]);
 
   // KPI metrics (focused on operational workforce)
@@ -238,17 +254,14 @@ export default function ReportingManagerAssignments({
     );
     const assigned = operational.filter((emp) => Boolean(emp.reporting_manager_id));
     const unassigned = operational.filter((emp) => !emp.reporting_manager_id);
-    const activeManagers = reportingManagers.filter((m) =>
-      isOperationalEmployee(m.status)
-    );
 
     return {
       totalOperational: operational.length,
       assignedCount: assigned.length,
       unassignedCount: unassigned.length,
-      activeManagersCount: activeManagers.length,
+      activeManagersCount: assignableManagers.length,
     };
-  }, [employees, reportingManagers]);
+  }, [employees, assignableManagers]);
 
   // Filtered employees for Assignment table
   const filteredEmployees = useMemo(() => {
@@ -324,15 +337,15 @@ export default function ReportingManagerAssignments({
     departmentMap,
   ]);
 
-  const visibleSelectedCount = useMemo(() => {
-    const visibleIds = new Set(filteredEmployees.map((e) => e.id));
-    return selectedEmployeeIds.filter((id) => visibleIds.has(id)).length;
-  }, [filteredEmployees, selectedEmployeeIds]);
+  const eligibleVisibleEmployees = filteredEmployees.filter((emp) =>
+    isOperationalEmployee(emp.status)
+  );
 
   const allVisibleSelected =
-    filteredEmployees.length > 0 &&
-    visibleSelectedCount === filteredEmployees.length;
-
+    eligibleVisibleEmployees.length > 0 &&
+    eligibleVisibleEmployees.every((emp) =>
+      selectedEmployeeIds.includes(emp.id)
+    );
   const hasActiveFilters =
     searchQuery.trim() !== "" ||
     assignmentFilter !== "all" ||
@@ -379,24 +392,43 @@ export default function ReportingManagerAssignments({
   }
 
   function toggleSelectAllVisible() {
-    const visibleIds = filteredEmployees.map((e) => e.id);
-    if (allVisibleSelected) {
-      const visibleSet = new Set(visibleIds);
-      setSelectedEmployeeIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    const eligibleVisibleIds = filteredEmployees
+      .filter((emp) => isOperationalEmployee(emp.status))
+      .map((emp) => emp.id);
+
+    const allEligibleSelected =
+      eligibleVisibleIds.length > 0 &&
+      eligibleVisibleIds.every((id) => selectedEmployeeIds.includes(id));
+
+    if (allEligibleSelected) {
+      const visibleSet = new Set(eligibleVisibleIds);
+      setSelectedEmployeeIds((prev) =>
+        prev.filter((id) => !visibleSet.has(id))
+      );
     } else {
       setSelectedEmployeeIds((prev) =>
-        Array.from(new Set([...prev, ...visibleIds]))
+        Array.from(new Set([...prev, ...eligibleVisibleIds]))
       );
     }
   }
 
   function toggleSelectEmployee(id: string) {
+    const employee = employeeById.get(id);
+
+    if (!employee || !isOperationalEmployee(employee.status)) {
+      return;
+    }
+
     setSelectedEmployeeIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
   }
 
   async function handleAssignSingle(employee: AssignmentEmployee) {
+    if (!isOperationalEmployee(employee.status)) {
+      toast.error("Only Active and On Notice employees can be assigned.");
+      return;
+    }
     const selectedManagerId =
       draftManagerByEmployee[employee.id] ??
       employee.reporting_manager_id ??
@@ -409,6 +441,12 @@ export default function ReportingManagerAssignments({
 
     if (selectedManagerId === employee.id) {
       toast.error("An employee cannot be their own Reporting Manager.");
+      return;
+    }
+
+    const selectedManager = employeeById.get(selectedManagerId);
+    if (!selectedManager || !isOperationalEmployee(selectedManager.status)) {
+      toast.error("Only Active or On Notice managers can receive assignments.");
       return;
     }
 
@@ -442,11 +480,8 @@ export default function ReportingManagerAssignments({
         return next;
       });
 
-      const manager = employeeById.get(selectedManagerId);
       toast.success(
-        `${getFullName(employee)} assigned to ${
-          manager ? getFullName(manager) : "Reporting Manager"
-        }.`
+        `${getFullName(employee)} assigned to ${getFullName(selectedManager)}.`
       );
       router.refresh();
     } catch (error) {
@@ -461,6 +496,10 @@ export default function ReportingManagerAssignments({
   }
 
   async function handleUnassignSingle(employee: AssignmentEmployee) {
+    if (!isOperationalEmployee(employee.status)) {
+      toast.error("Only Active and On Notice employees can be unassigned.");
+      return;
+    }
     if (!employee.reporting_manager_id) return;
 
     setBusyEmployeeId(employee.id);
@@ -504,6 +543,17 @@ export default function ReportingManagerAssignments({
   }
 
   async function handleBulkAssign() {
+    const selectedEmployees = selectedEmployeeIds
+      .map((id) => employeeById.get(id))
+      .filter((emp): emp is AssignmentEmployee => Boolean(emp));
+
+    if (
+      selectedEmployees.length !== selectedEmployeeIds.length ||
+      selectedEmployees.some((emp) => !isOperationalEmployee(emp.status))
+    ) {
+      toast.error("Only Active and On Notice employees can be assigned.");
+      return;
+    }
     if (selectedEmployeeIds.length === 0) {
       toast.error("Select at least one employee.");
       return;
@@ -511,6 +561,12 @@ export default function ReportingManagerAssignments({
 
     if (!bulkManagerId) {
       toast.error("Select a Reporting Manager to assign.");
+      return;
+    }
+
+    const bulkManager = employeeById.get(bulkManagerId);
+    if (!bulkManager || !isOperationalEmployee(bulkManager.status)) {
+      toast.error("Only Active or On Notice managers can receive assignments.");
       return;
     }
 
@@ -567,6 +623,17 @@ export default function ReportingManagerAssignments({
   }
 
   async function handleBulkUnassign() {
+    const selectedEmployees = selectedEmployeeIds
+      .map((id) => employeeById.get(id))
+      .filter((emp): emp is AssignmentEmployee => Boolean(emp));
+
+    if (
+      selectedEmployees.length !== selectedEmployeeIds.length ||
+      selectedEmployees.some((emp) => !isOperationalEmployee(emp.status))
+    ) {
+      toast.error("Only Active and On Notice employees can be unassigned.");
+      return;
+    }
     if (selectedEmployeeIds.length === 0) {
       toast.error("Select at least one employee.");
       return;
@@ -670,6 +737,73 @@ export default function ReportingManagerAssignments({
     );
   };
 
+  // Everyone who is NOT Active / On Notice (notice completed, resigned, inactive, exited...)
+  const otherEmployees = useMemo(
+    () => employees.filter((emp) => !isOperationalEmployee(emp.status)),
+    [employees]
+  );
+
+  // Status options are built from the real data so any status value is supported
+  const otherStatusOptions = useMemo(() => {
+    const set = new Set<string>();
+    otherEmployees.forEach((emp) => set.add(normalizeStatus(emp.status) || "unknown"));
+    return Array.from(set).sort();
+  }, [otherEmployees]);
+
+  const filteredOthers = useMemo(() => {
+    const q = otherSearch.trim().toLowerCase();
+
+    return otherEmployees.filter((emp) => {
+      const status = normalizeStatus(emp.status) || "unknown";
+      if (otherStatusFilter !== "all" && status !== otherStatusFilter) {
+        return false;
+      }
+
+      if (otherManagerFilter === "none" && emp.reporting_manager_id) {
+        return false;
+      }
+      if (
+        otherManagerFilter !== "all" &&
+        otherManagerFilter !== "none" &&
+        emp.reporting_manager_id !== otherManagerFilter
+      ) {
+        return false;
+      }
+
+      if (q) {
+        const deptName = emp.department_id
+          ? (departmentMap.get(emp.department_id) ?? "").toLowerCase()
+          : "";
+        return (
+          getFullName(emp).toLowerCase().includes(q) ||
+          (emp.employee_id ?? "").toLowerCase().includes(q) ||
+          (emp.email ?? "").toLowerCase().includes(q) ||
+          (emp.designation ?? "").toLowerCase().includes(q) ||
+          deptName.includes(q)
+        );
+      }
+
+      return true;
+    });
+  }, [
+    otherEmployees,
+    otherSearch,
+    otherStatusFilter,
+    otherManagerFilter,
+    departmentMap,
+  ]);
+
+  const hasOtherFilters =
+    otherSearch.trim() !== "" ||
+    otherStatusFilter !== "all" ||
+    otherManagerFilter !== "all";
+
+  const resetOtherFilters = () => {
+    setOtherSearch("");
+    setOtherStatusFilter("all");
+    setOtherManagerFilter("all");
+  };
+
   // Filtered employees for the Manager Provisioning directory
   const filteredForPermission = useMemo(() => {
     const q = managerSearch.trim().toLowerCase();
@@ -741,24 +875,7 @@ export default function ReportingManagerAssignments({
       </div>
 
       {/* KPI Summary Cards */}
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-3">
-        {/* <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Active Staff
-            </span>
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-indigo-100 bg-indigo-50 text-indigo-600">
-              <Users className="h-4 w-4" />
-            </div>
-          </div>
-          <p className="mt-3 text-2xl font-bold text-slate-900">
-            {kpis.totalOperational}
-          </p>
-          <p className="mt-1 text-xs text-slate-400">
-            Active &amp; on-notice employees
-          </p>
-        </div> */}
-
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <button
           type="button"
           onClick={() => {
@@ -779,7 +896,7 @@ export default function ReportingManagerAssignments({
             {kpis.assignedCount}
           </p>
           <p className="mt-1 text-xs text-slate-400">
-            With a reporting manager
+            Active &amp; on-notice with a manager
           </p>
         </button>
 
@@ -827,10 +944,34 @@ export default function ReportingManagerAssignments({
             Active provisioned managers
           </p>
         </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            resetOtherFilters();
+            setActiveTab("others");
+          }}
+          className="rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-sm transition hover:border-slate-400 hover:shadow-md"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Other Employees
+            </span>
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-slate-100 text-slate-600">
+              <Users className="h-4 w-4" />
+            </div>
+          </div>
+          <p className="mt-3 text-2xl font-bold text-slate-700">
+            {otherEmployees.length}
+          </p>
+          <p className="mt-1 text-xs text-slate-400">
+            Notice completed, resigned &amp; exited
+          </p>
+        </button>
       </div>
 
-      {/* Warning banner if no reporting managers are provisioned yet */}
-      {reportingManagers.length === 0 && (
+      {/* Warning banner if no assignable reporting managers exist */}
+      {assignableManagers.length === 0 && (
         <div className="flex flex-col gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-3">
             <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
@@ -839,8 +980,9 @@ export default function ReportingManagerAssignments({
                 No active Reporting Managers provisioned yet
               </p>
               <p className="text-xs text-amber-700">
-                Provision at least one employee with an active portal account as
-                a Reporting Manager before assigning team members.
+                Provision at least one Active or On Notice employee with a
+                portal account as a Reporting Manager before assigning team
+                members.
               </p>
             </div>
           </div>
@@ -881,6 +1023,19 @@ export default function ReportingManagerAssignments({
         >
           <ShieldCheck className="h-4 w-4" />
           Reporting Managers ({reportingManagers.length})
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("others")}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition ${
+            activeTab === "others"
+              ? "bg-indigo-600 text-white shadow-sm"
+              : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50"
+          }`}
+        >
+          <Users className="h-4 w-4" />
+          Other Employees ({otherEmployees.length})
         </button>
       </div>
 
@@ -926,7 +1081,7 @@ export default function ReportingManagerAssignments({
                 <option value="assigned">Assigned Only</option>
               </select>
 
-              {/* Reporting Manager Filter */}
+              {/* Reporting Manager Filter (includes inactive managers for history lookup) */}
               <select
                 value={managerFilter}
                 onChange={(e) => setManagerFilter(e.target.value)}
@@ -937,6 +1092,9 @@ export default function ReportingManagerAssignments({
                 {reportingManagers.map((manager) => (
                   <option key={manager.id} value={manager.id}>
                     {getFullName(manager)} ({manager.employee_id})
+                    {!isOperationalEmployee(manager.status)
+                      ? ` – ${formatStatusLabel(manager.status)}`
+                      : ""}
                   </option>
                 ))}
               </select>
@@ -988,9 +1146,7 @@ export default function ReportingManagerAssignments({
                     type="checkbox"
                     checked={statusScope === "all"}
                     onChange={(e) =>
-                      setStatusScope(
-                        e.target.checked ? "all" : "active_only"
-                      )
+                      setStatusScope(e.target.checked ? "all" : "active_only")
                     }
                     className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                   />
@@ -1038,7 +1194,7 @@ export default function ReportingManagerAssignments({
                   className="min-w-[240px] rounded-xl border border-indigo-200 bg-white px-3 py-2 text-sm font-medium text-slate-800 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200"
                 >
                   <option value="">Select Reporting Manager...</option>
-                  {reportingManagers.map((manager) => (
+                  {assignableManagers.map((manager) => (
                     <option key={manager.id} value={manager.id}>
                       {getFullName(manager)} ({manager.employee_id})
                     </option>
@@ -1139,6 +1295,7 @@ export default function ReportingManagerAssignments({
                             <input
                               type="checkbox"
                               checked={isSelected}
+                              disabled={!isOperationalEmployee(emp.status)}
                               onChange={() => toggleSelectEmployee(emp.id)}
                               aria-label={`Select ${getFullName(emp)}`}
                               className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
@@ -1207,6 +1364,13 @@ export default function ReportingManagerAssignments({
                                     ? ` · ${currentManager.designation}`
                                     : ""}
                                 </p>
+                                {!isOperationalEmployee(currentManager.status) && (
+                                  <p className="mt-0.5 text-[11px] font-medium text-rose-600">
+                                    Manager is{" "}
+                                    {formatStatusLabel(currentManager.status)} –
+                                    reassign
+                                  </p>
+                                )}
                               </div>
                             ) : (
                               <div>
@@ -1227,7 +1391,11 @@ export default function ReportingManagerAssignments({
                             <div className="flex items-center gap-2">
                               <select
                                 value={draftValue}
-                                disabled={isBusy || reportingManagers.length === 0}
+                                disabled={
+                                  isBusy ||
+                                  !isOperationalEmployee(emp.status) ||
+                                  assignableManagers.length === 0
+                                }
                                 onChange={(e) =>
                                   setDraftManagerByEmployee((prev) => ({
                                     ...prev,
@@ -1240,7 +1408,7 @@ export default function ReportingManagerAssignments({
                                 <option value="">
                                   Select Reporting Manager
                                 </option>
-                                {reportingManagers
+                                {assignableManagers
                                   .filter((m) => m.id !== emp.id)
                                   .map((manager) => (
                                     <option key={manager.id} value={manager.id}>
@@ -1252,7 +1420,11 @@ export default function ReportingManagerAssignments({
                               <button
                                 type="button"
                                 onClick={() => void handleAssignSingle(emp)}
-                                disabled={isBusy || !hasPendingChange}
+                                disabled={
+                                  isBusy ||
+                                  !isOperationalEmployee(emp.status) ||
+                                  !hasPendingChange
+                                }
                                 className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
                               >
                                 <Check className="h-3.5 w-3.5" />
@@ -1267,7 +1439,7 @@ export default function ReportingManagerAssignments({
                                 <button
                                   type="button"
                                   onClick={() => void handleUnassignSingle(emp)}
-                                  disabled={isBusy}
+                                  disabled={isBusy || !isOperationalEmployee(emp.status)}
                                   title="Unassign Reporting Manager"
                                   aria-label={`Unassign reporting manager from ${getFullName(emp)}`}
                                   className="inline-flex shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white p-2 text-slate-500 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
@@ -1288,10 +1460,203 @@ export default function ReportingManagerAssignments({
         </div>
       )}
 
+      {/* TAB 3: OTHER EMPLOYEES (notice completed / resigned / inactive / exited) */}
+      {activeTab === "others" && (
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
+              <div className="relative lg:col-span-2">
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={otherSearch}
+                  onChange={(e) => setOtherSearch(e.target.value)}
+                  placeholder="Search by name, ID, email, designation..."
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2.5 pl-10 pr-9 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-100"
+                />
+                {otherSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setOtherSearch("")}
+                    aria-label="Clear search"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+
+              <select
+                value={otherStatusFilter}
+                onChange={(e) => setOtherStatusFilter(e.target.value)}
+                aria-label="Filter by status"
+                className="rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-sm font-medium text-slate-700 outline-none transition focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-100"
+              >
+                <option value="all">All Statuses</option>
+                {otherStatusOptions.map((status) => (
+                  <option key={status} value={status}>
+                    {formatStatusLabel(status)}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={otherManagerFilter}
+                onChange={(e) => setOtherManagerFilter(e.target.value)}
+                aria-label="Filter by reporting manager"
+                className="rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-sm font-medium text-slate-700 outline-none transition focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-100"
+              >
+                <option value="all">All Reporting Managers</option>
+                <option value="none">No Reporting Manager</option>
+                {reportingManagers.map((manager) => (
+                  <option key={manager.id} value={manager.id}>
+                    {getFullName(manager)} ({manager.employee_id})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs text-slate-500">
+              <span>
+                Showing{" "}
+                <strong className="font-semibold text-slate-800">
+                  {filteredOthers.length}
+                </strong>{" "}
+                of {otherEmployees.length} employees. These records are
+                read-only and are not counted in any manager&apos;s team.
+              </span>
+
+              {hasOtherFilters && (
+                <button
+                  type="button"
+                  onClick={resetOtherFilters}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 hover:text-indigo-800"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Reset filters
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-slate-200">
+                <thead className="bg-slate-50">
+                  <tr>
+                    <th className="px-4 py-3.5 text-left text-xs font-bold uppercase tracking-wider text-slate-600">
+                      Employee
+                    </th>
+                    <th className="px-4 py-3.5 text-left text-xs font-bold uppercase tracking-wider text-slate-600">
+                      Department &amp; Project
+                    </th>
+                    <th className="px-4 py-3.5 text-left text-xs font-bold uppercase tracking-wider text-slate-600">
+                      Status
+                    </th>
+                    <th className="px-4 py-3.5 text-left text-xs font-bold uppercase tracking-wider text-slate-600">
+                      Reporting Manager
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {filteredOthers.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={4}
+                        className="px-6 py-12 text-center text-sm text-slate-500"
+                      >
+                        No notice completed or resigned employees match your
+                        filters.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredOthers.map((emp) => {
+                      const manager = emp.reporting_manager_id
+                        ? employeeById.get(emp.reporting_manager_id)
+                        : undefined;
+                      const deptName = emp.department_id
+                        ? departmentMap.get(emp.department_id)
+                        : null;
+                      const projName = emp.project_id
+                        ? projectMap.get(emp.project_id)
+                        : null;
+
+                      return (
+                        <tr key={emp.id} className="transition hover:bg-slate-50/70">
+                          <td className="px-4 py-3.5">
+                            <div className="flex items-center gap-3">
+                              <EmployeeAvatar employee={emp} />
+                              <div className="min-w-0">
+                                <Link
+                                  href={`/dashboard/employees/${emp.id}`}
+                                  className="truncate text-sm font-semibold text-slate-700 hover:text-indigo-600 hover:underline"
+                                >
+                                  {getFullName(emp)}
+                                </Link>
+                                <p className="text-xs text-slate-500">
+                                  {emp.employee_id}
+                                  {emp.designation ? ` · ${emp.designation}` : ""}
+                                </p>
+                              </div>
+                            </div>
+                          </td>
+
+                          <td className="px-4 py-3.5">
+                            <p className="text-sm font-medium text-slate-800">
+                              {deptName || "No Department"}
+                            </p>
+                            <p className="text-xs text-slate-500">
+                              {projName || "Bench / Unassigned"}
+                            </p>
+                          </td>
+
+                          <td className="px-4 py-3.5">
+                            <span
+                              className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ring-inset ${statusBadgeClass(
+                                emp.status
+                              )}`}
+                            >
+                              {formatStatusLabel(emp.status)}
+                            </span>
+                          </td>
+
+                          <td className="px-4 py-3.5">
+                            {manager ? (
+                              <div>
+                                <p className="text-sm font-medium text-slate-800">
+                                  {getFullName(manager)}
+                                </p>
+                                <p className="text-[11px] text-slate-400">
+                                  {manager.employee_id}
+                                  {manager.designation
+                                    ? ` · ${manager.designation}`
+                                    : ""}
+                                </p>
+                              </div>
+                            ) : (
+                              <span className="text-xs text-slate-400">
+                                No reporting manager
+                                {emp.reporting_manager
+                                  ? ` (legacy: ${emp.reporting_manager})`
+                                  : ""}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* TAB 2: REPORTING MANAGERS OVERVIEW & PROVISIONING */}
       {activeTab === "managers" && (
         <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-          {/* Active Reporting Managers & Direct Reports */}
+          {/* Reporting Managers & Teams */}
           <div className="space-y-4 xl:col-span-7">
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
               <div className="mb-4 flex items-center justify-between">
@@ -1300,7 +1665,8 @@ export default function ReportingManagerAssignments({
                     Reporting Managers &amp; Teams
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Expand a manager to review or unassign their direct reports.
+                    Teams show Active and On Notice employees only. Inactive or
+                    exited employees are listed under Other Employees.
                   </p>
                 </div>
                 <span className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-700">
@@ -1316,7 +1682,10 @@ export default function ReportingManagerAssignments({
               ) : (
                 <div className="space-y-3">
                   {reportingManagers.map((manager) => {
-                    const reports = directReportsByManager.get(manager.id) ?? [];
+                    const reports =
+                      activeReportsByManager.get(manager.id) ?? [];
+                    const otherReports =
+                      otherReportsByManager.get(manager.id) ?? [];
                     const isExpanded = expandedManagerIds.includes(manager.id);
 
                     return (
@@ -1337,9 +1706,20 @@ export default function ReportingManagerAssignments({
                             )}
                             <EmployeeAvatar employee={manager} size="sm" />
                             <div className="min-w-0">
-                              <p className="truncate text-sm font-semibold text-slate-900">
-                                {getFullName(manager)}
-                              </p>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <p className="truncate text-sm font-semibold text-slate-900">
+                                  {getFullName(manager)}
+                                </p>
+                                {!isOperationalEmployee(manager.status) && (
+                                  <span
+                                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${statusBadgeClass(
+                                      manager.status
+                                    )}`}
+                                  >
+                                    {formatStatusLabel(manager.status)}
+                                  </span>
+                                )}
+                              </div>
                               <p className="truncate text-xs text-slate-500">
                                 {manager.employee_id}
                                 {manager.designation
@@ -1354,6 +1734,22 @@ export default function ReportingManagerAssignments({
                               {reports.length}{" "}
                               {reports.length === 1 ? "Report" : "Reports"}
                             </span>
+
+                            {otherReports.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOtherSearch("");
+                                  setOtherStatusFilter("all");
+                                  setOtherManagerFilter(manager.id);
+                                  setActiveTab("others");
+                                }}
+                                title="View notice completed / resigned employees of this manager"
+                                className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600 transition hover:bg-slate-200 hover:text-indigo-700"
+                              >
+                                {otherReports.length} Other
+                              </button>
+                            )}
 
                             <button
                               type="button"
@@ -1370,46 +1766,106 @@ export default function ReportingManagerAssignments({
                         </div>
 
                         {isExpanded && (
-                          <div className="border-t border-slate-200 bg-slate-50/70 px-4 py-3">
-                            {reports.length === 0 ? (
-                              <p className="text-xs text-slate-500">
-                                No direct reports assigned to this manager yet.
+                          <div className="space-y-4 border-t border-slate-200 bg-slate-50/70 px-4 py-3">
+                            {/* Active team */}
+                            <div>
+                              <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                                Team (Active &amp; On Notice) · {reports.length}
                               </p>
-                            ) : (
-                              <div className="divide-y divide-slate-200/70">
-                                {reports.map((report) => (
-                                  <div
-                                    key={report.id}
-                                    className="flex items-center justify-between gap-3 py-2 first:pt-0 last:pb-0"
-                                  >
-                                    <div className="min-w-0">
-                                      <Link
-                                        href={`/dashboard/employees/${report.id}`}
-                                        className="truncate text-xs font-semibold text-slate-800 hover:text-indigo-600 hover:underline"
-                                      >
-                                        {getFullName(report)}
-                                      </Link>
-                                      <p className="text-[11px] text-slate-500">
-                                        {report.employee_id}
-                                        {report.designation
-                                          ? ` · ${report.designation}`
-                                          : ""}
-                                      </p>
-                                    </div>
 
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        void handleUnassignSingle(report)
-                                      }
-                                      disabled={busyEmployeeId === report.id}
-                                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-600 transition hover:bg-rose-50 disabled:opacity-50"
+                              {reports.length === 0 ? (
+                                <p className="text-xs text-slate-500">
+                                  No active direct reports assigned to this
+                                  manager yet.
+                                </p>
+                              ) : (
+                                <div className="divide-y divide-slate-200/70">
+                                  {reports.map((report) => (
+                                    <div
+                                      key={report.id}
+                                      className="flex items-center justify-between gap-3 py-2 first:pt-0 last:pb-0"
                                     >
-                                      <UserMinus className="h-3 w-3" />
-                                      Unassign
-                                    </button>
-                                  </div>
-                                ))}
+                                      <div className="min-w-0">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <Link
+                                            href={`/dashboard/employees/${report.id}`}
+                                            className="truncate text-xs font-semibold text-slate-800 hover:text-indigo-600 hover:underline"
+                                          >
+                                            {getFullName(report)}
+                                          </Link>
+                                          {normalizeStatus(report.status) !==
+                                            "active" && (
+                                            <span
+                                              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${statusBadgeClass(
+                                                report.status
+                                              )}`}
+                                            >
+                                              {formatStatusLabel(report.status)}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <p className="text-[11px] text-slate-500">
+                                          {report.employee_id}
+                                          {report.designation
+                                            ? ` · ${report.designation}`
+                                            : ""}
+                                        </p>
+                                      </div>
+
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleUnassignSingle(report)
+                                        }
+                                        disabled={busyEmployeeId === report.id}
+                                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-600 transition hover:bg-rose-50 disabled:opacity-50"
+                                      >
+                                        <UserMinus className="h-3 w-3" />
+                                        Unassign
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Other employees (inactive / exited / etc.) */}
+                            {otherReports.length > 0 && (
+                              <div className="rounded-lg border border-dashed border-slate-300 bg-white/60 p-3">
+                                <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                                  Other Employees (Inactive / Exited) ·{" "}
+                                  {otherReports.length}
+                                </p>
+                                <div className="divide-y divide-slate-200/70">
+                                  {otherReports.map((report) => (
+                                    <div
+                                      key={report.id}
+                                      className="flex items-center justify-between gap-3 py-2 first:pt-0 last:pb-0"
+                                    >
+                                      <div className="min-w-0">
+                                        <Link
+                                          href={`/dashboard/employees/${report.id}`}
+                                          className="truncate text-xs font-semibold text-slate-600 hover:text-indigo-600 hover:underline"
+                                        >
+                                          {getFullName(report)}
+                                        </Link>
+                                        <p className="text-[11px] text-slate-400">
+                                          {report.employee_id}
+                                          {report.designation
+                                            ? ` · ${report.designation}`
+                                            : ""}
+                                        </p>
+                                      </div>
+                                      <span
+                                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${statusBadgeClass(
+                                          report.status
+                                        )}`}
+                                      >
+                                        {formatStatusLabel(report.status)}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
                               </div>
                             )}
                           </div>
@@ -1455,7 +1911,7 @@ export default function ReportingManagerAssignments({
                   filteredForPermission.map((emp) => {
                     const isMgr = emp.is_reporting_manager === true;
                     const reportsCount =
-                      directReportsByManager.get(emp.id)?.length ?? 0;
+                      activeReportsByManager.get(emp.id)?.length ?? 0;
                     const isBusy = busyPermissionId === emp.id;
                     const hasAccount = Boolean(emp.user_id);
 
@@ -1500,7 +1956,7 @@ export default function ReportingManagerAssignments({
                             !isMgr && !hasAccount
                               ? "Employee must have an active portal account"
                               : isMgr && reportsCount > 0
-                                ? "Unassign direct reports before revoking"
+                                ? "Unassign active direct reports before revoking"
                                 : undefined
                           }
                           className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${

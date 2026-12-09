@@ -226,6 +226,8 @@ export async function POST(request: NextRequest) {
     }
 
     // Find HR users. profiles.id must match the authenticated user UUID.
+
+    // Find HR users. Notification failure must not prevent ticket creation.
     const { data: hrUsers, error: hrError } = await admin
       .from("profiles")
       .select("id, full_name")
@@ -233,14 +235,6 @@ export async function POST(request: NextRequest) {
 
     if (hrError) {
       console.error("HR users lookup error:", hrError);
-      return jsonError("Unable to find HR users.", 500);
-    }
-
-    if (!hrUsers || hrUsers.length === 0) {
-      return jsonError(
-        "Ticket not submitted: no HR users were found.",
-        404
-      );
     }
 
     // Prevent duplicate active tickets.
@@ -263,7 +257,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Create regularization ticket.
+    // Create regularization ticket FIRST.
     const { data: ticket, error: insertError } = await admin
       .from("attendance_regularizations")
       .insert({
@@ -296,59 +290,62 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Prepare a notification for every HR user.
-    const employeeName =
-      `${employee.first_name || ""} ${employee.last_name || ""}`.trim();
+    // Notifications are secondary. Never delete a saved ticket if they fail.
+    let notificationSent = false;
 
-    const managerName =
-      `${manager.first_name || ""} ${manager.last_name || ""}`.trim();
+    const validHrUsers = hrUsers || [];
 
-    const notificationRows = hrUsers.map((hr) => ({
-      employee_id: employee.id,
-      recipient_user_id: hr.id,
-      title: "Attendance Regularization Request",
-      message:
-        `${managerName || "Reporting Manager"} submitted an attendance regularization request for ${employeeName || "an employee"} on ${attendanceDate}. ` +
-        `Proposed check-in: ${proposedCheckIn}, proposed check-out: ${proposedCheckOut}. Reason: ${reason}`,
-      type: "attendance",
-      is_read: false,
-    }));
+    if (!hrError && validHrUsers.length > 0) {
+      const employeeName =
+        `${employee.first_name || ""} ${employee.last_name || ""}`.trim();
 
-    const { error: notificationError } = await admin
-      .from("notifications")
-      .insert(notificationRows);
+      const managerName =
+        `${manager.first_name || ""} ${manager.last_name || ""}`.trim();
 
-    if (notificationError) {
-      console.error("HR notification insert error:", notificationError);
+      const notificationRows = validHrUsers.map((hr) => ({
+        employee_id: employee.id,
+        recipient_user_id: hr.id,
+        title: "Attendance Regularization Request",
+        message:
+          `${managerName || "Reporting Manager"} submitted an attendance regularization request for ${employeeName || "an employee"} on ${attendanceDate}. ` +
+          `Proposed check-in: ${proposedCheckIn}, proposed check-out: ${proposedCheckOut}. Reason: ${reason}`,
+        type: "attendance",
+        is_read: false,
+      }));
 
-      // Remove the ticket if notification creation fails,
-      // so the manager can safely retry submission.
-      const { error: rollbackError } = await admin
-        .from("attendance_regularizations")
-        .delete()
-        .eq("id", ticket.id);
+      const { error: notificationError } = await admin
+        .from("notifications")
+        .insert(notificationRows);
 
-      if (rollbackError) {
-        console.error("Ticket rollback error:", rollbackError);
+      if (notificationError) {
+        console.error("HR notification insert error:", notificationError);
+      } else {
+        notificationSent = true;
       }
-
-      return jsonError(
-        `Ticket notification failed: ${notificationError.message}`,
-        500
+    } else {
+      console.error(
+        "Regularization ticket saved, but no HR notifications could be sent.",
+        hrError
       );
     }
+
+    const employeeName =
+      `${employee.first_name || ""} ${employee.last_name || ""}`.trim();
 
     return NextResponse.json(
       {
         success: true,
-        message: "Ticket submitted and HR notified successfully.",
+        message: notificationSent
+          ? "Ticket submitted and HR notified successfully."
+          : "Ticket saved successfully, but HR notification could not be sent.",
+        notificationSent,
         ticket: {
           ...ticket,
           employeeUuid: employee.id,
           employeeId: employee.employee_id || "",
           employee: employeeName,
         },
-        notifiedHR: hrUsers.length,
+        notifiedHR: notificationSent ? validHrUsers.length : 0,
       },
       { status: 201 }
     );

@@ -506,7 +506,7 @@ export default function AttendanceTimesheet() {
 
         if (!response.ok || !result.success) {
           throw new Error(
-            result.error || "Unable to load team attendance."
+            result.message || result.error || "Unable to load team attendance."
           );
         }
 
@@ -746,6 +746,7 @@ export default function AttendanceTimesheet() {
   }
 
 
+
   const getDailyReportStatus = useCallback(
     (item: Attendance, timesheetStatus: string) => {
       const attendanceComplete = hasAttendanceLogs(item);
@@ -755,10 +756,12 @@ export default function AttendanceTimesheet() {
         return "On Leave";
       }
 
+      // Attendance has not yet been recorded or submitted.
       if (!attendanceComplete && !submitted) {
-        return "Absent";
+        return "Pending";
       }
 
+      // Only one side is complete.
       if (attendanceComplete !== submitted) {
         return "Pending";
       }
@@ -771,6 +774,7 @@ export default function AttendanceTimesheet() {
     },
     []
   );
+
 
   const dailyAttendanceRows = useMemo<DailyAttendanceRow[]>(() => {
     return attendance
@@ -1004,9 +1008,11 @@ async function raiseAttendanceTimesheetTicket(
     }
 
     setTimesheetTicketMessage(
-      ticketType === "timesheet_not_submitted"
-        ? `Ticket raised successfully for ${item.employee}. Employee notification sent.`
-        : `Ticket raised successfully for ${item.employee}. HR notification sent.`
+      result.notificationSent === false
+        ? `Ticket raised successfully for ${item.employee}, but notification could not be sent.`
+        : ticketType === "timesheet_not_submitted"
+          ? `Ticket raised successfully for ${item.employee}. Employee notification sent.`
+          : `Ticket raised successfully for ${item.employee}. HR notification sent.`
     );
 
     // Refresh team attendance and ticket information.
@@ -1026,7 +1032,7 @@ async function raiseAttendanceTimesheetTicket(
 
 
 async function submitDailyAttendanceToHR() {
-  if (dailyReportSubmitted || submittingDailyReport) {
+  if (submittingDailyReport) {
     return;
   }
 
@@ -1114,15 +1120,15 @@ async function submitDailyAttendanceToHR() {
 
     const result = await response.json();
 
-    if (response.status === 409) {
-      setDailyReportSubmitted(true);
-      setSubmittedReportId(result.report?.id || "");
+    // if (response.status === 409) {
+    //   setDailyReportSubmitted(true);
+    //   setSubmittedReportId(result.report?.id || "");
 
-      throw new Error(
-        result.error ||
-          "Daily attendance has already been submitted to HR."
-      );
-    }
+    //   throw new Error(
+    //     result.error ||
+    //       "Daily attendance has already been submitted to HR."
+    //   );
+    // }
 
     if (!response.ok || !result.success) {
       console.error(
@@ -1141,8 +1147,12 @@ async function submitDailyAttendanceToHR() {
 
     setDailyReportMessage(
       result.notificationSent === false
-        ? "Attendance report saved, but HR notification was not sent."
-        : "Daily attendance report successfully submitted to HR."
+        ? result.updated
+          ? "Attendance report updated, but HR notification was not sent."
+          : "Attendance report saved, but HR notification was not sent."
+        : result.updated
+          ? "Daily attendance report successfully updated. HR and CEO have been notified."
+          : "Daily attendance report successfully submitted to HR."
     );
   } catch (error) {
     setDailyReportError(
@@ -1224,7 +1234,9 @@ async function submitDailyAttendanceToHR() {
 
       setTicketEmployee(null);
       setTicketSuccess(
-        "HR regularization ticket raised successfully."
+        result.notificationSent === false
+          ? "Regularization ticket saved successfully, but HR notification could not be sent."
+          : "HR regularization ticket raised successfully."
       );
 
       setActiveTab("tickets");
@@ -1440,6 +1452,8 @@ async function submitDailyAttendanceToHR() {
               onClick={() => {
                 setDailyReportError("");
                 setShowDailyAttendanceModal(true);
+                refresh();
+                setShowDailyAttendanceModal(true);
               }}
               className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700"
             >
@@ -1632,68 +1646,69 @@ async function submitDailyAttendanceToHR() {
                             </div>
                           </td>
 
-    <td className="px-5 py-3">
-  {hasAttendanceLogs(item) && !hasSubmittedTimesheet(item) ? (
-    // Attendance completed, but timesheet not submitted
-    <button
-      type="button"
-      disabled={creatingTimesheetTicket !== null}
-      onClick={() =>
-        raiseAttendanceTimesheetTicket(
-          item,
-          "timesheet_not_submitted"
-        )
-      }
-      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-amber-600 px-3 py-2 text-xs font-medium text-white hover:bg-amber-700 disabled:opacity-50"
-    >
-      {creatingTimesheetTicket === ticketKey ? (
-        <RefreshCw
-          size={14}
-          className="animate-spin"
-        />
-      ) : (
-        <Send size={14} />
-      )}
+                          <td className="px-5 py-3">
+                          {hasAttendanceLogs(item) && !hasSubmittedTimesheet(item) ? (
+                            // Attendance completed, but timesheet not submitted
+                            <button
+                              type="button"
+                              disabled={creatingTimesheetTicket !== null}
+                              onClick={() =>
+                                raiseAttendanceTimesheetTicket(
+                                  item,
+                                  "timesheet_not_submitted"
+                                )
+                              }
+                              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-amber-600 px-3 py-2 text-xs font-medium text-white hover:bg-amber-700 disabled:opacity-50"
+                            >
+                              {creatingTimesheetTicket === ticketKey ? (
+                                <RefreshCw
+                                  size={14}
+                                  className="animate-spin"
+                                />
+                              ) : (
+                                <Send size={14} />
+                              )}
 
-      Raise Ticket to Employee
-    </button>
-  ) : !hasAttendanceLogs(item) && hasSubmittedTimesheet(item) ? (
-    // Timesheet submitted, but attendance missing
-    <button
-      type="button"
-      disabled={creatingTimesheetTicket !== null}
-      onClick={() =>
-        raiseAttendanceTimesheetTicket(
-          item,
-          "attendance_missing"
-        )
-      }
-      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-    >
-      {creatingTimesheetTicket === ticketKey ? (
-        <RefreshCw
-          size={14}
-          className="animate-spin"
-        />
-      ) : (
-        <Send size={14} />
-      )}
+                              Raise Ticket to Employee
+                            </button>
+                          ) : !hasAttendanceLogs(item) && hasSubmittedTimesheet(item) ? (
+                            // Timesheet submitted, but attendance missing
+                            <button
+                              type="button"
+                              disabled={creatingTimesheetTicket !== null}
+                              onClick={() =>
+                                raiseAttendanceTimesheetTicket(
+                                  item,
+                                  "attendance_missing"
+                                )
+                              }
+                              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                            >
+                              {creatingTimesheetTicket === ticketKey ? (
+                                <RefreshCw
+                                  size={14}
+                                  className="animate-spin"
+                                />
+                              ) : (
+                                <Send size={14} />
+                              )}
 
-      Raise Ticket to HR
-    </button>
-  ) : hasAttendanceLogs(item) && hasSubmittedTimesheet(item) ? (
-    // Attendance and timesheet both completed
-    <CheckCircle2
-      size={20}
-      className="text-green-600"
-    />
-  ) : (
-    // Both attendance and timesheet missing
-    <span className="text-xs text-gray-400">
-      No Action Required
-    </span>
-  )}
-</td>
+                              Raise Ticket to HR
+                            </button>
+                          ) : hasAttendanceLogs(item) && hasSubmittedTimesheet(item) ? (
+                            // Attendance and timesheet both completed
+                            <CheckCircle2
+                              size={20}
+                              className="text-green-600"
+                            />
+                          ) : (
+                            // Both attendance and timesheet missing
+                            <span className="text-xs text-gray-400">
+                              No Action Required
+                            </span>
+                          )}
+                          </td>
+
                         </tr>
                       );
                     })}
@@ -2220,8 +2235,8 @@ async function submitDailyAttendanceToHR() {
                       loadingTimesheets ||
                       Boolean(attendanceError) ||
                       Boolean(timesheetError) ||
-                      dailyAttendanceRows.length === 0 ||
-                      dailyReportSubmitted
+                      dailyAttendanceRows.length === 0 
+                      // dailyReportSubmitted
                     }
                     className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
                   >
@@ -2232,9 +2247,11 @@ async function submitDailyAttendanceToHR() {
                     )}
 
                     {submittingDailyReport
-                      ? "Submitting..."
+                      ? dailyReportSubmitted
+                        ? "Updating..."
+                        : "Submitting..."
                       : dailyReportSubmitted
-                        ? "Submitted to HR"
+                        ? "Resubmit Updated Report"
                         : "Submit to HR"}
                   </button>
                 </div>
