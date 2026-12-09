@@ -402,9 +402,39 @@ export default function ReportingManagerAssignments({
     "pending"
   );
   const [busyRequestId, setBusyRequestId] = useState<string | null>(null);
-  const [assignPage, setAssignPage] = useState(1);
-  const [otherPage, setOtherPage] = useState(1);
-  const [historyPage, setHistoryPage] = useState(1);
+
+  // Pagination: each page number is tied to the filters it was chosen under,
+  // so it falls back to page 1 automatically whenever a filter changes.
+  const assignKey = JSON.stringify([
+    searchQuery,
+    assignmentFilter,
+    managerFilter,
+    departmentFilter,
+    projectFilter,
+    statusScope,
+  ]);
+  const otherKey = JSON.stringify([
+    otherSearch,
+    otherStatusFilter,
+    otherManagerFilter,
+  ]);
+  const [assignPageState, setAssignPageState] = useState({ key: "", page: 1 });
+  const [otherPageState, setOtherPageState] = useState({ key: "", page: 1 });
+  const [historyPageState, setHistoryPageState] = useState({
+    key: "",
+    page: 1,
+  });
+  const assignPage =
+    assignPageState.key === assignKey ? assignPageState.page : 1;
+  const otherPage = otherPageState.key === otherKey ? otherPageState.page : 1;
+  const historyPage =
+    historyPageState.key === historySearch ? historyPageState.page : 1;
+  const setAssignPage = (page: number) =>
+    setAssignPageState({ key: assignKey, page });
+  const setOtherPage = (page: number) =>
+    setOtherPageState({ key: otherKey, page });
+  const setHistoryPage = (page: number) =>
+    setHistoryPageState({ key: historySearch, page });
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [isConfirming, setIsConfirming] = useState(false);
   const [reassignSource, setReassignSource] =
@@ -414,29 +444,28 @@ export default function ReportingManagerAssignments({
 
   // Load history + transfer requests on mount and whenever the tab changes
   useEffect(() => {
-    void loadExtras();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const response = await fetch(
+          "/api/reporting-managers/assignments?extras=1",
+          { method: "GET", cache: "no-store" }
+        );
+        const data = await response.json();
+        if (!cancelled && response.ok && data.success) {
+          setHistory(data.history ?? []);
+          setTransferRequests(data.transferRequests ?? []);
+        }
+      } catch {
+        // Non-critical: history and requests simply stay as they were.
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [activeTab]);
-
-  // Back to page 1 when filters change
-  useEffect(() => {
-    setAssignPage(1);
-  }, [
-    searchQuery,
-    assignmentFilter,
-    managerFilter,
-    departmentFilter,
-    projectFilter,
-    statusScope,
-  ]);
-
-  useEffect(() => {
-    setOtherPage(1);
-  }, [otherSearch, otherStatusFilter, otherManagerFilter]);
-
-  useEffect(() => {
-    setHistoryPage(1);
-  }, [historySearch]);
 
   const departmentMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -989,22 +1018,6 @@ export default function ReportingManagerAssignments({
     }
   }
 
-  async function loadExtras() {
-    try {
-      const response = await fetch("/api/reporting-managers/assignments?extras=1", {
-        method: "GET",
-        cache: "no-store",
-      });
-      const data = await response.json();
-      if (response.ok && data.success) {
-        setHistory(data.history ?? []);
-        setTransferRequests(data.transferRequests ?? []);
-      }
-    } catch {
-      // Non-critical: history and requests simply stay as they were.
-    }
-  }
-
   function askConfirm(state: ConfirmState) {
     setConfirmState(state);
   }
@@ -1282,7 +1295,7 @@ export default function ReportingManagerAssignments({
     return Array.from(set).sort();
   }, [otherEmployees]);
 
-  const filteredOthers = useMemo(() => {
+  const filteredOthers = (() => {
     const q = otherSearch.trim().toLowerCase();
 
     return otherEmployees.filter((emp) => {
@@ -1317,13 +1330,7 @@ export default function ReportingManagerAssignments({
 
       return true;
     });
-  }, [
-    otherEmployees,
-    otherSearch,
-    otherStatusFilter,
-    otherManagerFilter,
-    departmentMap,
-  ]);
+  })();
 
   const hasOtherFilters =
     otherSearch.trim() !== "" ||
@@ -1358,7 +1365,7 @@ export default function ReportingManagerAssignments({
   const visibleRequests =
     requestFilter === "pending" ? pendingRequests : transferRequests;
 
-  const filteredHistory = useMemo(() => {
+  const filteredHistory = (() => {
     const q = historySearch.trim().toLowerCase();
     if (!q) return history;
 
@@ -1382,7 +1389,7 @@ export default function ReportingManagerAssignments({
         .toLowerCase()
         .includes(q);
     });
-  }, [history, historySearch, employeeById]);
+  })();
 
   const pagedAssign = paginate(filteredEmployees, assignPage);
   const pagedOthers = paginate(filteredOthers, otherPage);
