@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { useAppRouter } from "@/components/NavigationLoadingProvider";
@@ -20,6 +20,10 @@ import {
   UserPlus,
   Users,
   X,
+  Download,
+  History as HistoryIcon,
+  ArrowRightLeft,
+  ChevronLeft,
 } from "lucide-react";
 
 export interface AssignmentEmployee {
@@ -44,13 +48,52 @@ export interface AssignmentOption {
   name: string;
 }
 
+export interface TransferRequest {
+  id: string;
+  employee_id: string;
+  from_manager_id: string | null;
+  to_manager_id: string;
+  requested_by: string | null;
+  reason: string | null;
+  status: string;
+  review_note: string | null;
+  created_at: string;
+  reviewed_at: string | null;
+}
+
+export interface HistoryEntry {
+  id: string;
+  employee_id: string;
+  previous_manager_id: string | null;
+  new_manager_id: string | null;
+  action: string;
+  changed_by: string | null;
+  note: string | null;
+  created_at: string;
+}
+
 interface ReportingManagerAssignmentsProps {
   initialEmployees: AssignmentEmployee[];
   departments: AssignmentOption[];
   projects: AssignmentOption[];
+  initialHistory?: HistoryEntry[];
+  initialTransferRequests?: TransferRequest[];
 }
 
-type ActiveTab = "assignments" | "managers" | "others";
+type ActiveTab =
+  | "assignments"
+  | "managers"
+  | "others"
+  | "requests"
+  | "history";
+
+type ConfirmState = {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  tone?: "danger" | "primary";
+  onConfirm: () => Promise<void> | void;
+};
 type AssignmentFilter = "all" | "unassigned" | "assigned";
 type StatusScope = "active_only" | "all";
 
@@ -112,6 +155,159 @@ function statusBadgeClass(status?: string | null) {
   return "bg-slate-100 text-slate-600 ring-slate-200";
 }
 
+const PAGE_SIZE = 25;
+
+function paginate<T>(items: T[], page: number) {
+  const totalPages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+  const current = Math.min(Math.max(1, page), totalPages);
+  return {
+    items: items.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE),
+    page: current,
+    totalPages,
+    total: items.length,
+  };
+}
+
+// Mirrors the server check: would assigning these employees under managerId
+// create a loop (e.g. A -> B -> A)?
+function wouldCreateCycle(
+  managerId: string,
+  employeeIds: string[],
+  employeeById: Map<string, AssignmentEmployee>
+) {
+  const targets = new Set(employeeIds);
+  const seen = new Set<string>();
+  let current: string | null | undefined = managerId;
+
+  while (current && !seen.has(current)) {
+    if (targets.has(current)) return true;
+    seen.add(current);
+    current = employeeById.get(current)?.reporting_manager_id;
+  }
+  return false;
+}
+
+function downloadCsv(
+  filename: string,
+  rows: (string | number | null | undefined)[][]
+) {
+  const escapeCell = (value: string | number | null | undefined) => {
+    let text = String(value ?? "");
+    // Prevent spreadsheet formula injection
+    if (/^[=+\-@]/.test(text)) text = `'${text}`;
+    return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+
+  const csv = rows.map((row) => row.map(escapeCell).join(",")).join("\n");
+  const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+function Pagination({
+  page,
+  totalPages,
+  total,
+  onPageChange,
+}: {
+  page: number;
+  totalPages: number;
+  total: number;
+  onPageChange: (page: number) => void;
+}) {
+  if (total <= PAGE_SIZE) return null;
+
+  const from = (page - 1) * PAGE_SIZE + 1;
+  const to = Math.min(page * PAGE_SIZE, total);
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-white px-4 py-3 text-xs text-slate-500">
+      <span>
+        Showing {from}–{to} of {total}
+      </span>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => onPageChange(page - 1)}
+          disabled={page <= 1}
+          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 font-semibold text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <ChevronLeft className="h-3.5 w-3.5" />
+          Previous
+        </button>
+        <span className="font-medium text-slate-600">
+          Page {page} of {totalPages}
+        </span>
+        <button
+          type="button"
+          onClick={() => onPageChange(page + 1)}
+          disabled={page >= totalPages}
+          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 font-semibold text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          Next
+          <ChevronRight className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ConfirmDialog({
+  state,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  state: ConfirmState;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="confirm-title"
+    >
+      <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+        <h3 id="confirm-title" className="text-lg font-bold text-slate-900">
+          {state.title}
+        </h3>
+        <p className="mt-2 text-sm text-slate-600">{state.message}</p>
+        <div className="mt-5 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={busy}
+            className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            disabled={busy}
+            className={`rounded-xl px-4 py-2 text-sm font-semibold text-white disabled:opacity-60 ${
+              state.tone === "danger"
+                ? "bg-rose-600 hover:bg-rose-700"
+                : "bg-indigo-600 hover:bg-indigo-700"
+            }`}
+          >
+            {busy ? "Working..." : state.confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function EmployeeAvatar({
   employee,
   size = "md",
@@ -152,6 +348,8 @@ export default function ReportingManagerAssignments({
   initialEmployees,
   departments: initialDepartments,
   projects: initialProjects,
+  initialHistory,
+  initialTransferRequests,
 }: ReportingManagerAssignmentsProps) {
   const router = useAppRouter();
 
@@ -193,6 +391,52 @@ export default function ReportingManagerAssignments({
   const [otherSearch, setOtherSearch] = useState("");
   const [otherStatusFilter, setOtherStatusFilter] = useState("all");
   const [otherManagerFilter, setOtherManagerFilter] = useState("all");
+
+  // History, transfer requests, dialogs, pagination
+  const [history, setHistory] = useState<HistoryEntry[]>(initialHistory ?? []);
+  const [transferRequests, setTransferRequests] = useState<TransferRequest[]>(
+    initialTransferRequests ?? []
+  );
+  const [historySearch, setHistorySearch] = useState("");
+  const [requestFilter, setRequestFilter] = useState<"pending" | "all">(
+    "pending"
+  );
+  const [busyRequestId, setBusyRequestId] = useState<string | null>(null);
+  const [assignPage, setAssignPage] = useState(1);
+  const [otherPage, setOtherPage] = useState(1);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+  const [isConfirming, setIsConfirming] = useState(false);
+  const [reassignSource, setReassignSource] =
+    useState<AssignmentEmployee | null>(null);
+  const [reassignTargetId, setReassignTargetId] = useState("");
+  const [isReassigning, setIsReassigning] = useState(false);
+
+  // Load history + transfer requests on mount and whenever the tab changes
+  useEffect(() => {
+    void loadExtras();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab]);
+
+  // Back to page 1 when filters change
+  useEffect(() => {
+    setAssignPage(1);
+  }, [
+    searchQuery,
+    assignmentFilter,
+    managerFilter,
+    departmentFilter,
+    projectFilter,
+    statusScope,
+  ]);
+
+  useEffect(() => {
+    setOtherPage(1);
+  }, [otherSearch, otherStatusFilter, otherManagerFilter]);
+
+  useEffect(() => {
+    setHistoryPage(1);
+  }, [historySearch]);
 
   const departmentMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -378,6 +622,8 @@ export default function ReportingManagerAssignments({
       setEmployees(data.employees ?? []);
       setDepartments(data.departments ?? []);
       setProjects(data.projects ?? []);
+      setHistory(data.history ?? []);
+      setTransferRequests(data.transferRequests ?? []);
       if (showToast) {
         toast.success("Assignment data refreshed.");
       }
@@ -447,6 +693,13 @@ export default function ReportingManagerAssignments({
     const selectedManager = employeeById.get(selectedManagerId);
     if (!selectedManager || !isOperationalEmployee(selectedManager.status)) {
       toast.error("Only Active or On Notice managers can receive assignments.");
+      return;
+    }
+
+    if (wouldCreateCycle(selectedManagerId, [employee.id], employeeById)) {
+      toast.error(
+        "This would create a circular reporting chain (the manager already reports to this employee)."
+      );
       return;
     }
 
@@ -567,6 +820,13 @@ export default function ReportingManagerAssignments({
     const bulkManager = employeeById.get(bulkManagerId);
     if (!bulkManager || !isOperationalEmployee(bulkManager.status)) {
       toast.error("Only Active or On Notice managers can receive assignments.");
+      return;
+    }
+
+    if (wouldCreateCycle(bulkManagerId, selectedEmployeeIds, employeeById)) {
+      toast.error(
+        "This would create a circular reporting chain. The selected manager reports to one of the selected employees."
+      );
       return;
     }
 
@@ -729,6 +989,278 @@ export default function ReportingManagerAssignments({
     }
   }
 
+  async function loadExtras() {
+    try {
+      const response = await fetch("/api/reporting-managers/assignments?extras=1", {
+        method: "GET",
+        cache: "no-store",
+      });
+      const data = await response.json();
+      if (response.ok && data.success) {
+        setHistory(data.history ?? []);
+        setTransferRequests(data.transferRequests ?? []);
+      }
+    } catch {
+      // Non-critical: history and requests simply stay as they were.
+    }
+  }
+
+  function askConfirm(state: ConfirmState) {
+    setConfirmState(state);
+  }
+
+  async function runConfirm() {
+    if (!confirmState) return;
+    setIsConfirming(true);
+    try {
+      await confirmState.onConfirm();
+    } finally {
+      setIsConfirming(false);
+      setConfirmState(null);
+    }
+  }
+
+  function requestUnassignSingle(employee: AssignmentEmployee) {
+    const manager = employee.reporting_manager_id
+      ? employeeById.get(employee.reporting_manager_id)
+      : undefined;
+    askConfirm({
+      title: "Unassign reporting manager?",
+      message: `${getFullName(employee)} will no longer report to ${
+        manager ? getFullName(manager) : "their manager"
+      }. Both of them will be notified.`,
+      confirmLabel: "Unassign",
+      tone: "danger",
+      onConfirm: () => handleUnassignSingle(employee),
+    });
+  }
+
+  function requestBulkUnassign() {
+    askConfirm({
+      title: "Unassign selected employees?",
+      message: `${selectedEmployeeIds.length} ${
+        selectedEmployeeIds.length === 1 ? "employee" : "employees"
+      } will be removed from their reporting managers.`,
+      confirmLabel: "Unassign",
+      tone: "danger",
+      onConfirm: () => handleBulkUnassign(),
+    });
+  }
+
+  function requestBulkAssign() {
+    const manager = employeeById.get(bulkManagerId);
+    askConfirm({
+      title: "Assign selected employees?",
+      message: `${selectedEmployeeIds.length} ${
+        selectedEmployeeIds.length === 1 ? "employee" : "employees"
+      } will be assigned to ${
+        manager ? getFullName(manager) : "the selected manager"
+      }. Anyone who already has a manager will be moved.`,
+      confirmLabel: "Assign",
+      onConfirm: () => handleBulkAssign(),
+    });
+  }
+
+  function openReassignTeam(manager: AssignmentEmployee) {
+    setReassignSource(manager);
+    setReassignTargetId("");
+  }
+
+  async function handleReassignTeam() {
+    if (!reassignSource) return;
+
+    const team = activeReportsByManager.get(reassignSource.id) ?? [];
+    if (team.length === 0) {
+      toast.error("This manager has no active team members to move.");
+      return;
+    }
+
+    const target = employeeById.get(reassignTargetId);
+    if (!target || !isOperationalEmployee(target.status)) {
+      toast.error("Select an Active or On Notice Reporting Manager.");
+      return;
+    }
+
+    const teamIds = team.map((member) => member.id);
+    if (teamIds.includes(target.id)) {
+      toast.error("The new manager cannot be one of the employees being moved.");
+      return;
+    }
+    if (wouldCreateCycle(target.id, teamIds, employeeById)) {
+      toast.error("This would create a circular reporting chain.");
+      return;
+    }
+
+    setIsReassigning(true);
+    try {
+      const response = await fetch("/api/reporting-managers/assignments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          employeeIds: teamIds,
+          managerEmployeeId: target.id,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        throw new Error(data.error || "Failed to reassign the team.");
+      }
+
+      const movedSet = new Set(teamIds);
+      setEmployees((prev) =>
+        prev.map((emp) =>
+          movedSet.has(emp.id) ? { ...emp, reporting_manager_id: target.id } : emp
+        )
+      );
+      toast.success(
+        `${team.length} ${team.length === 1 ? "employee" : "employees"} moved from ${getFullName(
+          reassignSource
+        )} to ${getFullName(target)}.`
+      );
+      setReassignSource(null);
+      setReassignTargetId("");
+      router.refresh();
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Failed to reassign the team."
+      );
+    } finally {
+      setIsReassigning(false);
+    }
+  }
+
+  async function handleDecideRequest(
+    transfer: TransferRequest,
+    decision: "approve" | "reject"
+  ) {
+    setBusyRequestId(transfer.id);
+    try {
+      const response = await fetch("/api/reporting-managers/transfer-requests", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ requestId: transfer.id, decision }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        throw new Error(data.error || "Failed to update the request.");
+      }
+      toast.success(data.message || "Request updated.");
+      await refreshData(false);
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Failed to update the request."
+      );
+    } finally {
+      setBusyRequestId(null);
+    }
+  }
+
+  function requestDecision(
+    transfer: TransferRequest,
+    decision: "approve" | "reject"
+  ) {
+    const employee = employeeById.get(transfer.employee_id);
+    const target = employeeById.get(transfer.to_manager_id);
+    const approve = decision === "approve";
+    askConfirm({
+      title: approve ? "Approve transfer?" : "Reject transfer request?",
+      message: approve
+        ? `${employee ? getFullName(employee) : "The employee"} will move to ${
+            target ? getFullName(target) : "the requesting manager"
+          }. The previous manager and the employee will be notified.`
+        : "The requesting manager will be notified that the request was rejected.",
+      confirmLabel: approve ? "Approve" : "Reject",
+      tone: approve ? "primary" : "danger",
+      onConfirm: () => handleDecideRequest(transfer, decision),
+    });
+  }
+
+  function exportAssignmentsCsv() {
+    downloadCsv("reporting-manager-assignments.csv", [
+      [
+        "Employee ID",
+        "Name",
+        "Email",
+        "Designation",
+        "Status",
+        "Department",
+        "Project",
+        "Reporting Manager",
+        "Manager Employee ID",
+      ],
+      ...filteredEmployees.map((emp) => {
+        const mgr = emp.reporting_manager_id
+          ? employeeById.get(emp.reporting_manager_id)
+          : undefined;
+        return [
+          emp.employee_id,
+          getFullName(emp),
+          emp.email,
+          emp.designation,
+          formatStatusLabel(emp.status),
+          emp.department_id ? departmentMap.get(emp.department_id) : "",
+          emp.project_id ? projectMap.get(emp.project_id) : "Bench",
+          mgr ? getFullName(mgr) : "Unassigned",
+          mgr?.employee_id ?? "",
+        ];
+      }),
+    ]);
+  }
+
+  function exportOthersCsv() {
+    downloadCsv("other-employees.csv", [
+      [
+        "Employee ID",
+        "Name",
+        "Email",
+        "Designation",
+        "Status",
+        "Department",
+        "Project",
+        "Reporting Manager",
+      ],
+      ...filteredOthers.map((emp) => {
+        const mgr = emp.reporting_manager_id
+          ? employeeById.get(emp.reporting_manager_id)
+          : undefined;
+        return [
+          emp.employee_id,
+          getFullName(emp),
+          emp.email,
+          emp.designation,
+          formatStatusLabel(emp.status),
+          emp.department_id ? departmentMap.get(emp.department_id) : "",
+          emp.project_id ? projectMap.get(emp.project_id) : "Bench",
+          mgr ? getFullName(mgr) : "",
+        ];
+      }),
+    ]);
+  }
+
+  function exportHistoryCsv() {
+    downloadCsv("reporting-manager-history.csv", [
+      ["Date", "Employee ID", "Employee", "Action", "From", "To", "Changed By"],
+      ...filteredHistory.map((entry) => {
+        const emp = employeeById.get(entry.employee_id);
+        const from = entry.previous_manager_id
+          ? employeeById.get(entry.previous_manager_id)
+          : undefined;
+        const to = entry.new_manager_id
+          ? employeeById.get(entry.new_manager_id)
+          : undefined;
+        return [
+          new Date(entry.created_at).toLocaleString(),
+          emp?.employee_id ?? "",
+          emp ? getFullName(emp) : "Unknown",
+          formatStatusLabel(entry.action),
+          from ? getFullName(from) : "",
+          to ? getFullName(to) : "",
+          getActorName(entry.changed_by),
+        ];
+      }),
+    ]);
+  }
+
   const toggleExpandManager = (managerId: string) => {
     setExpandedManagerIds((prev) =>
       prev.includes(managerId)
@@ -803,6 +1335,58 @@ export default function ReportingManagerAssignments({
     setOtherStatusFilter("all");
     setOtherManagerFilter("all");
   };
+
+  // Map auth user id -> employee name (for "changed by" / "requested by")
+  const userNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    employees.forEach((emp) => {
+      if (emp.user_id) map.set(emp.user_id, getFullName(emp));
+    });
+    return map;
+  }, [employees]);
+
+  function getActorName(userId: string | null | undefined) {
+    if (!userId) return "System";
+    return userNameById.get(userId) ?? "HR / CEO";
+  }
+
+  const pendingRequests = useMemo(
+    () => transferRequests.filter((item) => item.status === "pending"),
+    [transferRequests]
+  );
+
+  const visibleRequests =
+    requestFilter === "pending" ? pendingRequests : transferRequests;
+
+  const filteredHistory = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    if (!q) return history;
+
+    return history.filter((entry) => {
+      const emp = employeeById.get(entry.employee_id);
+      const from = entry.previous_manager_id
+        ? employeeById.get(entry.previous_manager_id)
+        : undefined;
+      const to = entry.new_manager_id
+        ? employeeById.get(entry.new_manager_id)
+        : undefined;
+
+      return [
+        emp ? getFullName(emp) : "",
+        emp?.employee_id ?? "",
+        from ? getFullName(from) : "",
+        to ? getFullName(to) : "",
+        entry.action,
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [history, historySearch, employeeById]);
+
+  const pagedAssign = paginate(filteredEmployees, assignPage);
+  const pagedOthers = paginate(filteredOthers, otherPage);
+  const pagedHistory = paginate(filteredHistory, historyPage);
 
   // Filtered employees for the Manager Provisioning directory
   const filteredForPermission = useMemo(() => {
@@ -1037,6 +1621,37 @@ export default function ReportingManagerAssignments({
           <Users className="h-4 w-4" />
           Other Employees ({otherEmployees.length})
         </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("requests")}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition ${
+            activeTab === "requests"
+              ? "bg-indigo-600 text-white shadow-sm"
+              : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50"
+          }`}
+        >
+          <ArrowRightLeft className="h-4 w-4" />
+          Transfer Requests
+          {pendingRequests.length > 0 && (
+            <span className="rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-white">
+              {pendingRequests.length}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("history")}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition ${
+            activeTab === "history"
+              ? "bg-indigo-600 text-white shadow-sm"
+              : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50"
+          }`}
+        >
+          <HistoryIcon className="h-4 w-4" />
+          History
+        </button>
       </div>
 
       {/* TAB 1: ASSIGN EMPLOYEES */}
@@ -1152,6 +1767,15 @@ export default function ReportingManagerAssignments({
                   />
                   Include inactive / exited employees
                 </label>
+
+                <button
+                  type="button"
+                  onClick={exportAssignmentsCsv}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-600 transition hover:bg-slate-50 hover:text-indigo-600"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Export CSV
+                </button>
               </div>
 
               {hasActiveFilters && (
@@ -1203,7 +1827,7 @@ export default function ReportingManagerAssignments({
 
                 <button
                   type="button"
-                  onClick={() => void handleBulkAssign()}
+                  onClick={requestBulkAssign}
                   disabled={isBulkSubmitting || !bulkManagerId}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
                 >
@@ -1213,7 +1837,7 @@ export default function ReportingManagerAssignments({
 
                 <button
                   type="button"
-                  onClick={() => void handleBulkUnassign()}
+                  onClick={requestBulkUnassign}
                   disabled={isBulkSubmitting}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3.5 py-2 text-sm font-semibold text-rose-600 transition hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-50"
                 >
@@ -1264,7 +1888,7 @@ export default function ReportingManagerAssignments({
                       </td>
                     </tr>
                   ) : (
-                    filteredEmployees.map((emp) => {
+                    pagedAssign.items.map((emp) => {
                       const isSelected = selectedEmployeeIds.includes(emp.id);
                       const isBusy = busyEmployeeId === emp.id;
                       const currentManager = emp.reporting_manager_id
@@ -1438,7 +2062,7 @@ export default function ReportingManagerAssignments({
                               {emp.reporting_manager_id && (
                                 <button
                                   type="button"
-                                  onClick={() => void handleUnassignSingle(emp)}
+                                  onClick={() => requestUnassignSingle(emp)}
                                   disabled={isBusy || !isOperationalEmployee(emp.status)}
                                   title="Unassign Reporting Manager"
                                   aria-label={`Unassign reporting manager from ${getFullName(emp)}`}
@@ -1456,6 +2080,287 @@ export default function ReportingManagerAssignments({
                 </tbody>
               </table>
             </div>
+            <Pagination
+              page={pagedAssign.page}
+              totalPages={pagedAssign.totalPages}
+              total={pagedAssign.total}
+              onPageChange={setAssignPage}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: TRANSFER REQUESTS */}
+      {activeTab === "requests" && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900">
+                Transfer Requests
+              </h2>
+              <p className="text-xs text-slate-500">
+                Managers ask to take an employee who already reports to someone
+                else. Approving moves the employee immediately.
+              </p>
+            </div>
+
+            <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setRequestFilter("pending")}
+                className={`rounded-lg px-3 py-1.5 transition ${
+                  requestFilter === "pending"
+                    ? "bg-white text-indigo-700 shadow-sm"
+                    : "text-slate-500"
+                }`}
+              >
+                Pending ({pendingRequests.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setRequestFilter("all")}
+                className={`rounded-lg px-3 py-1.5 transition ${
+                  requestFilter === "all"
+                    ? "bg-white text-indigo-700 shadow-sm"
+                    : "text-slate-500"
+                }`}
+              >
+                All ({transferRequests.length})
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-slate-200">
+                <thead className="bg-slate-50">
+                  <tr>
+                    <th className="px-4 py-3.5 text-left text-xs font-bold uppercase tracking-wider text-slate-600">
+                      Employee
+                    </th>
+                    <th className="px-4 py-3.5 text-left text-xs font-bold uppercase tracking-wider text-slate-600">
+                      From → To
+                    </th>
+                    <th className="px-4 py-3.5 text-left text-xs font-bold uppercase tracking-wider text-slate-600">
+                      Requested
+                    </th>
+                    <th className="px-4 py-3.5 text-left text-xs font-bold uppercase tracking-wider text-slate-600">
+                      Status
+                    </th>
+                    <th className="px-4 py-3.5 text-right text-xs font-bold uppercase tracking-wider text-slate-600">
+                      Action
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {visibleRequests.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={5}
+                        className="px-6 py-12 text-center text-sm text-slate-500"
+                      >
+                        {requestFilter === "pending"
+                          ? "No pending transfer requests."
+                          : "No transfer requests yet."}
+                      </td>
+                    </tr>
+                  ) : (
+                    visibleRequests.map((transfer) => {
+                      const emp = employeeById.get(transfer.employee_id);
+                      const from = transfer.from_manager_id
+                        ? employeeById.get(transfer.from_manager_id)
+                        : undefined;
+                      const to = employeeById.get(transfer.to_manager_id);
+                      const isPending = transfer.status === "pending";
+                      const isBusy = busyRequestId === transfer.id;
+
+                      return (
+                        <tr key={transfer.id} className="hover:bg-slate-50/70">
+                          <td className="px-4 py-3.5">
+                            <p className="text-sm font-semibold text-slate-900">
+                              {emp ? getFullName(emp) : "Unknown employee"}
+                            </p>
+                            <p className="text-xs text-slate-500">
+                              {emp?.employee_id}
+                              {emp?.designation ? ` · ${emp.designation}` : ""}
+                            </p>
+                          </td>
+                          <td className="px-4 py-3.5 text-sm text-slate-700">
+                            <span>{from ? getFullName(from) : "No manager"}</span>
+                            <span className="mx-2 text-slate-400">→</span>
+                            <span className="font-semibold">
+                              {to ? getFullName(to) : "Unknown manager"}
+                            </span>
+                            {transfer.reason && (
+                              <p className="mt-0.5 text-[11px] text-slate-400">
+                                Reason: {transfer.reason}
+                              </p>
+                            )}
+                          </td>
+                          <td className="px-4 py-3.5 text-xs text-slate-500">
+                            <p>{new Date(transfer.created_at).toLocaleString()}</p>
+                            <p>by {getActorName(transfer.requested_by)}</p>
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <span
+                              className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ring-inset ${
+                                transfer.status === "approved"
+                                  ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
+                                  : transfer.status === "rejected"
+                                    ? "bg-rose-50 text-rose-700 ring-rose-200"
+                                    : "bg-amber-50 text-amber-700 ring-amber-200"
+                              }`}
+                            >
+                              {formatStatusLabel(transfer.status)}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3.5 text-right">
+                            {isPending ? (
+                              <div className="inline-flex gap-2">
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => requestDecision(transfer, "approve")}
+                                  className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                                >
+                                  Approve
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => requestDecision(transfer, "reject")}
+                                  className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                                >
+                                  Reject
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="text-xs text-slate-400">
+                                {transfer.reviewed_at
+                                  ? new Date(transfer.reviewed_at).toLocaleDateString()
+                                  : ""}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 5: HISTORY */}
+      {activeTab === "history" && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="relative min-w-[260px] flex-1">
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={historySearch}
+                onChange={(e) => setHistorySearch(e.target.value)}
+                placeholder="Search by employee, manager or action..."
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2.5 pl-10 pr-3 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-100"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={exportHistoryCsv}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 hover:text-indigo-600"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export CSV
+            </button>
+          </div>
+
+          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-slate-200">
+                <thead className="bg-slate-50">
+                  <tr>
+                    <th className="px-4 py-3.5 text-left text-xs font-bold uppercase tracking-wider text-slate-600">
+                      When
+                    </th>
+                    <th className="px-4 py-3.5 text-left text-xs font-bold uppercase tracking-wider text-slate-600">
+                      Employee
+                    </th>
+                    <th className="px-4 py-3.5 text-left text-xs font-bold uppercase tracking-wider text-slate-600">
+                      Action
+                    </th>
+                    <th className="px-4 py-3.5 text-left text-xs font-bold uppercase tracking-wider text-slate-600">
+                      From → To
+                    </th>
+                    <th className="px-4 py-3.5 text-left text-xs font-bold uppercase tracking-wider text-slate-600">
+                      Changed by
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {pagedHistory.items.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={5}
+                        className="px-6 py-12 text-center text-sm text-slate-500"
+                      >
+                        No assignment history yet. Changes made from now on will
+                        appear here.
+                      </td>
+                    </tr>
+                  ) : (
+                    pagedHistory.items.map((entry) => {
+                      const emp = employeeById.get(entry.employee_id);
+                      const from = entry.previous_manager_id
+                        ? employeeById.get(entry.previous_manager_id)
+                        : undefined;
+                      const to = entry.new_manager_id
+                        ? employeeById.get(entry.new_manager_id)
+                        : undefined;
+
+                      return (
+                        <tr key={entry.id} className="hover:bg-slate-50/70">
+                          <td className="whitespace-nowrap px-4 py-3.5 text-xs text-slate-500">
+                            {new Date(entry.created_at).toLocaleString()}
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <p className="text-sm font-semibold text-slate-900">
+                              {emp ? getFullName(emp) : "Unknown employee"}
+                            </p>
+                            <p className="text-xs text-slate-500">
+                              {emp?.employee_id}
+                            </p>
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <span className="inline-flex rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-200">
+                              {formatStatusLabel(entry.action)}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3.5 text-sm text-slate-700">
+                            <span>{from ? getFullName(from) : "None"}</span>
+                            <span className="mx-2 text-slate-400">→</span>
+                            <span className="font-semibold">
+                              {to ? getFullName(to) : "None"}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3.5 text-xs text-slate-500">
+                            {getActorName(entry.changed_by)}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <Pagination
+              page={pagedHistory.page}
+              totalPages={pagedHistory.totalPages}
+              total={pagedHistory.total}
+              onPageChange={setHistoryPage}
+            />
           </div>
         </div>
       )}
@@ -1526,6 +2431,15 @@ export default function ReportingManagerAssignments({
                 read-only and are not counted in any manager&apos;s team.
               </span>
 
+              <button
+                type="button"
+                onClick={exportOthersCsv}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-600 transition hover:bg-slate-50 hover:text-indigo-600"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export CSV
+              </button>
+
               {hasOtherFilters && (
                 <button
                   type="button"
@@ -1570,7 +2484,7 @@ export default function ReportingManagerAssignments({
                       </td>
                     </tr>
                   ) : (
-                    filteredOthers.map((emp) => {
+                    pagedOthers.items.map((emp) => {
                       const manager = emp.reporting_manager_id
                         ? employeeById.get(emp.reporting_manager_id)
                         : undefined;
@@ -1649,6 +2563,12 @@ export default function ReportingManagerAssignments({
                 </tbody>
               </table>
             </div>
+            <Pagination
+              page={pagedOthers.page}
+              totalPages={pagedOthers.totalPages}
+              total={pagedOthers.total}
+              onPageChange={setOtherPage}
+            />
           </div>
         </div>
       )}
@@ -1735,6 +2655,22 @@ export default function ReportingManagerAssignments({
                               {reports.length === 1 ? "Report" : "Reports"}
                             </span>
 
+                            {reports.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => openReassignTeam(manager)}
+                                title="Move this manager's whole active team to another manager"
+                                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                                  isOperationalEmployee(manager.status)
+                                    ? "border-slate-200 text-slate-600 hover:bg-slate-50 hover:text-indigo-600"
+                                    : "border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100"
+                                }`}
+                              >
+                                <ArrowRightLeft className="h-3 w-3" />
+                                Reassign team
+                              </button>
+                            )}
+
                             {otherReports.length > 0 && (
                               <button
                                 type="button"
@@ -1815,7 +2751,7 @@ export default function ReportingManagerAssignments({
                                       <button
                                         type="button"
                                         onClick={() =>
-                                          void handleUnassignSingle(report)
+                                          requestUnassignSingle(report)
                                         }
                                         disabled={busyEmployeeId === report.id}
                                         className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-600 transition hover:bg-rose-50 disabled:opacity-50"
@@ -1976,6 +2912,83 @@ export default function ReportingManagerAssignments({
                   })
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation dialog */}
+      {confirmState && (
+        <ConfirmDialog
+          state={confirmState}
+          busy={isConfirming}
+          onCancel={() => setConfirmState(null)}
+          onConfirm={() => void runConfirm()}
+        />
+      )}
+
+      {/* Reassign whole team dialog */}
+      {reassignSource && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reassign-title"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+            <h3 id="reassign-title" className="text-lg font-bold text-slate-900">
+              Reassign team
+            </h3>
+            <p className="mt-2 text-sm text-slate-600">
+              Move all{" "}
+              <strong>
+                {(activeReportsByManager.get(reassignSource.id) ?? []).length}
+              </strong>{" "}
+              active team members of{" "}
+              <strong>{getFullName(reassignSource)}</strong> to another Reporting
+              Manager. Inactive and exited employees are not moved.
+            </p>
+
+            <select
+              value={reassignTargetId}
+              onChange={(e) => setReassignTargetId(e.target.value)}
+              disabled={isReassigning}
+              aria-label="New reporting manager"
+              className="mt-4 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-sm text-slate-800 outline-none focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-100"
+            >
+              <option value="">Select new Reporting Manager...</option>
+              {assignableManagers
+                .filter((m) => {
+                  if (m.id === reassignSource.id) return false;
+                  const teamIds = (
+                    activeReportsByManager.get(reassignSource.id) ?? []
+                  ).map((member) => member.id);
+                  return !teamIds.includes(m.id);
+                })
+                .map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {getFullName(m)} ({m.employee_id})
+                  </option>
+                ))}
+            </select>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setReassignSource(null)}
+                disabled={isReassigning}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleReassignTeam()}
+                disabled={isReassigning || !reassignTargetId}
+                className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {isReassigning ? "Moving..." : "Move team"}
+              </button>
             </div>
           </div>
         </div>
