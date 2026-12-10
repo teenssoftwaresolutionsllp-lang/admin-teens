@@ -1,9 +1,6 @@
-import { createClient } from "@/lib/supabase-server";
-import { createAdminClient } from "@/lib/supabase-server";
+import { createClient, createAdminClient } from "@/lib/supabase-server";
 import { redirect } from "next/navigation";
-import Sidebar from "@/components/Sidebar";
-import Header from "@/components/Header";
-import { EmployeeFilterProvider } from "@/components/dashboard/EmployeeFilterProvider";
+import DashboardShell from "@/components/dashboard/DashboardShell";
 import { Profile, UserRole } from "@/lib/types";
 
 export default async function DashboardLayout({
@@ -80,22 +77,11 @@ export default async function DashboardLayout({
   }
 
   return (
-    <EmployeeFilterProvider>
-      <div className="flex h-screen min-h-0 flex-col overflow-hidden bg-slate-50 md:flex-row">
-        <div className="hidden md:block">
-          <Sidebar role={profile.role} designation={employeeDesignation} />
-        </div>
-
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          <Header profile={profile} />
-
-          <main className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
-            <div className="animate-fade-in min-h-0">
-              {children}
-            </div>
-          </main>
-        </div>
-      </div>
-    </EmployeeFilterProvider>
+    <DashboardShell
+      profile={profile}
+      employeeDesignation={employeeDesignation}
+    >
+      {children}
+    </DashboardShell>
   );
 }

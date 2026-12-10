@@ -1,19 +1,12 @@
-import {
-  createAdminClient,
-  createClient,
-} from "@/lib/supabase-server";
+import {createAdminClient,createClient} from "@/lib/supabase-server";
 
 import { redirect } from "next/navigation";
 import type { Profile, UserRole } from "@/lib/types";
-
-import Sidebar from "@/components/Sidebar";
-import Header from "@/components/Header";
-import { EmployeeFilterProvider } from "@/components/dashboard/EmployeeFilterProvider";
-import PortalContentGuard from "@/components/portal/PortalContentGuard";
+import PortalShell from "@/components/PortalShell";
 
 export const dynamic = "force-dynamic";
 
-// Get today's date using India timezone
+// Get today's date using India timezone.
 function getIndiaToday(): string {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Kolkata",
@@ -23,7 +16,7 @@ function getIndiaToday(): string {
   }).format(new Date());
 }
 
-// Add calendar days to a date
+// Add calendar days to a date.
 function addDays(dateString: string, days: number): string {
   const date = new Date(`${dateString.slice(0, 10)}T00:00:00.000Z`);
 
@@ -32,13 +25,15 @@ function addDays(dateString: string, days: number): string {
   return date.toISOString().slice(0, 10);
 }
 
-// Check resigned employee restricted access
-function hasRestrictedResignedAccess(employee: {
-  status?: string | null;
-  notice_status?: string | null;
-  exit_date?: string | null;
-  early_release_date?: string | null;
-} | null): boolean {
+// Check resigned employee restricted access.
+function hasRestrictedResignedAccess(
+  employee: {
+    status?: string | null;
+    notice_status?: string | null;
+    exit_date?: string | null;
+    early_release_date?: string | null;
+  } | null
+): boolean {
   if (!employee) return false;
 
   const status = employee.status?.trim().toLowerCase();
@@ -70,7 +65,7 @@ export default async function PortalLayout({
 }: {
   children: React.ReactNode;
 }) {
-  // Authenticate user
+  // Authenticate user.
   const supabase = await createClient();
 
   const {
@@ -82,13 +77,12 @@ export default async function PortalLayout({
     redirect("/login");
   }
 
-  // Fetch profile
-  const { data: dbProfile, error: profileError } =
-    await supabase
-      .from("profiles")
-      .select("*")
-      .eq("id", user.id)
-      .maybeSingle();
+  // Fetch profile.
+  const { data: dbProfile, error: profileError } = await supabase
+    .from("profiles")
+    .select("*")
+    .eq("id", user.id)
+    .maybeSingle();
 
   if (profileError) {
     throw new Error(
@@ -111,10 +105,10 @@ export default async function PortalLayout({
     updated_at: dbProfile?.updated_at ?? user.created_at,
   };
 
-  // Create admin client
+  // Create admin client.
   const adminClient = await createAdminClient();
 
-  // Fetch employee using authenticated user ID
+  // Fetch employee using authenticated user ID.
   const { data: employeeByUserId, error: userLookupError } =
     await adminClient
       .from("employees")
@@ -137,7 +131,7 @@ export default async function PortalLayout({
 
   let employee = employeeByUserId;
 
-  // Fallback to email lookup
+  // Fallback to email lookup.
   if (!employee && user.email) {
     const { data: employeeByEmail, error: emailLookupError } =
       await adminClient
@@ -162,49 +156,20 @@ export default async function PortalLayout({
     employee = employeeByEmail;
   }
 
-  // Employee details
   const employeePhotoUrl = employee?.profile_photo_url ?? null;
   const employeeDesignation = employee?.designation ?? null;
 
-  // Check restricted resigned access
   const restrictedResignedAccess =
     hasRestrictedResignedAccess(employee);
 
   return (
-    <EmployeeFilterProvider>
-      <div className="flex h-screen flex-col overflow-hidden bg-slate-50 md:flex-row">
-        {/* Sidebar */}
-        <div className="hidden md:block">
-          <Sidebar
-            role={employeeRole}
-            avatarUrl={employeePhotoUrl}
-            designation={employeeDesignation}
-            restrictedResignedAccess={restrictedResignedAccess}
-          />
-        </div>
-
-        {/* Main content */}
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <Header
-            profile={{
-              ...profile,
-              role: employeeRole,
-              avatar_url:
-                employeePhotoUrl ?? profile.avatar_url,
-            }}
-          />
-
-          <main className="flex-1 overflow-y-auto p-4 sm:p-6">
-            <div className="animate-fade-in h-full">
-              <PortalContentGuard
-                restrictedResignedAccess={restrictedResignedAccess}
-              >
-                {children}
-              </PortalContentGuard>
-            </div>
-          </main>
-        </div>
-      </div>
-    </EmployeeFilterProvider>
+    <PortalShell
+      profile={profile}
+      employeePhotoUrl={employeePhotoUrl}
+      employeeDesignation={employeeDesignation}
+      restrictedResignedAccess={restrictedResignedAccess}
+    >
+      {children}
+    </PortalShell>
   );
 }

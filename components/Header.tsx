@@ -2,13 +2,10 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useAppRouter } from "@/components/NavigationLoadingProvider";
 import Image from "next/image";
 import {
   Bell,
-  LogOut,
   Menu,
-  X,
   CheckCheck,
   BellRing,
   RefreshCw,
@@ -21,6 +18,7 @@ import { Profile } from "@/lib/types";
 
 interface HeaderProps {
   profile: Profile;
+  onMenuClick: () => void;
 }
 
 interface NotificationItem {
@@ -33,12 +31,10 @@ interface NotificationItem {
   read?: boolean;
 }
 
-export default function Header({ profile }: HeaderProps) {
+export default function Header({ profile, onMenuClick }: HeaderProps) {
   const pathname = usePathname();
-  const router = useAppRouter();
   const searchParams = useSearchParams();
 
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [loadingNotifications, setLoadingNotifications] = useState(false);
@@ -444,18 +440,6 @@ export default function Header({ profile }: HeaderProps) {
     });
   };
 
-  const handleLogout = async () => {
-    setMobileMenuOpen(false);
-
-    try {
-      await fetch("/api/auth/logout", { method: "POST" });
-      router.push("/login");
-      router.refresh();
-    } catch (error) {
-      console.error("Logout failed:", error);
-    }
-  };
-
   const badge = getRoleBadge(profile.role);
 
   return (
@@ -465,14 +449,11 @@ export default function Header({ profile }: HeaderProps) {
         <button
           type="button"
           aria-label="Toggle navigation menu"
-          onClick={() => setMobileMenuOpen((previous) => !previous)}
+          onClick={onMenuClick}
+          aria-controls="app-sidebar"
           className="inline-flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-slate-700 transition hover:bg-slate-100 md:hidden"
         >
-          {mobileMenuOpen ? (
-            <X className="h-4 w-4" />
-          ) : (
-            <Menu className="h-4 w-4" />
-          )}
+          <Menu className="h-4 w-4" />
         </button>
 
         <h1 className="truncate text-base font-bold leading-tight tracking-tight text-slate-900 sm:text-xl">
@@ -715,54 +696,6 @@ export default function Header({ profile }: HeaderProps) {
         </div>
       </div>
 
-      {/* Mobile menu */}
-      {mobileMenuOpen && (
-        <>
-          <button
-            type="button"
-            aria-label="Close navigation menu"
-            onClick={() => setMobileMenuOpen(false)}
-            className="fixed inset-0 z-10 bg-slate-900/40 md:hidden"
-          />
-
-          <div className="absolute left-3 top-full z-20 mt-2 w-64 space-y-2 rounded-xl border border-slate-700 bg-slate-900 p-3 text-white shadow-2xl md:hidden">
-            <div className="mb-2 flex items-center gap-3 border-b border-slate-800 px-3 py-3">
-              {avatarUrl ? (
-                <Image
-                  src={avatarUrl}
-                  alt="Profile photo"
-                  width={90}
-                  height={40}
-                  className="h-10 w-10 rounded-full border border-slate-600 object-cover"
-                />
-              ) : (
-                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-indigo-100 text-sm font-bold text-indigo-700">
-                  {getInitials(profile.full_name || profile.email)}
-                </div>
-              )}
-
-              <div className="min-w-0">
-                <p className="truncate text-sm font-semibold text-white">
-                  {profile.full_name || profile.email}
-                </p>
-
-                <p className="text-xs capitalize text-slate-400">
-                  {profile.role}
-                </p>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-red-400 transition-colors hover:bg-slate-800"
-            >
-              <LogOut className="h-4 w-4 flex-shrink-0" />
-              <span className="text-sm font-medium">Sign Out</span>
-            </button>
-          </div>
-        </>
-      )}
     </header>
   );
 }

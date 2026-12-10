@@ -307,19 +307,6 @@ export class DataStore {
 
       if (!error && data && data.length > 0) {
 
-        console.log("[GET EMPLOYEES DEBUG]", {
-          totalEmployees: data.length,
-          tn5111Found: data.some(
-            (emp) =>
-              emp.employee_id === "TN5111" ||
-              emp.id === "221c3748-7dcb-4761-97bf-829b09a011d5"
-          ),
-          tn5111Record: data.find(
-            (emp) =>
-              emp.employee_id === "TN5111" ||
-              emp.id === "221c3748-7dcb-4761-97bf-829b09a011d5"
-          ),
-        });
         let projects: Project[] = [];
 
         if (includeProject) {
@@ -2047,16 +2034,6 @@ static async getLeaveTypes(): Promise<LeaveType[]> {
     if (error) {
       throw error;
     }
-
-    console.log(
-      "ACTIVE LEAVE TYPES:",
-      data?.map((type) => ({
-        id: type.id,
-        name: type.name,
-        code: type.code,
-        is_active: type.is_active,
-      }))
-    );
 
     if (data && data.length > 0) {
       cache.leaveTypes = data as LeaveType[];
