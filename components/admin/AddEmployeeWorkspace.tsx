@@ -2056,7 +2056,7 @@ export default function AddEmployeeWorkspace({
     const notes = employmentCorrectionNotes.trim();
     const candidateInstruction = employmentCandidateInstructions.trim();
 
-    if (decision === "correction_required" && !notes) {
+    if (decision === "correction_required" && !candidateInstruction) {
       setEmploymentReviewError(
         "Please provide a reason for requesting corrections."
       );
@@ -3415,8 +3415,8 @@ export default function AddEmployeeWorkspace({
                         type="button"
                         disabled={
                           verificationCompleted ||
-                          employmentReviewBusy ||
-                          !!employmentCandidateInstructions.trim()
+                          employmentReviewBusy 
+                          // !!employmentCandidateInstructions.trim()
                         }
                         onClick={() =>
                           handleEmploymentReview("correction_required")
