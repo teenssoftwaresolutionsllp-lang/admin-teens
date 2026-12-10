@@ -18,8 +18,7 @@ import {
   LogOut,
 } from "lucide-react";
 
-import { managerLogout } from "@/app/manager/actions/page";
-
+import { managerLogout } from "@/app/manager/actions/logout";
 const sidebarItems = [
   { label: "Home", href: "/manager", icon: Home },
   { label: "Projects", href: "/manager/projects", icon: FolderKanban },

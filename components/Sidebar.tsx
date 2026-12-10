@@ -112,6 +112,7 @@ export default function Sidebar({
   };
 
   // Logout remains available for all employees.
+
   const handleLogout = async () => {
     try {
       const response = await fetch("/api/auth/logout", {
@@ -119,27 +120,22 @@ export default function Sidebar({
         credentials: "include",
       });
 
-      if (!response.ok) {
-        throw new Error(
-          `Logout failed with status ${response.status}.`
-        );
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.error || "Unable to logout.");
       }
 
-      try {
-        window.localStorage.removeItem("profile-avatar-url");
-      } catch (error) {
-        console.error(
-          "Unable to clear local profile photo:",
-          error
-        );
-      }
+      localStorage.removeItem("profile-avatar-url");
+      localStorage.removeItem("sidebar-collapsed");
 
-      router.push("/login");
-      router.refresh();
+      window.location.replace("/login");
     } catch (error) {
       console.error("Logout failed:", error);
+      alert("Logout failed. Please try again.");
     }
   };
+
 
   // ==========================================
   // ADMIN / CEO / HR SIDEBAR
