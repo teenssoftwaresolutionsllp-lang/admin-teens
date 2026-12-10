@@ -2416,7 +2416,7 @@ const getAmountInWords = (amount: number) => {
                     amountInWords={getAmountInWords(Number(previewSlip.net_salary || 0))}
                     workingDays={Number(previewSlip.working_days || 0)}
                     paidDays={Number(previewSlip.present_days || 0)}
-                    paidLeaves={Number(previewSlip.paid_leaves || 0)}
+                    // pendingDays={Number(previewSlip.pending_days || 0)}
                     lopDays={Number(previewSlip.lop_days || 0)}
                     grossSalaryBeforeLOP={
                       Number(previewSlip.gross_salary ?? 0)

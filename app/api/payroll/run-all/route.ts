@@ -1,6 +1,6 @@
+
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient, createClient } from "@/lib/supabase-server";
-import { DataStore } from "@/lib/data-store";
 import {
   calculateMasterPayrollRow,
   calculateRegisterTotals,
@@ -11,6 +11,7 @@ import {
   RawAttendanceLog,
   RawLeaveRequest,
 } from "@/lib/payroll/master-payroll-engine";
+import { getPendingFinalAttendanceForPayroll } from "@/lib/payroll/attendance-readiness";
 
 export const dynamic = "force-dynamic";
 
@@ -46,7 +47,11 @@ async function checkAdminAuth() {
     .single();
 
   if (!profile || !["ceo", "hr"].includes(profile.role)) {
-    return { ok: false, error: "Forbidden: HR or CEO access required", status: 403 };
+    return {
+      ok: false,
+      error: "Forbidden: HR or CEO access required",
+      status: 403,
+    };
   }
 
   return { ok: true, user, role: profile.role };
@@ -55,11 +60,16 @@ async function checkAdminAuth() {
 export async function POST(request: NextRequest) {
   try {
     const auth = await checkAdminAuth();
+
     if (!auth.ok) {
-      return NextResponse.json({ error: auth.error }, { status: auth.status });
+      return NextResponse.json(
+        { error: auth.error },
+        { status: auth.status }
+      );
     }
 
     const body = await request.json();
+
     const { month, year, adjustments = {} } = body as {
       month: number;
       year: number;
@@ -74,7 +84,10 @@ export async function POST(request: NextRequest) {
       payrollMonth < 1 ||
       payrollMonth > 12
     ) {
-      return NextResponse.json({ error: "Invalid payroll month." }, { status: 400 });
+      return NextResponse.json(
+        { error: "Invalid payroll month." },
+        { status: 400 }
+      );
     }
 
     if (
@@ -82,10 +95,13 @@ export async function POST(request: NextRequest) {
       payrollYear < 2000 ||
       payrollYear > 2100
     ) {
-      return NextResponse.json({ error: "Invalid payroll year." }, { status: 400 });
+      return NextResponse.json(
+        { error: "Invalid payroll year." },
+        { status: 400 }
+      );
     }
 
-    // HR cannot run current or future months — only completed past months!
+    // HR cannot run current or future months.
     const now = new Date();
     const currentMonth = now.getMonth() + 1;
     const currentYear = now.getFullYear();
@@ -103,13 +119,18 @@ export async function POST(request: NextRequest) {
     }
 
     const monthName = MONTH_NAMES[payrollMonth - 1];
-    const daysInMonth = new Date(payrollYear, payrollMonth, 0).getDate();
+    const daysInMonth = new Date(
+      payrollYear,
+      payrollMonth,
+      0
+    ).getDate();
+
     const monthStart = `${payrollYear}-${String(payrollMonth).padStart(2, "0")}-01`;
     const monthEnd = `${payrollYear}-${String(payrollMonth).padStart(2, "0")}-${String(daysInMonth).padStart(2, "0")}`;
 
     const admin = await createAdminClient();
 
-    // 1. Fetch eligible active/on-notice employees
+    // 1. Fetch eligible active/on-notice employees.
     const { data: employeeRows, error: empError } = await admin
       .from("employees")
       .select(`
@@ -128,6 +149,11 @@ export async function POST(request: NextRequest) {
         status,
         department_id,
         project_id,
+        retained_project_id,
+        retained_calendar_id,
+        retained_shift_start_time,
+        retained_shift_end_time,
+        shift_type,
         pf_eligible,
         esi_healthcare_eligible,
         pt_eligible,
@@ -140,13 +166,18 @@ export async function POST(request: NextRequest) {
       .order("employee_id", { ascending: true });
 
     if (empError) {
-      console.error("[Run All Payroll] Employee lookup failed:", empError);
-      return NextResponse.json({ error: "Failed to load employees." }, { status: 500 });
+      console.error(
+        "[Run All Payroll] Employee lookup failed:",
+        empError
+      );
+
+      return NextResponse.json(
+        { error: "Failed to load employees." },
+        { status: 500 }
+      );
     }
 
     const employees = (employeeRows ?? []) as MasterPayrollEmployee[];
-
-    
 
     if (employees.length === 0) {
       return NextResponse.json(
@@ -155,8 +186,52 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 2. Fetch previous month's pending PF/ESI contributions from when employee was absent
-    const prevDate = new Date(payrollYear, payrollMonth - 2, 1);
+    // ---------------------------------------------------------
+    // BLOCK PAYROLL IF FINAL ATTENDANCE IS PENDING.
+    // This check must run before any payslip modifications.
+    // ---------------------------------------------------------
+
+    const attendanceReadiness =
+      await getPendingFinalAttendanceForPayroll({
+        employees: employees.map((emp) => ({
+          id: emp.id,
+          employee_id: emp.employee_id,
+          first_name: emp.first_name,
+          last_name: emp.last_name,
+          joining_date: emp.joining_date,
+          exit_date: emp.exit_date,
+          project_id: emp.project_id,
+          retained_project_id: emp.retained_project_id,
+          retained_calendar_id: emp.retained_calendar_id,
+          retained_shift_start_time: emp.retained_shift_start_time,
+          retained_shift_end_time: emp.retained_shift_end_time,
+          shift_type: emp.shift_type,
+        })),
+        monthStart,
+        monthEnd,
+      });
+
+    if (attendanceReadiness.pendingCount > 0) {
+      return NextResponse.json(
+        {
+          error:
+            "Payroll is blocked because final attendance is still pending. Please ask the reporting managers to submit attendance.",
+          code: "ATTENDANCE_PENDING",
+          pendingCount: attendanceReadiness.pendingCount,
+          pendingAttendance:
+            attendanceReadiness.pendingAttendance,
+        },
+        { status: 409 }
+      );
+    }
+
+    // 2. Fetch previous month's pending PF/ESI contributions.
+    const prevDate = new Date(
+      payrollYear,
+      payrollMonth - 2,
+      1
+    );
+
     const prevMonth = prevDate.getMonth() + 1;
     const prevYear = prevDate.getFullYear();
 
@@ -166,16 +241,21 @@ export async function POST(request: NextRequest) {
       .eq("payroll_month", prevMonth)
       .eq("payroll_year", prevYear);
 
-    const pendingByEmployee = new Map<string, { pf: number; esi: number }>();
+    const pendingByEmployee = new Map<
+      string,
+      { pf: number; esi: number }
+    >();
+
     for (const p of prevPayslips ?? []) {
       const pf = Number(p.pf_pending_amount || 0);
       const esi = Number(p.esi_pending_amount || 0);
+
       if (pf > 0 || esi > 0) {
         pendingByEmployee.set(p.employee_id, { pf, esi });
       }
     }
 
-    // Fetch existing payslips for the target period so we update them cleanly without relying on DB unique constraints
+    // Fetch existing payslips for the target period.
     const { data: currentMonthPayslips } = await admin
       .from("payslips")
       .select("id, employee_id")
@@ -183,21 +263,20 @@ export async function POST(request: NextRequest) {
       .eq("payroll_year", payrollYear);
 
     const existingPayslipMap = new Map<string, string>();
+
     for (const p of currentMonthPayslips ?? []) {
       if (!existingPayslipMap.has(p.employee_id)) {
         existingPayslipMap.set(p.employee_id, p.id);
       }
     }
-    
 
-    // 3. Load attendance logs & approved leaves
-    const { data: attendanceLogs } = await admin
-      .from("attendance_logs")
-      .select("employee_id, attendance_date, status")
-      .gte("attendance_date", monthStart)
-      .lte("attendance_date", monthEnd);
+    // ---------------------------------------------------------
+    // 3. Load approved leaves.
+    // Final attendance and calendar options come from
+    // attendance-readiness.
+    // ---------------------------------------------------------
 
-    const { data: leaveRequests } = await admin
+    const { data: leaveRequests, error: leaveError } = await admin
       .from("leave_requests")
       .select(`
         id,
@@ -213,28 +292,25 @@ export async function POST(request: NextRequest) {
       .lte("start_date", monthEnd)
       .gte("end_date", monthStart);
 
-    // Fetch holidays & working Saturdays
-    const { data: holidays } = await admin
-      .from("holidays")
-      .select("holiday_date, is_working_day, is_optional")
-      .gte("holiday_date", monthStart)
-      .lte("holiday_date", monthEnd);
+    if (leaveError) {
+      throw new Error(
+        `Could not load approved leave requests: ${leaveError.message}`
+      );
+    }
 
-    
+    const safeAttendanceLogs =
+      attendanceReadiness.finalAttendanceLogs as RawAttendanceLog[];
 
-    const workingSaturdays = await DataStore.getWorkingSaturdays(payrollYear, payrollMonth);
+    const safeLeaveRequests =
+      (leaveRequests ?? []) as RawLeaveRequest[];
 
-    // Map LOP days per employee based on company policy:
-    // 1. Absent: Counts as LOP (+1.0 LOP per day) if not covered by approved paid leave.
-    // 2. Half day: NO LOP (0 LOP).
-    // 3. Approved leave: Paid leave (SL/CL is_paid=true) -> NO LOP. LOP/unpaid leave -> Counts as LOP.
-    // 4. Full month absence: 0 present days & 0 paid leaves -> all calendar days count as LOP (0 pay days).
+    // Calculate LOP using each employee's resolved calendar.
     const lopDaysByEmployee = new Map<string, number>();
 
-    const safeAttendanceLogs = (attendanceLogs ?? []) as RawAttendanceLog[];
-    const safeLeaveRequests = (leaveRequests ?? []) as RawLeaveRequest[];
-
     for (const emp of employees) {
+      const calendarOptions =
+        attendanceReadiness.lopOptionsByEmployee.get(emp.id);
+
       const empLop = calculateEmployeeLopDays(
         emp.id,
         safeAttendanceLogs,
@@ -244,29 +320,43 @@ export async function POST(request: NextRequest) {
         {
           joiningDate: emp.joining_date,
           exitDate: emp.exit_date,
-          holidays: holidays ?? [],
-          workingSaturdays,
+          holidays: calendarOptions?.holidays ?? [],
+          workingSaturdays:
+            calendarOptions?.workingSaturdays ?? [],
         }
       );
+
       lopDaysByEmployee.set(emp.id, empLop);
     }
 
-    // 4. Calculate rows and prepare upsert records
+    // 4. Calculate payroll rows and prepare upsert records.
     const calculatedRows = [];
     const payslipUpserts = [];
     const employeesWithRecoveredStatutory: string[] = [];
 
     for (const emp of employees) {
-      const calculatedLop = lopDaysByEmployee.get(emp.id) ?? 0;
-      const empAdjustments = adjustments[emp.id];
-      const pendingStatutory = pendingByEmployee.get(emp.id);
+      const calculatedLop =
+        lopDaysByEmployee.get(emp.id) ?? 0;
 
-      const employeeDaysInPeriod = calculateEmployeePayrollDays(
-        emp.joining_date,
-        emp.exit_date,
-        monthStart,
-        monthEnd
-      );
+      const empAdjustments = adjustments[emp.id];
+      const pendingStatutory =
+        pendingByEmployee.get(emp.id);
+
+      const calendarOptions =
+        attendanceReadiness.lopOptionsByEmployee.get(emp.id);
+
+      const employeeDaysInPeriod =
+        calculateEmployeePayrollDays(
+          emp.joining_date,
+          emp.exit_date,
+          monthStart,
+          monthEnd,
+          {
+            holidays: calendarOptions?.holidays ?? [],
+            workingSaturdays:
+              calendarOptions?.workingSaturdays ?? [],
+          }
+        );
 
       const row = calculateMasterPayrollRow(
         emp,
@@ -280,35 +370,118 @@ export async function POST(request: NextRequest) {
 
       calculatedRows.push(row);
 
-
-
-
-      if (row.recovered_statutory && row.recovered_statutory > 0) {
+      if (
+        row.recovered_statutory &&
+        row.recovered_statutory > 0
+      ) {
         employeesWithRecoveredStatutory.push(emp.id);
       }
 
       const earningsBreakup = [
-        { code: "BASIC", name: "Basic Salary", type: "earning", amount: row.basic },
-        { code: "HRA", name: "House Rent Allowance", type: "earning", amount: row.hra },
-        { code: "CONVEYANCE", name: "Conveyance Allowance", type: "earning", amount: row.conveyance },
-        { code: "MEDICAL", name: "Medical Allowance", type: "earning", amount: row.medical_allowance },
-        { code: "LTA", name: "Leave Travel Allowance", type: "earning", amount: row.leave_travel_allowance },
-        { code: "EMPLOYER_PF", name: "Employer PF", type: "earning", amount: row.employer_pf },
-        { code: "SPECIAL_ALLOWANCE", name: "Special Allowance", type: "earning", amount: row.special_allowance },
+        {
+          code: "BASIC",
+          name: "Basic Salary",
+          type: "earning",
+          amount: row.basic,
+        },
+        {
+          code: "HRA",
+          name: "House Rent Allowance",
+          type: "earning",
+          amount: row.hra,
+        },
+        {
+          code: "CONVEYANCE",
+          name: "Conveyance Allowance",
+          type: "earning",
+          amount: row.conveyance,
+        },
+        {
+          code: "MEDICAL",
+          name: "Medical Allowance",
+          type: "earning",
+          amount: row.medical_allowance,
+        },
+        {
+          code: "LTA",
+          name: "Leave Travel Allowance",
+          type: "earning",
+          amount: row.leave_travel_allowance,
+        },
+        {
+          code: "EMPLOYER_PF",
+          name: "Employer PF",
+          type: "earning",
+          amount: row.employer_pf,
+        },
+        {
+          code: "SPECIAL_ALLOWANCE",
+          name: "Special Allowance",
+          type: "earning",
+          amount: row.special_allowance,
+        },
         ...(row.arrears > 0
-          ? [{ code: "ARREARS", name: "Arrears of Salary", type: "earning", amount: row.arrears }]
+          ? [
+              {
+                code: "ARREARS",
+                name: "Arrears of Salary",
+                type: "earning",
+                amount: row.arrears,
+              },
+            ]
           : []),
         ...(row.incentive > 0
-          ? [{ code: "INCENTIVE", name: "Incentive", type: "earning", amount: row.incentive }]
+          ? [
+              {
+                code: "INCENTIVE",
+                name: "Incentive",
+                type: "earning",
+                amount: row.incentive,
+              },
+            ]
           : []),
       ];
 
       const deductionsBreakup = [
-        ...(row.pt > 0 ? [{ code: "PT", name: "Professional Tax", type: "deduction", amount: row.pt }] : []),
-        ...(row.epf > 0 ? [{ code: "PF", name: "EPF", type: "deduction", amount: row.epf }] : []),
-        ...(row.tds > 0 ? [{ code: "TDS", name: "TDS", type: "deduction", amount: row.tds }] : []),
+        ...(row.pt > 0
+          ? [
+              {
+                code: "PT",
+                name: "Professional Tax",
+                type: "deduction",
+                amount: row.pt,
+              },
+            ]
+          : []),
+        ...(row.epf > 0
+          ? [
+              {
+                code: "PF",
+                name: "EPF",
+                type: "deduction",
+                amount: row.epf,
+              },
+            ]
+          : []),
+        ...(row.tds > 0
+          ? [
+              {
+                code: "TDS",
+                name: "TDS",
+                type: "deduction",
+                amount: row.tds,
+              },
+            ]
+          : []),
         ...(row.advance > 0
-          ? [{ code: "ADVANCE", name: "Advance", type: "deduction", amount: row.advance }]
+          ? [
+              {
+                code: "ADVANCE",
+                name: "Advance",
+                type: "deduction",
+                amount: row.advance,
+              },
+            ]
           : []),
         ...(row.other_deduction > 0
           ? [
@@ -321,15 +494,29 @@ export async function POST(request: NextRequest) {
             ]
           : []),
         ...(row.remarks
-          ? [{ code: "REMARK", name: "Remarks", type: "remark", text: row.remarks }]
+          ? [
+              {
+                code: "REMARK",
+                name: "Remarks",
+                type: "remark",
+                text: row.remarks,
+              },
+            ]
           : []),
       ];
 
-      // If employee is 100% absent (pay_days === 0), record pending employee PF/ESI
-      // that company had to pay on their behalf to government
+      // If employee is 100% absent, record pending employee PF/ESI.
       const isAbsentMonth = row.pay_days === 0;
-      const pendingPfForAbsence = isAbsentMonth && emp.pf_eligible !== false ? row.epf : 0;
-      const pendingEsiForAbsence = isAbsentMonth && row.esic_emp > 0 ? row.esic_emp : 0;
+
+      const pendingPfForAbsence =
+        isAbsentMonth && emp.pf_eligible !== false
+          ? row.epf
+          : 0;
+
+      const pendingEsiForAbsence =
+        isAbsentMonth && row.esic_emp > 0
+          ? row.esic_emp
+          : 0;
 
       payslipUpserts.push({
         employee_id: emp.id,
@@ -340,9 +527,11 @@ export async function POST(request: NextRequest) {
         present_days: row.pay_days,
         paid_leaves: 0,
         lop_days: row.lop_days,
-        gross_salary: row.gross_salary + row.incentive + row.arrears,
+        gross_salary:
+          row.gross_salary + row.incentive + row.arrears,
         lop_deduction: row.loss_of_pay,
-        total_earnings: row.gross_salary + row.incentive + row.arrears,
+        total_earnings:
+          row.gross_salary + row.incentive + row.arrears,
         total_deductions: row.total_deductions,
         net_salary: row.net_payout,
         pf_pending_amount: pendingPfForAbsence,
@@ -351,53 +540,79 @@ export async function POST(request: NextRequest) {
         deductions_breakup: deductionsBreakup,
         payment_status: "processed",
         employer_pf: row.employer_pf,
-        gratuity_provision: Math.round(((row.basic * 15) / (26 * 12)) * 100) / 100,
+        gratuity_provision:
+          Math.round(
+            ((row.basic * 15) / (26 * 12)) * 100
+          ) / 100,
         incentive: row.incentive,
         bonus: 0,
         compensation: row.arrears,
       });
     }
 
-    // 5. Save into payslips (handle existing vs new without relying on DB unique constraints)
-    const savedPayslipIds: { id: string; employee_id: string }[] = [];
+    // 5. Save payslips.
+    const savedPayslipIds: {
+      id: string;
+      employee_id: string;
+    }[] = [];
 
-    const newRecords = payslipUpserts.filter((p) => !existingPayslipMap.has(p.employee_id));
+    const newRecords = payslipUpserts.filter(
+      (p) => !existingPayslipMap.has(p.employee_id)
+    );
+
     if (newRecords.length > 0) {
-      const { data: inserted, error: insertError } = await admin
-        .from("payslips")
-        .insert(newRecords)
-        .select("id, employee_id");
+      const { data: inserted, error: insertError } =
+        await admin
+          .from("payslips")
+          .insert(newRecords)
+          .select("id, employee_id");
 
       if (insertError) {
-        console.error("[Run All Payroll] Insert into payslips failed:", insertError);
+        console.error(
+          "[Run All Payroll] Insert into payslips failed:",
+          insertError
+        );
+
         return NextResponse.json(
-          { error: `Failed to save payslips: ${insertError.message}` },
+          {
+            error: `Failed to save payslips: ${insertError.message}`,
+          },
           { status: 500 }
         );
       }
+
       if (inserted) {
         savedPayslipIds.push(...inserted);
       }
     }
 
-    const updateRecords = payslipUpserts.filter((p) => existingPayslipMap.has(p.employee_id));
+    const updateRecords = payslipUpserts.filter(
+      (p) => existingPayslipMap.has(p.employee_id)
+    );
+
     for (const rec of updateRecords) {
-      const existingId = existingPayslipMap.get(rec.employee_id)!;
-      const { data: updated, error: updateError } = await admin
-        .from("payslips")
-        .update(rec)
-        .eq("id", existingId)
-        .select("id, employee_id")
-        .single();
+      const existingId =
+        existingPayslipMap.get(rec.employee_id)!;
+
+      const { data: updated, error: updateError } =
+        await admin
+          .from("payslips")
+          .update(rec)
+          .eq("id", existingId)
+          .select("id, employee_id")
+          .single();
 
       if (updateError) {
-        console.error(`[Run All Payroll] Update payslip for ${rec.employee_id} failed:`, updateError);
+        console.error(
+          `[Run All Payroll] Update payslip for ${rec.employee_id} failed:`,
+          updateError
+        );
       } else if (updated) {
         savedPayslipIds.push(updated);
       }
     }
 
-    // Clear previous pending statutory for employees who had it recovered
+    // Clear previous pending statutory for employees who had it recovered.
     if (employeesWithRecoveredStatutory.length > 0) {
       await admin
         .from("payslips")
@@ -410,8 +625,9 @@ export async function POST(request: NextRequest) {
         .eq("payroll_year", prevYear);
     }
 
-    // Assign saved payslip IDs back to rows
+    // Assign saved payslip IDs back to rows.
     const payslipIdMap = new Map<string, string>();
+
     for (const p of savedPayslipIds) {
       payslipIdMap.set(p.employee_id, p.id);
     }
@@ -421,7 +637,7 @@ export async function POST(request: NextRequest) {
       r.status = "processed";
     }
 
-    // 5. Send notifications to employees
+    // 6. Send notifications to employees.
     try {
       const notificationRows = employees.map((emp) => ({
         employee_id: emp.id,
@@ -431,9 +647,14 @@ export async function POST(request: NextRequest) {
         is_read: false,
       }));
 
-      await admin.from("notifications").insert(notificationRows);
+      await admin
+        .from("notifications")
+        .insert(notificationRows);
     } catch (notifErr) {
-      console.error("[Run All Payroll] Non-blocking notification error:", notifErr);
+      console.error(
+        "[Run All Payroll] Non-blocking notification error:",
+        notifErr
+      );
     }
 
     const totals = calculateRegisterTotals(calculatedRows);
@@ -453,6 +674,7 @@ export async function POST(request: NextRequest) {
     });
   } catch (error) {
     console.error("[Run All Payroll POST] Error:", error);
+
     return NextResponse.json(
       {
         error:

@@ -52,7 +52,9 @@ type Manager = {
   last_name: string | null;
 };
 
-type AdminClient = Awaited<ReturnType<typeof createAdminClient>>;
+type AdminClient = Awaited<
+  ReturnType<typeof createAdminClient>
+>;
 
 type ManagerContext = {
   admin: AdminClient;
@@ -88,7 +90,6 @@ function isRecord(
   );
 }
 
-// Normalize frontend status values into database report statuses.
 function normalizeAttendanceStatus(
   value: unknown
 ): AttendanceStatus | null {
@@ -175,7 +176,10 @@ async function getManagerContext(): Promise<
     .maybeSingle();
 
   if (profileError) {
-    console.error("Daily attendance profile error:", profileError);
+    console.error(
+      "Daily attendance profile error:",
+      profileError
+    );
 
     return {
       success: false,
@@ -199,7 +203,8 @@ async function getManagerContext(): Promise<
       response: jsonResponse(
         {
           success: false,
-          error: "Only reporting managers can access this page.",
+          error:
+            "Only reporting managers can access this page.",
         },
         403
       ),
@@ -242,7 +247,8 @@ async function getManagerContext(): Promise<
       response: jsonResponse(
         {
           success: false,
-          error: "You are not assigned as a reporting manager.",
+          error:
+            "You are not assigned as a reporting manager.",
         },
         403
       ),
@@ -304,7 +310,8 @@ export async function GET(request: NextRequest) {
       return jsonResponse(
         {
           success: false,
-          error: "Unable to retrieve the daily attendance report.",
+          error:
+            "Unable to retrieve the daily attendance report.",
           debug: {
             message: reportError.message,
             code: reportError.code,
@@ -325,7 +332,8 @@ export async function GET(request: NextRequest) {
     return jsonResponse(
       {
         success: false,
-        error: "Something went wrong while retrieving the report.",
+        error:
+          "Something went wrong while retrieving the report.",
       },
       500
     );
@@ -371,6 +379,7 @@ export async function POST(request: NextRequest) {
     }
 
     const attendanceDate = getString(body.attendanceDate);
+
     const submittedEmployees: Record<string, unknown>[] = [];
 
     if (!isValidDate(attendanceDate)) {
@@ -424,12 +433,15 @@ export async function POST(request: NextRequest) {
       .eq("reporting_manager_id", manager.id);
 
     if (teamError) {
-      console.error("DAILY ATTENDANCE TEAM QUERY ERROR:", {
-        message: teamError.message,
-        code: teamError.code,
-        details: teamError.details,
-        hint: teamError.hint,
-      });
+      console.error(
+        "DAILY ATTENDANCE TEAM QUERY ERROR:",
+        {
+          message: teamError.message,
+          code: teamError.code,
+          details: teamError.details,
+          hint: teamError.hint,
+        }
+      );
 
       return jsonResponse(
         {
@@ -495,7 +507,8 @@ export async function POST(request: NextRequest) {
       return jsonResponse(
         {
           success: false,
-          error: "Some attendance records have missing employee IDs.",
+          error:
+            "Some attendance records have missing employee IDs.",
         },
         400
       );
@@ -507,7 +520,8 @@ export async function POST(request: NextRequest) {
       return jsonResponse(
         {
           success: false,
-          error: "Duplicate employee attendance records were submitted.",
+          error:
+            "Duplicate employee attendance records were submitted.",
         },
         400
       );
@@ -565,7 +579,9 @@ export async function POST(request: NextRequest) {
     const employeeDetails: EmployeeAttendance[] = [];
 
     for (const submitted of submittedEmployees) {
-      const employeeUuid = getString(submitted.employeeUuid);
+      const employeeUuid = getString(
+        submitted.employeeUuid
+      );
 
       const assignedEmployee =
         assignedEmployeeMap.get(employeeUuid);
@@ -578,7 +594,8 @@ export async function POST(request: NextRequest) {
 
       if (
         submitted.employeeId &&
-        employeeId !== String(assignedEmployee.employee_id ?? "")
+        employeeId !==
+          String(assignedEmployee.employee_id ?? "")
       ) {
         return jsonResponse(
           {
@@ -605,7 +622,6 @@ export async function POST(request: NextRequest) {
           ? 0
           : Number(submitted.hours);
 
-      // IMPORTANT: Normalize status before validation.
       const normalizedStatus = normalizeAttendanceStatus(
         submitted.status
       );
@@ -719,7 +735,8 @@ export async function POST(request: NextRequest) {
       return jsonResponse(
         {
           success: false,
-          error: "Unable to check the existing attendance report.",
+          error:
+            "Unable to check the existing attendance report.",
           debug: {
             message: existingError.message,
             code: existingError.code,
@@ -801,6 +818,34 @@ export async function POST(request: NextRequest) {
         },
         500
       );
+    }
+
+    // --------------------------------------------------
+    // RESTORE LEAVE FOR EMPLOYEES MARKED PRESENT
+    // --------------------------------------------------
+
+    for (const detail of employeeDetails) {
+      if (
+        !detail.employeeUuid ||
+        detail.status !== "Present"
+      ) {
+        continue;
+      }
+
+      const { error: restorationError } = await admin.rpc(
+        "restore_leave_for_attendance_date",
+        {
+          p_employee_id: detail.employeeUuid,
+          p_attendance_date: attendanceDate,
+        }
+      );
+
+      if (restorationError) {
+        console.error(
+          `Leave restoration failed for employee ${detail.employeeUuid}:`,
+          restorationError
+        );
+      }
     }
 
     // --------------------------------------------------

@@ -548,6 +548,24 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // Check leave restoration when HR confirms the employee is Present.
+    if (status === "present") {
+      const { error: restorationError } = await admin.rpc(
+        "restore_leave_for_attendance_date",
+        {
+          p_employee_id: employeeId,
+          p_attendance_date: attendanceDate,
+        }
+      );
+
+      if (restorationError) {
+        console.error(
+          "Leave restoration check failed after HR decision:",
+          restorationError
+        );
+      }
+    }
+
     return NextResponse.json({
       success: true,
       message: "HR attendance decision saved successfully.",

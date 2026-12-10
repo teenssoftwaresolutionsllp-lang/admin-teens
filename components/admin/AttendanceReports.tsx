@@ -8,6 +8,7 @@ import type {
   HolidayCalendar,
 } from "@/lib/types";
 
+
 type ApprovedLeave = {
   id: string;
   employee_id: string;
@@ -16,7 +17,10 @@ type ApprovedLeave = {
   total_days: number;
   is_half_day: boolean;
   leave_duration: "first_half" | "second_half" | null;
-  leave_type: { id: string; name: string; code: string }[] | null;
+  leave_type:
+    | { id: string; name: string; code: string }
+    | { id: string; name: string; code: string }[]
+    | null;
 };
 
 type AttendanceSetting = {
@@ -112,12 +116,17 @@ function monthDates(month: string) {
 }
 
 function getLeaveType(leave: ApprovedLeave) {
-  return leave.leave_type?.[0]?.code?.toUpperCase() ?? "";
+  const leaveType = Array.isArray(leave.leave_type)
+    ? leave.leave_type[0]
+    : leave.leave_type;
+
+  return String(leaveType?.code ?? "").trim().toUpperCase();
 }
 
 function isEligibleLeaveType(leave: ApprovedLeave) {
   return ["CL", "SL", "ML", "PL"].includes(getLeaveType(leave));
 }
+
 
 
 function getEmployeeCalendarId(
@@ -892,7 +901,7 @@ export default function AttendanceReports({
     }
   };
 
-  const summaryColumnWidth = 64;
+  // const summaryColumnWidth = 64;
 
 
   const summaryColumns = [
