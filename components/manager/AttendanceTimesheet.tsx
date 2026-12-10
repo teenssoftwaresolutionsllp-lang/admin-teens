@@ -754,40 +754,62 @@ function getTimesheetStatus(item: Attendance) {
 
 
 
- const getDailyReportStatus = useCallback(
+const getDailyReportStatus = useCallback(
   (item: Attendance): DailyStatus => {
     const status = String(item.status || "")
       .toLowerCase()
       .replace(/[_-]/g, " ")
       .trim();
 
-    if (status === "on leave" || status === "leave") {
-      return "On Leave";
+    const workMode = String(item.workMode || "")
+      .toLowerCase()
+      .trim();
+
+    const hasCheckIn = hasTime(item.checkIn);
+    const hasCheckOut = hasTime(item.checkOut);
+    const hasTimesheet = getSubmittedTimesheets(item).length > 0;
+
+    // Approved leave
+    if (
+      item.leaveApproved ||
+      status === "on leave" ||
+      status === "leave"
+    ) {
+      if (!hasCheckIn) {
+        return "On Leave";
+      }
     }
 
-    if (status === "absent") {
+    // Explicit absent status
+    if (status === "absent" && !hasCheckIn) {
       return "Absent";
     }
 
-    if (status === "wfh" || status === "work from home") {
-      return "WFH";
-    }
+    // Employee has completed attendance and submitted timesheet
+    if (hasCheckIn && hasCheckOut && hasTimesheet) {
+      if (
+        workMode === "wfh" ||
+        workMode.includes("work from home") ||
+        status === "wfh" ||
+        status === "work from home"
+      ) {
+        return "WFH";
+      }
 
-    if (status === "present") {
       return "Present";
     }
 
-    if (status === "pending") {
-      return "Pending";
+    // Employee has not checked in
+    if (!hasCheckIn) {
+      return status === "not checked in"
+        ? "Not Checked In"
+        : "Pending";
     }
 
-    if (status === "not checked in") {
-      return "Not Checked In";
-    }
-
+    // Login, logout or timesheet is incomplete
     return "Pending";
   },
-  []
+  [getSubmittedTimesheets]
 );
 
 

@@ -1,3 +1,4 @@
+
 import { NextRequest, NextResponse } from "next/server";
 import {
   createClient,
@@ -87,16 +88,41 @@ function isRecord(
   );
 }
 
-function isAttendanceStatus(
+// Normalize frontend status values into database report statuses.
+function normalizeAttendanceStatus(
   value: unknown
-): value is AttendanceStatus {
-  return (
-    value === "Present" ||
-    value === "Absent" ||
-    value === "WFH" ||
-    value === "On Leave" ||
-    value === "Pending"
-  );
+): AttendanceStatus | null {
+  const status = String(value ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ");
+
+  switch (status) {
+    case "present":
+      return "Present";
+
+    case "absent":
+      return "Absent";
+
+    case "wfh":
+    case "work from home":
+    case "working from home":
+      return "WFH";
+
+    case "on leave":
+    case "leave":
+      return "On Leave";
+
+    case "pending":
+    case "not checked in":
+    case "not submitted":
+    case "not marked":
+      return "Pending";
+
+    default:
+      return null;
+  }
 }
 
 function isValidDate(value: string): boolean {
@@ -189,7 +215,10 @@ async function getManagerContext(): Promise<
     .maybeSingle();
 
   if (managerError) {
-    console.error("Daily attendance manager lookup error:", managerError);
+    console.error(
+      "Daily attendance manager lookup error:",
+      managerError
+    );
 
     return {
       success: false,
@@ -267,7 +296,10 @@ export async function GET(request: NextRequest) {
       .maybeSingle();
 
     if (reportError) {
-      console.error("Daily attendance report fetch error:", reportError);
+      console.error(
+        "Daily attendance report fetch error:",
+        reportError
+      );
 
       return jsonResponse(
         {
@@ -382,8 +414,6 @@ export async function POST(request: NextRequest) {
 
     // --------------------------------------------------
     // GET MANAGER TEAM
-    // Include serving notice-period employees, except those
-    // whose early release has taken effect for this date.
     // --------------------------------------------------
 
     const { data: team, error: teamError } = await admin
@@ -421,8 +451,10 @@ export async function POST(request: NextRequest) {
     )
       .filter((employee) => {
         const status = normalizeEmployeeStatus(employee.status);
+
         const isEligibleStatus =
           status === "active" || status === "on_notice";
+
         const earlyReleaseEffective = Boolean(
           employee.early_release_date &&
             employee.early_release_date <= attendanceDate
@@ -534,7 +566,9 @@ export async function POST(request: NextRequest) {
 
     for (const submitted of submittedEmployees) {
       const employeeUuid = getString(submitted.employeeUuid);
-      const assignedEmployee = assignedEmployeeMap.get(employeeUuid);
+
+      const assignedEmployee =
+        assignedEmployeeMap.get(employeeUuid);
 
       if (!assignedEmployee) {
         continue;
@@ -557,14 +591,12 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const employeeName =
-        [
-          assignedEmployee.first_name,
-          assignedEmployee.last_name,
-        ]
-          .filter(Boolean)
-          .join(" ") ||
-        "Employee";
+      const employeeName = [
+        assignedEmployee.first_name,
+        assignedEmployee.last_name,
+      ]
+        .filter(Boolean)
+        .join(" ") || "Employee";
 
       const hours =
         submitted.hours === undefined ||
@@ -573,11 +605,26 @@ export async function POST(request: NextRequest) {
           ? 0
           : Number(submitted.hours);
 
-      if (!isAttendanceStatus(submitted.status)) {
+      // IMPORTANT: Normalize status before validation.
+      const normalizedStatus = normalizeAttendanceStatus(
+        submitted.status
+      );
+
+      if (!normalizedStatus) {
         return jsonResponse(
           {
             success: false,
-            error: `Invalid attendance status for employee ${assignedEmployee.employee_id ?? employeeUuid}.`,
+            error: `Invalid attendance status for employee ${
+              assignedEmployee.employee_id ?? employeeUuid
+            }.`,
+            receivedStatus: submitted.status ?? null,
+            acceptedStatuses: [
+              "Present",
+              "Absent",
+              "WFH",
+              "On Leave",
+              "Pending",
+            ],
           },
           400
         );
@@ -591,7 +638,9 @@ export async function POST(request: NextRequest) {
         return jsonResponse(
           {
             success: false,
-            error: `Invalid working hours for employee ${assignedEmployee.employee_id ?? employeeUuid}.`,
+            error: `Invalid working hours for employee ${
+              assignedEmployee.employee_id ?? employeeUuid
+            }.`,
           },
           400
         );
@@ -607,7 +656,7 @@ export async function POST(request: NextRequest) {
         checkOut: getString(submitted.checkOut),
         hours,
         workMode: getString(submitted.workMode),
-        status: submitted.status,
+        status: normalizedStatus,
         remarks: getString(submitted.remarks),
       });
     }
@@ -647,6 +696,10 @@ export async function POST(request: NextRequest) {
       (employee) => employee.status === "On Leave"
     ).length;
 
+    // --------------------------------------------------
+    // CHECK EXISTING REPORT
+    // --------------------------------------------------
+
     const {
       data: existingReport,
       error: existingError,
@@ -675,6 +728,10 @@ export async function POST(request: NextRequest) {
         500
       );
     }
+
+    // --------------------------------------------------
+    // SAVE REPORT
+    // --------------------------------------------------
 
     const now = new Date().toISOString();
 
@@ -780,7 +837,10 @@ export async function POST(request: NextRequest) {
     // --------------------------------------------------
 
     const managerName =
-      [manager.first_name, manager.last_name]
+      [
+        manager.first_name,
+        manager.last_name,
+      ]
         .filter(Boolean)
         .join(" ") || "Reporting Manager";
 
@@ -835,7 +895,9 @@ export async function POST(request: NextRequest) {
       },
       notificationSent,
       ...(notificationSent
-        ? { notificationsSent: notificationRows.length }
+        ? {
+            notificationsSent: notificationRows.length,
+          }
         : {
             notificationWarning:
               "Report saved, but HR notifications could not be sent.",

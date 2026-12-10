@@ -1,3 +1,4 @@
+
 "use client";
 
 import Image from "next/image";
@@ -21,7 +22,7 @@ import {
   Clock,
   Database,
   FileText,
-  FileUserIcon,
+  FileUser,
   Globe,
   LayoutDashboard,
   ListChecks,
@@ -51,11 +52,13 @@ interface SidebarProps {
   currentPath?: string;
   avatarUrl?: string | null;
   designation?: string | null;
+  restrictedResignedAccess?: boolean;
 }
 
 export default function Sidebar({
   role,
   designation,
+  restrictedResignedAccess = false,
 }: SidebarProps) {
   const pathname = usePathname();
   const router = useAppRouter();
@@ -70,7 +73,7 @@ export default function Sidebar({
     "Attendance & Shifts",
   ]);
 
-  // Read saved sidebar state only after the component mounts.
+  // Restore saved sidebar state after mounting.
   useEffect(() => {
     try {
       const savedState =
@@ -108,6 +111,7 @@ export default function Sidebar({
     );
   };
 
+  // Logout remains available for all employees.
   const handleLogout = async () => {
     try {
       const response = await fetch("/api/auth/logout", {
@@ -151,7 +155,7 @@ export default function Sidebar({
     {
       name: "Offers & Pre-Onboarding",
       href: "/dashboard/joining",
-      icon: FileUserIcon,
+      icon: FileUser,
       roles: ["hr"],
     },
 
@@ -195,45 +199,9 @@ export default function Sidebar({
           icon: UserPlus,
           roles: ["ceo", "hr"],
         },
-        // {
-        //   name: "Terminated",
-        //   href: "/dashboard/employees?status=terminated",
-        //   icon: UserX,
-        //   roles: ["ceo", "hr"],
-        // },
-        // {
-        //   name: "Layoff",
-        //   href: "/dashboard/employees?status=laid_off",
-        //   icon: UserMinus,
-        //   roles: ["ceo", "hr"],
-        // },
-        // {
-        //   name: "Resignation",
-        //   icon: CalendarClock,
-        //   roles: ["ceo", "hr"],
-        //   children: [
-        //     {
-        //       name: "On Notice",
-        //       href: "/dashboard/employees?status=resigned&notice=notice_period",
-        //       icon: Clock,
-        //       roles: ["ceo", "hr"],
-        //     },
-        //     {
-        //       name: "Notice Completed",
-        //       href: "/dashboard/employees?status=resigned&notice=notice_completed",
-        //       icon: CalendarCheck,
-        //       roles: ["ceo", "hr"],
-        //     },
-        //     {
-        //       name: "Early Released",
-        //       href: "/dashboard/employees?status=resigned&notice=early_release",
-        //       icon: UserMinus,
-        //       roles: ["ceo", "hr"],
-        //     },
-        //   ],
-        // },
       ],
     },
+
     {
       name: "Approval Hub",
       icon: CheckSquare,
@@ -302,7 +270,10 @@ export default function Sidebar({
     },
 
     {
-      name: role === "hr" ? "Events & Holiday Calendar" : "Projects & Calendars",
+      name:
+        role === "hr"
+          ? "Events & Holiday Calendar"
+          : "Projects & Calendars",
       href: "/dashboard/projects",
       icon: role === "hr" ? CalendarDays : Globe,
       roles: ["ceo", "hr"],
@@ -330,24 +301,21 @@ export default function Sidebar({
     {
       name: "Dashboard",
       href: "/portal",
-      icon: UserCheck,
+      icon: LayoutDashboard,
       roles: ["employee"],
     },
-
     {
       name: "My Profile",
       href: "/portal/profile",
       icon: UserCheck,
       roles: ["employee"],
     },
-
     {
       name: "Attendance",
       href: "/portal/attendance",
       icon: Clock,
       roles: ["employee"],
     },
-
     {
       name: "Timesheet",
       href: "/portal/timesheet",
@@ -372,50 +340,36 @@ export default function Sidebar({
       icon: CalendarDays,
       roles: ["employee"],
     },
-
-    // {
-    //   name: "Apply Leave",
-    //   href: "/portal/leaves?view=apply",
-    //   icon: CalendarDays,
-    //   roles: ["employee"],
-    // },
-
-    // Employee Events page
     {
       name: "Events",
       href: "/portal/event",
       icon: CalendarHeart,
       roles: ["employee"],
     },
-
     {
       name: "Compensations",
       href: "/portal/payslips",
       icon: FileText,
       roles: ["employee"],
     },
-
     {
       name: "Rewards & Recognition",
       href: "/portal/rewards",
       icon: Award,
       roles: ["employee"],
     },
-
     {
       name: "LMS",
       href: "/portal/lms",
       icon: UserCheck,
       roles: ["employee"],
     },
-
     {
       name: "Policies",
       href: "/portal/policies",
-      icon: UserCheck,
+      icon: ShieldCheck,
       roles: ["employee"],
     },
-
     {
       name: "My Resignation",
       href: "/portal/resignation",
@@ -432,7 +386,19 @@ export default function Sidebar({
     role === "employee"
       ? employeeNavItems
       : adminNavItems
-  ).filter((item) => item.roles.includes(role));
+  )
+    .filter((item) => item.roles.includes(role))
+    .filter((item) => {
+      // Resigned employee: only Profile and Compensations.
+      if (role === "employee" && restrictedResignedAccess) {
+        return [
+          "My Profile",
+          "Compensations",
+        ].includes(item.name);
+      }
+
+      return true;
+    });
 
   // ==========================================
   // ACTIVE ROUTE CHECK
@@ -621,14 +587,12 @@ export default function Sidebar({
         </div>
       </div>
 
-      {/* SIDEBAR FOOTER */}
+      {/* SIDEBAR FOOTER - ALWAYS VISIBLE */}
 
       <div className="border-t border-slate-800 p-3">
         <div
           className={`flex items-center ${
-            isCollapsed
-              ? "flex-col gap-2"
-              : "gap-2"
+            isCollapsed ? "flex-col gap-2" : "gap-2"
           }`}
         >
           <button
