@@ -495,7 +495,7 @@ export default function EmployeePayslipsView({
                       Number(selectedPayslip.present_days || 0) +
                       Number(selectedPayslip.paid_leaves || 0)
                     }
-                    paidLeaves={selectedPayslip.paid_leaves}
+                    // pendingDays={Number(selectedPayslip.pending_days || 0)}
                     lopDays={selectedPayslip.lop_days}
                     grossSalaryBeforeLOP={grossEarnings}
                     grossDeductions={grossDeductions}

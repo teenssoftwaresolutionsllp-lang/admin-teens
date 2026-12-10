@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient, createAdminClient } from '@/lib/supabase-server';
-import { DataStore } from '@/lib/data-store';
+import { getPendingFinalAttendanceForPayroll } from '@/lib/payroll/attendance-readiness';
 import {
   calculateMasterPayrollRow,
   calculateEmployeeLopDays,
@@ -200,17 +200,48 @@ export async function POST(request: Request) {
     const monthStart = `${payrollYear}-${String(payrollMonth).padStart(2, "0")}-01`;
     const monthEnd = `${payrollYear}-${String(payrollMonth).padStart(2, "0")}-${String(daysInMonth).padStart(2, "0")}`;
 
-    // =========================================================
-    // FETCH ATTENDANCE LOGS & APPROVED LEAVES (LOP RULES)
-    // =========================================================
-    const { data: attendanceLogs } = await admin
-      .from("attendance_logs")
-      .select("employee_id, attendance_date, status")
-      .eq("employee_id", employeeId)
-      .gte("attendance_date", monthStart)
-      .lte("attendance_date", monthEnd);
 
-    const { data: leaveRequests } = await admin
+    // =========================================================
+    // BLOCK PAYROLL IF FINAL ATTENDANCE IS PENDING
+    // Must run before any payslip insert, update, or deletion.
+    // =========================================================
+
+    const attendanceReadiness =
+      await getPendingFinalAttendanceForPayroll({
+        employees: [
+          {
+            id: employee.id,
+            employee_id: employee.employee_id,
+            first_name: employee.first_name,
+            last_name: employee.last_name,
+            joining_date: employee.joining_date,
+            exit_date: employee.exit_date,
+            project_id: employee.project_id,
+          },
+        ],
+        monthStart,
+        monthEnd,
+      });
+
+    if (attendanceReadiness.pendingCount > 0) {
+      return NextResponse.json(
+        {
+          error:
+            "Payroll is blocked because this employee has pending final attendance. Please ask the reporting manager to submit attendance.",
+          code: "ATTENDANCE_PENDING",
+          pendingCount: attendanceReadiness.pendingCount,
+          pendingAttendance:
+            attendanceReadiness.pendingAttendance,
+        },
+        { status: 409 }
+      );
+    }
+
+        // =========================================================
+    // FETCH APPROVED LEAVES & CALCULATE FINAL-ATTENDANCE LOP
+    // =========================================================
+
+    const { data: leaveRequests, error: leaveError } = await admin
       .from("leave_requests")
       .select(`
         id,
@@ -227,31 +258,33 @@ export async function POST(request: Request) {
       .lte("start_date", monthEnd)
       .gte("end_date", monthStart);
 
-    // Fetch holidays & working Saturdays
-    const { data: holidays } = await admin
-      .from("holidays")
-      .select("holiday_date, is_working_day, is_optional")
-      .gte("holiday_date", monthStart)
-      .lte("holiday_date", monthEnd);
+    if (leaveError) {
+      throw new Error(
+        `Could not load approved leave requests: ${leaveError.message}`
+      );
+    }
 
-    const workingSaturdays = await DataStore.getWorkingSaturdays(payrollYear, payrollMonth);
+    const safeAttendanceLogs =
+      attendanceReadiness.finalAttendanceLogs as RawAttendanceLog[];
 
-    // Calculate LOP using master business rules:
-    // 1. Absent: Counts as LOP (+1.0 LOP per day) if not covered by approved paid leave.
-    // 2. Half day: NO LOP (0 LOP).
-    // 3. Approved leave: Paid leave (SL/CL is_paid=true) -> NO LOP. LOP/unpaid leave -> Counts as LOP.
-    // 4. Full month absence: 0 present days & 0 paid leaves -> all calendar days count as LOP (0 pay days).
+    const safeLeaveRequests =
+      (leaveRequests ?? []) as RawLeaveRequest[];
+
+    const calendarOptions =
+      attendanceReadiness.lopOptionsByEmployee.get(employee.id);
+
     const calculatedLopDays = calculateEmployeeLopDays(
       employeeId,
-      (attendanceLogs ?? []) as RawAttendanceLog[],
-      (leaveRequests ?? []) as RawLeaveRequest[],
+      safeAttendanceLogs,
+      safeLeaveRequests,
       monthStart,
       monthEnd,
       {
         joiningDate: employee.joining_date,
         exitDate: employee.exit_date,
-        holidays: holidays ?? [],
-        workingSaturdays,
+        holidays: calendarOptions?.holidays ?? [],
+        workingSaturdays:
+          calendarOptions?.workingSaturdays ?? [],
       }
     );
 

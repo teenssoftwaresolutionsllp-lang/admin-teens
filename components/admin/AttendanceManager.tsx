@@ -134,9 +134,28 @@ function getFinalAttendanceStatus(
     | undefined,
   approvedLeave?: ApprovedLeaveForAttendance
 ): FinalAttendanceStatus {
-  // Approved leave takes priority over Pending/Absent. Keep half-day leave distinct.
+  // Approved leave handling
   if (approvedLeave) {
-    return approvedLeave.is_half_day ? "Half Day Leave" : "On Leave";
+    const systemStatus = log?.status?.toLowerCase();
+    const normalizedManagerStatus = managerStatus?.trim().toLowerCase();
+
+    // Both attendance sources confirm presence
+    if (
+      systemStatus === "present" &&
+      normalizedManagerStatus === "present"
+    ) {
+      return "Present";
+    }
+
+    // Attendance exists but both have not confirmed presence
+    if (log || normalizedManagerStatus) {
+      return "Pending";
+    }
+
+    // No attendance submitted
+    return approvedLeave.is_half_day
+      ? "Half Day Leave"
+      : "On Leave";
   }
 
   const normalizedManagerStatus = managerStatus

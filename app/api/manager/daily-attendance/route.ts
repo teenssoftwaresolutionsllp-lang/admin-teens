@@ -729,6 +729,31 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Check leave restoration for employees marked Present by the manager.
+    for (const detail of normalizedEmployees) {
+      if (
+        !detail.employeeUuid ||
+        String(detail.status ?? "").trim().toLowerCase() !== "present"
+      ) {
+        continue;
+      }
+
+      const { error: restorationError } = await admin.rpc(
+        "restore_leave_for_attendance_date",
+        {
+          p_employee_id: detail.employeeUuid,
+          p_attendance_date: attendanceDate,
+        }
+      );
+
+      if (restorationError) {
+        console.error(
+          `Leave restoration failed for employee ${detail.employeeUuid}:`,
+          restorationError
+        );
+      }
+    }
+
     // 11. Find HR and CEO recipients.
     const {
       data: hrUsers,

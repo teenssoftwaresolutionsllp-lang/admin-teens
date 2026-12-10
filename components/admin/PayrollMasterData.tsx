@@ -86,7 +86,9 @@ export const REGISTER_COLUMNS: ColumnDef[] = [
   { key: "special_allowance", label: "Special Allowance", currency: true },
   { key: "arrears", label: "Arrears", currency: true },
   { key: "working_days", label: "No. Of Days" },
-  { key: "pay_days", label: "Pay Days" },
+  { key: "pay_days", label: "Verified Pay Days" },
+  { key: "pending_days", label: "Pending" },
+  { key: "lop_days", label: "LOP Days" },
   { key: "gross_salary", label: "Gross Salary", currency: true },
   { key: "incentive", label: "Incentive", currency: true },
   { key: "loss_of_pay", label: "Loss of pay", currency: true },
@@ -1148,7 +1150,7 @@ export default function PayrollMasterData() {
                       <th
                         key={col.key}
                         className={`whitespace-nowrap border-r border-slate-300 px-3 py-3 ${
-                          col.currency || col.key === "pay_days" || col.key === "working_days"
+                          col.currency || col.key === "pay_days" || col.key === "working_days" || col.key === "pending_days"
                             ? "text-right"
                             : ""
                         } ${
@@ -1218,6 +1220,18 @@ export default function PayrollMasterData() {
                                   </span>
                                 )}
                               </div>
+                            );
+                          } else if (col.key === "pending_days") {
+                            cellContent = (
+                              <span
+                                className={`font-semibold font-mono ${
+                                  row.pending_days > 0
+                                    ? "text-amber-700"
+                                    : "text-slate-500"
+                                }`}
+                              >
+                                {row.pending_days}
+                              </span>
                             );
                           } else if (col.key === "loss_of_pay") {
                             cellContent =
@@ -1330,6 +1344,12 @@ export default function PayrollMasterData() {
                       </td>
                       <td className="border-r border-slate-300 px-3 py-3 text-right font-mono">
                         {totals.pay_days}
+                      </td>
+                      <td className="border-r border-slate-300 px-3 py-3 text-right font-mono text-amber-700">
+                        {totals.pending_days}
+                      </td>
+                      <td className="border-r border-slate-300 px-3 py-3 text-right font-mono">
+                        {totals.lop_days}
                       </td>
                       <td className="border-r border-slate-300 px-3 py-3 text-right font-mono text-indigo-950">
                         {formatRupee(totals.gross_salary)}
@@ -1844,6 +1864,7 @@ export default function PayrollMasterData() {
                   { key: "other", label: "Other Deduction", amount: payslipModalRow.other_deduction || 0 },
                 ]}
                 workingDays={payslipModalRow.working_days || 0}
+                pendingDays={payslipModalRow.pending_days || 0}
                 paidDays={payslipModalRow.pay_days || 0}
                 lopDays={payslipModalRow.lop_days || 0}
                 grossSalaryBeforeLOP={
