@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   LeaveType,
   LeaveRequest,
@@ -22,11 +22,22 @@ import {
 import Link from "next/link";
 import Image from "next/image";
 
+type LeaveAttendanceRestoration = {
+  id: string;
+  leave_request_id: string;
+  employee_id: string;
+  leave_type_id: string;
+  attendance_date: string;
+  restored_days: number | string;
+  balance_credited_at: string | null;
+};
+
 interface LeaveManagerProps {
   leaveTypes: LeaveType[];
   leaveRequests: LeaveRequest[];
   employees: Employee[];
   leaveBalances: EmployeeLeaveBalance[];
+  leaveRestorations: LeaveAttendanceRestoration[];
 }
 
 type EmployeeWithDetails = Employee & {
@@ -182,6 +193,7 @@ export default function LeaveManager({
   leaveRequests,
   employees,
   leaveBalances,
+  leaveRestorations,
 }: LeaveManagerProps) {
   const [types, setTypes] = useState<LeaveType[]>(initialLeaveTypes);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -195,6 +207,9 @@ export default function LeaveManager({
     useState<Employee | null>(null);
 
   const [historyYear, setHistoryYear] = useState(currentYear);
+  const [historyFilter, setHistoryFilter] = useState<
+    "all" | "approved" | "pending" | "used" | "restored"
+  >("all");
 
   // ------------------------------------------
   // DEPARTMENT OPTIONS
@@ -216,6 +231,7 @@ export default function LeaveManager({
       name,
     })).sort((a, b) => a.name.localeCompare(b.name));
   }, [employees]);
+
 
   // ------------------------------------------
   // LEAVE POLICY ACTIONS
@@ -452,6 +468,7 @@ export default function LeaveManager({
   // INDIVIDUAL YEARLY HISTORY
   // ------------------------------------------
 
+
   const employeeHistory = useMemo(() => {
     if (!selectedEmployee) return [];
 
@@ -469,18 +486,49 @@ export default function LeaveManager({
           (type) => type.id === request.leave_type_id
         );
 
+        const yearDays = getYearLeaveDays(request, start, end);
+
+        const restoredDays = leaveRestorations
+          .filter(
+            (restoration) =>
+              restoration.leave_request_id === request.id &&
+              restoration.balance_credited_at != null &&
+              dateOnly(restoration.attendance_date) >= start &&
+              dateOnly(restoration.attendance_date) <= end
+          )
+          .reduce(
+            (total, restoration) =>
+              total + Number(restoration.restored_days ?? 0),
+            0
+          );
+
+        const netYearDays = Math.max(0, yearDays - restoredDays);
+
+        const isFullyRestored =
+          restoredDays > 0 &&
+          restoredDays >= yearDays - 0.0001;
+
         return {
           ...request,
           leaveName: leaveType?.name ?? "Unknown",
           leaveCode: leaveType?.code ?? "-",
           isPaid: leaveType?.is_paid ?? false,
-          yearDays: getYearLeaveDays(request, start, end),
+          yearDays,
+          restoredDays,
+          netYearDays,
+          isFullyRestored,
         };
       })
       .sort((a, b) =>
         dateOnly(b.start_date).localeCompare(dateOnly(a.start_date))
       );
-  }, [selectedEmployee, historyYear, leaveRequests, types]);
+  }, [
+    selectedEmployee,
+    historyYear,
+    leaveRequests,
+    leaveRestorations,
+    types,
+  ]);
 
   const historySummary = useMemo(() => {
     const approved = employeeHistory.filter(
@@ -494,11 +542,45 @@ export default function LeaveManager({
         (request) => request.status === "pending"
       ).length,
       days: approved.reduce(
-        (total, request) => total + request.yearDays,
+        (total, request) => total + request.netYearDays,
+        0
+      ),
+      restored: approved.reduce(
+        (total, request) => total + request.restoredDays,
         0
       ),
     };
   }, [employeeHistory]);
+
+  const filteredEmployeeHistory = useMemo(() => {
+    switch (historyFilter) {
+      case "approved":
+        return employeeHistory.filter(
+          (request) => request.status === "approved"
+        );
+
+      case "pending":
+        return employeeHistory.filter(
+          (request) => request.status === "pending"
+        );
+
+      case "used":
+        return employeeHistory.filter(
+          (request) =>
+            request.status === "approved" && request.netYearDays > 0
+        );
+
+      case "restored":
+        return employeeHistory.filter(
+          (request) =>
+            request.status === "approved" && request.restoredDays > 0
+        );
+
+      default:
+        return employeeHistory;
+    }
+  }, [employeeHistory, historyFilter]);
+
 
   const selectedEmail = selectedEmployee
     ? (selectedEmployee as EmployeeWithDetails).email
@@ -868,6 +950,7 @@ export default function LeaveManager({
                 type="text"
                 value={employeeSearch}
                 onChange={(e) => {
+                  setHistoryFilter("all");
                   setEmployeeSearch(e.target.value);
                   setSelectedEmployee(null);
                 }}
@@ -878,6 +961,7 @@ export default function LeaveManager({
                 <button
                   type="button"
                   onClick={() => {
+                    setHistoryFilter("all");
                     setEmployeeSearch("");
                     setSelectedEmployee(null);
                   }}
@@ -896,6 +980,7 @@ export default function LeaveManager({
                         type="button"
                         key={employee.id}
                         onClick={() => {
+                          setHistoryFilter("all");
                           setSelectedEmployee(employee);
                           setEmployeeSearch(`${employee.first_name} ${employee.last_name}`);
                         }}
@@ -956,7 +1041,7 @@ export default function LeaveManager({
                   </div>
                   <button
                     type="button"
-                    onClick={() => { setSelectedEmployee(null); setEmployeeSearch(""); }}
+                    onClick={() => { setHistoryFilter("all"); setSelectedEmployee(null); setEmployeeSearch(""); }}
                     className="text-[10px] font-bold text-slate-500 hover:text-rose-600 flex items-center gap-1 shrink-0"
                   >
                     <X className="w-3.5 h-3.5" /> Back to balances
@@ -984,7 +1069,7 @@ export default function LeaveManager({
                   </div>
                   <select
                     value={historyYear}
-                    onChange={(e) => setHistoryYear(Number(e.target.value))}
+                    onChange={(e) => { setHistoryYear(Number(e.target.value)); setHistoryFilter("all"); }}
                     className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs font-semibold outline-none focus:ring-2 focus:ring-indigo-500"
                   >
                     {Array.from({ length: 5 }, (_, index) => currentYear - index).map((year) => (
@@ -992,26 +1077,67 @@ export default function LeaveManager({
                     ))}
                   </select>
                 </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setHistoryFilter("all")}
+                    className={`text-left bg-slate-50 border rounded-xl p-2.5 ${
+                      historyFilter === "all" ? "ring-2 ring-slate-400 border-slate-400" : "border-slate-100"
+                    }`}
+                  >
+                    <p className="text-[9px] text-slate-600 font-semibold">Requests</p>
+                    <p className="text-xl font-bold text-slate-800 mt-1">{historySummary.requests}</p>
+                  </button>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  <div className="bg-slate-50 border border-slate-100 rounded-xl p-2.5">
-                    <p className="text-[9px] text-slate-500 font-semibold">Requests</p>
-                    <p className="text-xl font-bold text-slate-900 mt-1">{historySummary.requests}</p>
-                  </div>
-                  <div className="bg-emerald-50 border border-emerald-100 rounded-xl p-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setHistoryFilter("approved")}
+                    className={`text-left bg-emerald-50 border rounded-xl p-2.5 ${
+                      historyFilter === "approved" ? "ring-2 ring-emerald-400 border-emerald-400" : "border-emerald-100"
+                    }`}
+                  >
                     <p className="text-[9px] text-emerald-700 font-semibold">Approved</p>
                     <p className="text-xl font-bold text-emerald-800 mt-1">{historySummary.approved}</p>
-                  </div>
-                  <div className="bg-amber-50 border border-amber-100 rounded-xl p-2.5">
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setHistoryFilter("pending")}
+                    className={`text-left bg-amber-50 border rounded-xl p-2.5 ${
+                      historyFilter === "pending" ? "ring-2 ring-amber-400 border-amber-400" : "border-amber-100"
+                    }`}
+                  >
                     <p className="text-[9px] text-amber-700 font-semibold">Pending</p>
                     <p className="text-xl font-bold text-amber-800 mt-1">{historySummary.pending}</p>
-                  </div>
-                  <div className="bg-indigo-50 border border-indigo-100 rounded-xl p-2.5">
-                    <p className="text-[9px] text-indigo-700 font-semibold">Days Used</p>
-                    <p className="text-xl font-bold text-indigo-800 mt-1">{Number(historySummary.days.toFixed(2))}</p>
-                  </div>
-                </div>
+                  </button>
 
+                  <button
+                    type="button"
+                    onClick={() => setHistoryFilter("used")}
+                    className={`text-left bg-indigo-50 border rounded-xl p-2.5 ${
+                      historyFilter === "used" ? "ring-2 ring-indigo-400 border-indigo-400" : "border-indigo-100"
+                    }`}
+                  >
+                    <p className="text-[9px] text-indigo-700 font-semibold">Net Days Used</p>
+                    <p className="text-xl font-bold text-indigo-800 mt-1">
+                      {Number(historySummary.days.toFixed(2))}
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setHistoryFilter("restored")}
+                    className={`text-left bg-teal-50 border rounded-xl p-2.5 ${
+                      historyFilter === "restored" ? "ring-2 ring-teal-400 border-teal-400" : "border-teal-100"
+                    }`}
+                  >
+                    <p className="text-[9px] text-teal-700 font-semibold">Leave Restored</p>
+                    <p className="text-xl font-bold text-teal-800 mt-1">
+                      {Number(historySummary.restored.toFixed(2))}
+                    </p>
+                    <p className="text-[9px] text-teal-600 mt-1">Attendance Present</p>
+                  </button>
+                </div>
                 <div className="border border-slate-100 rounded-xl overflow-x-auto">
                   <div className="max-h-[300px] overflow-y-auto">
                     <table className="w-full text-left text-xs">
@@ -1024,9 +1150,9 @@ export default function LeaveManager({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {employeeHistory.length === 0 ? (
+                        {filteredEmployeeHistory.length === 0 ? (
                           <tr><td colSpan={4} className="py-8 text-center text-xs text-slate-400">No leave records found for {historyYear}.</td></tr>
-                        ) : employeeHistory.map((request) => (
+                        ) : filteredEmployeeHistory.map((request) => (
                           <tr key={request.id} className="hover:bg-slate-50">
                             <td className="px-3 py-2.5">
                               <p className="font-bold text-slate-800">{request.leaveCode}</p>
@@ -1036,9 +1162,34 @@ export default function LeaveManager({
                               {formatDate(request.start_date)}
                               <span className="block text-[9px] text-slate-400 mt-0.5">To {formatDate(request.end_date)}</span>
                             </td>
-                            <td className="px-3 py-2.5 font-bold text-slate-800">{request.yearDays}</td>
-                            <td className="px-3 py-2.5">
-                              <span className={`inline-flex px-2 py-1 rounded-full border text-[9px] font-bold capitalize ${statusClass(request.status)}`}>{request.status}</span>
+                            <td className="px-3 py-2.5 font-bold text-slate-800">
+                              <span>{Number(request.netYearDays.toFixed(2))}</span>
+
+                              {request.restoredDays > 0 && (
+                                <span className="block text-[9px] font-normal text-emerald-600 mt-0.5">
+                                  {Number(request.restoredDays.toFixed(2))} restored
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5">     
+                              <span
+                                className={`inline-flex px-2 py-1 rounded-full border text-[9px] font-bold ${
+                                  request.restoredDays > 0
+                                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                    : statusClass(request.status)
+                                }`}
+                                title={
+                                  request.restoredDays > 0
+                                    ? `${request.restoredDays} day(s) credited back because attendance was Present`
+                                    : request.status
+                                }
+                              >
+                                {request.isFullyRestored
+                                  ? "Restored – Attendance Present"
+                                  : request.restoredDays > 0
+                                    ? "Partially Restored – Attendance Present"
+                                    : request.status}
+                              </span>
                             </td>
                           </tr>
                         ))}
@@ -1068,7 +1219,7 @@ export default function LeaveManager({
                       return (
                         <tr
                           key={employee.id}
-                          onClick={() => { setSelectedEmployee(employee); setEmployeeSearch(`${employee.first_name} ${employee.last_name}`); }}
+                          onClick={() => { setHistoryFilter("all"); setSelectedEmployee(employee); setEmployeeSearch(`${employee.first_name} ${employee.last_name}`); }}
                           className="hover:bg-indigo-50 cursor-pointer transition-colors"
                           title="Click to view individual leave history"
                         >

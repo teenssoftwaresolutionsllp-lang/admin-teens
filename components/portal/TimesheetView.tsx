@@ -25,7 +25,7 @@ import {
 import type { Project } from "@/lib/types";
 
 type TimesheetStatus = "draft" | "submitted";
-type TimesheetViewMode = "week" | "month" | "list";
+type TimesheetViewMode = "day" | "week" | "month" | "list";
 type TimesheetTab = "mine" | "team";
 
 interface TimesheetEntry {
@@ -46,12 +46,14 @@ interface TimesheetApiResponse {
   success?: boolean;
   message?: string;
   error?: string;
+  submittedDates?: string[];
   timesheet?: {
     id?: string;
     status?: string;
     timesheet_data?: {
       entries?: unknown[];
-      comments?: Record<string, string>;
+      comments?: Record<string, string> | string;
+      submittedDates?: string[];
     };
   } | null;
 }
@@ -81,10 +83,7 @@ function addDays(dateString: string, amount: number) {
 function weekStart(dateString: string) {
   const date = new Date(`${dateString}T12:00:00`);
 
-  return addDays(
-    dateString,
-    -((date.getDay() + 6) % 7)
-  );
+  return addDays(dateString, -((date.getDay() + 6) % 7));
 }
 
 function dateLabel(
@@ -105,12 +104,7 @@ function datesInWeek(startDate: string) {
 
 function datesInMonth(month: string) {
   const [year, monthNumber] = month.split("-").map(Number);
-
-  const totalDays = new Date(
-    year,
-    monthNumber,
-    0
-  ).getDate();
+  const totalDays = new Date(year, monthNumber, 0).getDate();
 
   return Array.from({ length: totalDays }, (_, index) => {
     return `${month}-${pad(index + 1)}`;
@@ -121,54 +115,90 @@ function hoursForDate(entry: TimesheetEntry, date: string) {
   return entry.hours[date] || 0;
 }
 
-function isTimesheetEntry(
-  value: unknown
-): value is TimesheetEntry {
+function normalizeTimesheetEntry(
+  value: unknown,
+  index: number
+): TimesheetEntry | null {
   if (!value || typeof value !== "object") {
-    return false;
+    return null;
   }
 
-  const entry = value as Partial<TimesheetEntry>;
+  const entry = value as Record<string, unknown>;
 
-  const hoursAreValid =
-    Boolean(entry.hours) &&
+  const rawHours =
+    entry.hours &&
     typeof entry.hours === "object" &&
-    Object.entries(entry.hours).every(
-      ([date, hours]) =>
-        /^\d{4}-\d{2}-\d{2}$/.test(date) &&
-        typeof hours === "number" &&
-        Number.isFinite(hours) &&
-        hours >= 0 &&
-        hours <= 24
-    );
+    !Array.isArray(entry.hours)
+      ? (entry.hours as Record<string, unknown>)
+      : {};
 
-  const statusesAreValid =
-    Boolean(entry.statusByWeek) &&
+  const hours: Record<string, number> = {};
+
+  Object.entries(rawHours).forEach(([date, value]) => {
+    if (
+      /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+      typeof value === "number" &&
+      Number.isFinite(value) &&
+      value >= 0 &&
+      value <= 24
+    ) {
+      hours[date] = value;
+    }
+  });
+
+  const rawStatuses =
+    entry.statusByWeek &&
     typeof entry.statusByWeek === "object" &&
-    Object.values(entry.statusByWeek).every(
-      (status) =>
-        status === "draft" ||
-        status === "submitted"
-    );
+    !Array.isArray(entry.statusByWeek)
+      ? (entry.statusByWeek as Record<string, unknown>)
+      : {};
 
-  return (
-    typeof entry.id === "string" &&
-    typeof entry.task === "string" &&
-    typeof entry.projectId === "string" &&
-    typeof entry.billable === "boolean" &&
-    hoursAreValid &&
-    statusesAreValid
-  );
+  const statusByWeek: Record<string, TimesheetStatus> = {};
+
+  Object.entries(rawStatuses).forEach(([week, status]) => {
+    if (status === "draft" || status === "submitted") {
+      statusByWeek[week] = status;
+    }
+  });
+
+  const task =
+    typeof entry.task === "string"
+      ? entry.task
+      : typeof entry.description === "string"
+        ? entry.description
+        : "";
+
+  const projectId =
+    typeof entry.projectId === "string" ||
+    typeof entry.projectId === "number"
+      ? String(entry.projectId)
+      : typeof entry.project === "string"
+        ? entry.project
+        : typeof entry.projectName === "string"
+          ? `${CUSTOM_PROJECT_PREFIX}${entry.projectName}`
+          : "";
+
+  return {
+    id:
+      entry.id !== undefined && entry.id !== null
+        ? String(entry.id)
+        : `entry-${index}`,
+    task,
+    projectId,
+    billable:
+      typeof entry.billable === "boolean"
+        ? entry.billable
+        : false,
+    hours,
+    statusByWeek,
+  };
 }
 
 function formatHours(hours: number) {
   return `${hours.toFixed(1)} hrs`;
 }
 
-function getProjectName(
-  projectId: string,
-  projects: Project[]
-) {
+function getProjectName(projectId: string, projects: Project[]) {
   if (projectId.startsWith(CUSTOM_PROJECT_PREFIX)) {
     return projectId.slice(CUSTOM_PROJECT_PREFIX.length);
   }
@@ -179,13 +209,10 @@ function getProjectName(
   );
 }
 
-// Safely parse API responses.
-// This also gives a useful error when Next.js returns an HTML page.
 async function readApiResponse(
   response: Response
 ): Promise<TimesheetApiResponse> {
-  const contentType =
-    response.headers.get("content-type") || "";
+  const contentType = response.headers.get("content-type") || "";
 
   if (!contentType.includes("application/json")) {
     const responseText = await response.text();
@@ -206,66 +233,78 @@ export default function TimesheetView({
   projects,
 }: TimesheetViewProps) {
   const today = new Date();
+  const todayString = localDateString(today);
 
-  const [month, setMonth] = useState(
-    monthString(today)
-  );
-
+  const [month, setMonth] = useState(monthString(today));
+  const [selectedDate, setSelectedDate] = useState(todayString);
   const [selectedWeek, setSelectedWeek] = useState(
-    weekStart(localDateString(today))
+    weekStart(todayString)
   );
 
   const [entries, setEntries] = useState<TimesheetEntry[]>([]);
+  const [comments, setComments] = useState<Record<string, string>>({});
+  const [submittedDates, setSubmittedDates] = useState<string[]>([]);
 
-  const [comments, setComments] = useState<
-    Record<string, string>
-  >({});
-
-  const [activeTab, setActiveTab] =
-    useState<TimesheetTab>("mine");
-
-  const [viewMode, setViewMode] =
-    useState<TimesheetViewMode>("week");
+  const [activeTab, setActiveTab] = useState<TimesheetTab>("mine");
+  const [viewMode, setViewMode] = useState<TimesheetViewMode>("week");
 
   const [projectFilter, setProjectFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
-
   const [appliedProjectFilter, setAppliedProjectFilter] =
     useState("all");
-
   const [appliedStatusFilter, setAppliedStatusFilter] =
     useState("all");
 
   const [isAddingEntry, setIsAddingEntry] = useState(false);
-
   const [newTask, setNewTask] = useState("");
-
   const [newProjectName, setNewProjectName] = useState(
     projects[0]?.name || ""
   );
-
-  const [newEntryBillable, setNewEntryBillable] =
-    useState(true);
+  const [newEntryBillable, setNewEntryBillable] = useState(true);
 
   const [notice, setNotice] = useState("");
   const [storageError, setStorageError] = useState("");
 
   const [hasLoaded, setHasLoaded] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
-  const [isSubmitted, setIsSubmitted] = useState(false);
 
   const weekDates = useMemo(
     () => datesInWeek(selectedWeek),
     [selectedWeek]
   );
 
-  const visibleDates =
-    viewMode === "month"
-      ? datesInMonth(month)
-      : weekDates;
+  const visibleDates = useMemo(() => {
+    if (viewMode === "day") return [selectedDate];
+    if (viewMode === "month") return datesInMonth(month);
+    return weekDates;
+  }, [viewMode, selectedDate, month, weekDates]);
+
+  // Calculate submission status separately for each date.
+  const isSelectedDateSubmitted =
+    submittedDates.includes(selectedDate);
+
+  const isWeekFullySubmitted = weekDates.every((date) =>
+    submittedDates.includes(date)
+  );
+
+  const isVisiblePeriodFullySubmitted =
+    visibleDates.length > 0 &&
+    visibleDates.every((date) =>
+      submittedDates.includes(date)
+    );
+
+  const isCurrentPeriodSubmitted =
+    viewMode === "day"
+      ? isSelectedDateSubmitted
+      : viewMode === "week"
+        ? isWeekFullySubmitted
+        : isVisiblePeriodFullySubmitted;
+
+  const activeCommentKey =
+    viewMode === "day" ? selectedDate : selectedWeek;
 
   // =====================================================
-  // LOAD TIMESHEET FROM SUPABASE
+  // LOAD TIMESHEET FROM DATABASE
   // =====================================================
 
   useEffect(() => {
@@ -275,7 +314,6 @@ export default function TimesheetView({
       setHasLoaded(false);
       setStorageError("");
       setNotice("");
-      setIsSubmitted(false);
 
       try {
         const response = await fetch(
@@ -300,50 +338,72 @@ export default function TimesheetView({
 
         if (cancelled) return;
 
-        const databaseStatus =
-          result.timesheet?.status;
-
-        const savedData =
-          result.timesheet?.timesheet_data;
+        const databaseStatus = result.timesheet?.status;
+        const savedData = result.timesheet?.timesheet_data;
 
         const savedComments =
           savedData?.comments &&
-          typeof savedData.comments === "object"
+          typeof savedData.comments === "object" &&
+          !Array.isArray(savedData.comments)
             ? savedData.comments
             : {};
 
-        const weekStatus: TimesheetStatus =
-          databaseStatus === "submitted"
-            ? "submitted"
-            : "draft";
-
-        const savedEntries = Array.isArray(
-          savedData?.entries
+        let savedSubmittedDates = Array.isArray(
+          result.submittedDates
         )
+          ? result.submittedDates
+          : Array.isArray(savedData?.submittedDates)
+            ? savedData.submittedDates
+            : [];
+
+        savedSubmittedDates = savedSubmittedDates.filter(
+          (date): date is string =>
+            typeof date === "string" &&
+            /^\d{4}-\d{2}-\d{2}$/.test(date)
+        );
+
+        // Support older weekly submissions.
+        if (
+          databaseStatus === "submitted" &&
+          savedSubmittedDates.length === 0
+        ) {
+          savedSubmittedDates = [...weekDates];
+        }
+
+        setSubmittedDates((current) => {
+          const datesFromOtherWeeks = current.filter(
+            (date) => !weekDates.includes(date)
+          );
+
+          return Array.from(
+            new Set([
+              ...datesFromOtherWeeks,
+              ...savedSubmittedDates,
+            ])
+          );
+        });
+
+        const savedEntries = Array.isArray(savedData?.entries)
           ? savedData.entries
-              .filter(isTimesheetEntry)
-              .map((entry) => ({
-                ...entry,
-                statusByWeek: {
-                  ...entry.statusByWeek,
-                  [selectedWeek]: weekStatus,
-                },
-              }))
+              .map((entry, index) =>
+                normalizeTimesheetEntry(entry, index)
+              )
+              .filter(
+                (entry): entry is TimesheetEntry =>
+                  entry !== null
+              )
           : [];
 
-        // Merge the selected week's data with existing entries.
         setEntries((current) => {
-          const datesToReplace = new Set(weekDates);
-
           const savedIds = new Set(
             savedEntries.map((entry) => entry.id)
           );
 
+          // Remove the currently loaded week's old data
+          // while retaining entries from other weeks.
           const existingWithoutWeek = current
             .map((entry) => {
-              const nextHours = {
-                ...entry.hours,
-              };
+              const nextHours = { ...entry.hours };
 
               weekDates.forEach((date) => {
                 delete nextHours[date];
@@ -362,38 +422,31 @@ export default function TimesheetView({
               };
             })
             .filter((entry) => {
-              const hasOtherWeekHours = Object.keys(
-                entry.hours
-              ).some((date) => !datesToReplace.has(date));
+              const hasOtherWeekHours =
+                Object.keys(entry.hours).length > 0;
 
-              return (
-                hasOtherWeekHours ||
-                !savedIds.has(entry.id)
-              );
+              return hasOtherWeekHours;
             });
 
-          const merged = new Map<
-            string,
-            TimesheetEntry
-          >();
+          const merged = new Map<string, TimesheetEntry>();
 
           existingWithoutWeek.forEach((entry) => {
             merged.set(entry.id, entry);
           });
 
           savedEntries.forEach((savedEntry) => {
-            const existing = current.find(
+            const existingEntry = current.find(
               (entry) => entry.id === savedEntry.id
             );
 
             merged.set(savedEntry.id, {
               ...savedEntry,
               hours: {
-                ...(existing?.hours || {}),
+                ...(existingEntry?.hours || {}),
                 ...savedEntry.hours,
               },
               statusByWeek: {
-                ...(existing?.statusByWeek || {}),
+                ...(existingEntry?.statusByWeek || {}),
                 ...savedEntry.statusByWeek,
               },
             });
@@ -406,11 +459,6 @@ export default function TimesheetView({
           ...current,
           ...savedComments,
         }));
-
-        const submitted =
-          databaseStatus === "submitted";
-
-        setIsSubmitted(submitted);
       } catch (error) {
         if (!cancelled) {
           console.error("Timesheet load error:", error);
@@ -436,7 +484,7 @@ export default function TimesheetView({
   }, [employeeId, selectedWeek]);
 
   // =====================================================
-  // PROJECT FILTER OPTIONS
+  // PROJECT FILTERS
   // =====================================================
 
   const projectFilterOptions = useMemo(() => {
@@ -451,19 +499,12 @@ export default function TimesheetView({
 
     const uniqueCustomProjects = Array.from(
       new Map(
-        customProjects.map((project) => [
-          project.id,
-          project,
-        ])
+        customProjects.map((project) => [project.id, project])
       ).values()
     );
 
     return [...projects, ...uniqueCustomProjects];
   }, [entries, projects]);
-
-  // =====================================================
-  // FILTER TIMESHEET ENTRIES
-  // =====================================================
 
   const filteredEntries = useMemo(() => {
     return entries.filter((entry) => {
@@ -474,17 +515,20 @@ export default function TimesheetView({
         return false;
       }
 
-      const dates = datesInMonth(month);
+      if (appliedStatusFilter !== "all") {
+        const datesWithHours = visibleDates.filter(
+          (date) => hoursForDate(entry, date) > 0
+        );
 
-      if (
-        appliedStatusFilter !== "all" &&
-        !dates.some(
-          (date) =>
-            (entry.statusByWeek[weekStart(date)] || "draft") ===
-            appliedStatusFilter
-        )
-      ) {
-        return false;
+        const matchesStatus = datesWithHours.some((date) => {
+          const status = submittedDates.includes(date)
+            ? "submitted"
+            : "draft";
+
+          return status === appliedStatusFilter;
+        });
+
+        if (!matchesStatus) return false;
       }
 
       return true;
@@ -493,17 +537,18 @@ export default function TimesheetView({
     appliedProjectFilter,
     appliedStatusFilter,
     entries,
-    month,
+    visibleDates,
+    submittedDates,
   ]);
 
   // =====================================================
-  // MONTHLY STATISTICS
+  // STATISTICS
   // =====================================================
 
-  const monthlyStats = useMemo(() => {
+  const periodStats = useMemo(() => {
     return filteredEntries.reduce(
       (totals, entry) => {
-        for (const date of datesInMonth(month)) {
+        for (const date of visibleDates) {
           const hours = hoursForDate(entry, date);
 
           if (!hours) continue;
@@ -514,11 +559,9 @@ export default function TimesheetView({
             totals.billable += hours;
           }
 
-          const status =
-            entry.statusByWeek[weekStart(date)] || "draft";
-
-          if (status === "submitted") {
+          if (submittedDates.includes(date)) {
             totals.submitted += hours;
+          } else {
             totals.pending += hours;
           }
         }
@@ -532,10 +575,22 @@ export default function TimesheetView({
         billable: 0,
       }
     );
-  }, [filteredEntries, month]);
+  }, [filteredEntries, visibleDates, submittedDates]);
+
+  const totalsByDate = visibleDates.map((date) =>
+    filteredEntries.reduce(
+      (total, entry) => total + hoursForDate(entry, date),
+      0
+    )
+  );
+
+  const totalVisibleHours = totalsByDate.reduce(
+    (total, hours) => total + hours,
+    0
+  );
 
   // =====================================================
-  // UPDATE DAILY HOURS
+  // UPDATE HOURS
   // =====================================================
 
   const updateHours = (
@@ -543,7 +598,13 @@ export default function TimesheetView({
     date: string,
     value: string
   ) => {
-    if (!hasLoaded || isSaving || isSubmitted) return;
+    if (!hasLoaded || isSaving) return;
+
+    // Lock only the submitted date.
+    if (submittedDates.includes(date)) {
+      setNotice("This date has already been submitted.");
+      return;
+    }
 
     const parsed = Number(value);
 
@@ -556,9 +617,7 @@ export default function TimesheetView({
       current.map((entry) => {
         if (entry.id !== entryId) return entry;
 
-        const nextHours = {
-          ...entry.hours,
-        };
+        const nextHours = { ...entry.hours };
 
         if (hours === 0) {
           delete nextHours[date];
@@ -575,23 +634,25 @@ export default function TimesheetView({
   };
 
   // =====================================================
-  // ADD NEW TASK
+  // ADD ENTRY
   // =====================================================
 
-  const addEntry = (
-    event: FormEvent<HTMLFormElement>
-  ) => {
+  const addEntry = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
-    if (!hasLoaded || isSaving || isSubmitted) return;
+    if (
+      !hasLoaded ||
+      isSaving ||
+      isCurrentPeriodSubmitted
+    ) {
+      return;
+    }
 
     const task = newTask.trim();
     const projectName = newProjectName.trim();
 
     if (!task || !projectName) {
-      setNotice(
-        "Enter a task name and project name."
-      );
+      setNotice("Enter a task name and project name.");
       return;
     }
 
@@ -614,14 +675,10 @@ export default function TimesheetView({
       statusByWeek: {},
     };
 
-    setEntries((current) => [
-      ...current,
-      entry,
-    ]);
+    setEntries((current) => [...current, entry]);
 
     setProjectFilter("all");
     setAppliedProjectFilter("all");
-
     setStatusFilter("all");
     setAppliedStatusFilter("all");
 
@@ -637,14 +694,32 @@ export default function TimesheetView({
   };
 
   // =====================================================
-  // REMOVE TASK
+  // REMOVE ENTRY
   // =====================================================
 
   const removeEntry = (entryId: string) => {
-    if (!hasLoaded || isSaving || isSubmitted) return;
+    if (!hasLoaded || isSaving) return;
+
+    const entry = entries.find(
+      (item) => item.id === entryId
+    );
+
+    if (!entry) return;
+
+    // Do not remove an entry that contains submitted hours.
+    const hasSubmittedHours = submittedDates.some(
+      (date) => hoursForDate(entry, date) > 0
+    );
+
+    if (hasSubmittedHours) {
+      setNotice(
+        "This task contains submitted hours and cannot be removed."
+      );
+      return;
+    }
 
     setEntries((current) =>
-      current.filter((entry) => entry.id !== entryId)
+      current.filter((item) => item.id !== entryId)
     );
 
     setNotice(
@@ -653,41 +728,67 @@ export default function TimesheetView({
   };
 
   // =====================================================
-  // SAVE OR SUBMIT TIMESHEET TO DATABASE
+  // SAVE OR SUBMIT DAILY/WEEKLY TIMESHEET
   // =====================================================
 
   const saveTimesheet = async (
     action: "save" | "submit"
   ) => {
-    if (!hasLoaded || isSaving || isSubmitted) return;
+    if (!hasLoaded || isSaving) return;
 
-    const weekEntries = entries.map((entry) => {
-      const weekHours: Record<string, number> = {};
+    const isDailyMode = viewMode === "day";
 
-      weekDates.forEach((date) => {
-        const hours = entry.hours[date];
+    if (
+      isDailyMode &&
+      submittedDates.includes(selectedDate)
+    ) {
+      setNotice("This date has already been submitted.");
+      return;
+    }
 
-        if (
-          typeof hours === "number" &&
-          hours > 0
-        ) {
-          weekHours[date] = hours;
-        }
-      });
+    if (!isDailyMode && isWeekFullySubmitted) {
+      setNotice(
+        "All days in this week have already been submitted."
+      );
+      return;
+    }
 
-      return {
-        ...entry,
-        hours: weekHours,
-        statusByWeek: {
-          [selectedWeek]:
-            action === "submit"
-              ? "submitted"
-              : "draft",
-        },
-      };
-    });
+    // Day mode sends only one date.
+    // Week, month and list modes use the selected week.
+    const targetDates = isDailyMode
+      ? [selectedDate]
+      : weekDates;
 
-    const hasHours = weekEntries.some((entry) =>
+    const requestEntries = entries
+      .map((entry) => {
+        const selectedHours: Record<string, number> = {};
+
+        targetDates.forEach((date) => {
+          const hours = entry.hours[date];
+
+          if (
+            typeof hours === "number" &&
+            hours > 0
+          ) {
+            selectedHours[date] = hours;
+          }
+        });
+
+        return {
+          ...entry,
+          hours: selectedHours,
+          statusByWeek: {
+            ...entry.statusByWeek,
+            [selectedWeek]:
+              action === "submit" ? "submitted" : "draft",
+          },
+        };
+      })
+      .filter(
+        (entry) => Object.keys(entry.hours).length > 0
+      );
+
+    const hasHours = requestEntries.some((entry) =>
       Object.values(entry.hours).some(
         (hours) => hours > 0
       )
@@ -695,7 +796,9 @@ export default function TimesheetView({
 
     if (action === "submit" && !hasHours) {
       setNotice(
-        "Add hours to at least one task before submitting."
+        isDailyMode
+          ? "Add hours for this date before submitting."
+          : "Add hours to at least one task before submitting."
       );
       return;
     }
@@ -714,13 +817,23 @@ export default function TimesheetView({
           },
           body: JSON.stringify({
             weekStartDate: selectedWeek,
+
+            viewMode: isDailyMode ? "day" : "week",
+
+            selectedDate: isDailyMode
+              ? selectedDate
+              : undefined,
+
             action,
+
             timesheetData: {
               version: 1,
-              entries: weekEntries,
+
+              entries: requestEntries,
+
               comments: {
-                [selectedWeek]:
-                  comments[selectedWeek] || "",
+                [activeCommentKey]:
+                  comments[activeCommentKey] || "",
               },
             },
           }),
@@ -737,26 +850,109 @@ export default function TimesheetView({
         );
       }
 
-      const submitted = action === "submit";
+      // Use the dates returned by the server.
+      // This keeps the UI synchronized with the database.
+      const serverSubmittedDates =
+        result.submittedDates ??
+        result.timesheet?.timesheet_data?.submittedDates;
 
-      setEntries((current) =>
-        current.map((entry) => ({
-          ...entry,
-          statusByWeek: {
-            ...entry.statusByWeek,
-            [selectedWeek]: submitted
-              ? "submitted"
-              : "draft",
-          },
-        }))
+      let finalSubmittedDates: string[];
+
+      if (Array.isArray(serverSubmittedDates)) {
+        finalSubmittedDates = serverSubmittedDates;
+      } else if (action === "submit" && isDailyMode) {
+        finalSubmittedDates = [
+          ...submittedDates,
+          selectedDate,
+        ];
+      } else if (action === "submit") {
+        finalSubmittedDates = [
+          ...submittedDates,
+          ...weekDates,
+        ];
+      } else {
+        finalSubmittedDates = submittedDates;
+      }
+
+      finalSubmittedDates = Array.from(
+        new Set(finalSubmittedDates)
       );
 
-      setIsSubmitted(submitted);
+      setSubmittedDates((current) => {
+        const otherDates = current.filter(
+          (date) => !weekDates.includes(date)
+        );
+
+        const currentWeekDates =
+          finalSubmittedDates.filter((date) =>
+            weekDates.includes(date)
+          );
+
+        return Array.from(
+          new Set([...otherDates, ...currentWeekDates])
+        );
+      });
+
+      // Refresh the server-returned entry data locally.
+      const returnedEntries = result.timesheet?.timesheet_data
+        ?.entries;
+
+      if (Array.isArray(returnedEntries)) {
+        const normalizedEntries = returnedEntries
+          .map((entry, index) =>
+            normalizeTimesheetEntry(entry, index)
+          )
+          .filter(
+            (entry): entry is TimesheetEntry =>
+              entry !== null
+          );
+
+        setEntries((current) => {
+          const merged = new Map<string, TimesheetEntry>();
+
+          current.forEach((entry) => {
+            const nextHours = { ...entry.hours };
+
+            weekDates.forEach((date) => {
+              delete nextHours[date];
+            });
+
+            merged.set(entry.id, {
+              ...entry,
+              hours: nextHours,
+            });
+          });
+
+          normalizedEntries.forEach((entry) => {
+            const previous = merged.get(entry.id);
+
+            merged.set(entry.id, {
+              ...entry,
+              hours: {
+                ...(previous?.hours || {}),
+                ...entry.hours,
+              },
+            });
+          });
+
+          return Array.from(merged.values()).filter(
+            (entry) =>
+              Object.keys(entry.hours).length > 0 ||
+              normalizedEntries.some(
+                (saved) => saved.id === entry.id
+              )
+          );
+        });
+      }
 
       setNotice(
-        submitted
-          ? "Your timesheet has been submitted successfully."
-          : "Your timesheet draft has been saved successfully."
+        action === "submit"
+          ? isDailyMode
+            ? "Your daily timesheet has been submitted successfully."
+            : "Your weekly timesheet has been submitted successfully."
+          : isDailyMode
+            ? "Your daily timesheet draft has been saved successfully."
+            : "Your weekly timesheet draft has been saved successfully."
       );
     } catch (error) {
       console.error("Timesheet save error:", error);
@@ -771,28 +967,37 @@ export default function TimesheetView({
     }
   };
 
-  const saveDraft = () => {
-    return saveTimesheet("save");
-  };
+  const saveDraft = () => saveTimesheet("save");
 
-  const submitForApproval = () => {
-    return saveTimesheet("submit");
-  };
+  const submitForApproval = () =>
+    saveTimesheet("submit");
 
   // =====================================================
-  // CHANGE WEEK OR MONTH
+  // NAVIGATION
   // =====================================================
 
   const movePeriod = (direction: -1 | 1) => {
-    if (viewMode === "week") {
+    if (viewMode === "day") {
+      const nextDate = addDays(
+        selectedDate,
+        direction
+      );
+
+      setSelectedDate(nextDate);
+      setSelectedWeek(weekStart(nextDate));
+      setMonth(nextDate.slice(0, 7));
+      return;
+    }
+
+    if (viewMode === "week" || viewMode === "list") {
       const nextWeek = addDays(
         selectedWeek,
         direction * 7
       );
 
       setSelectedWeek(nextWeek);
+      setSelectedDate(nextWeek);
       setMonth(nextWeek.slice(0, 7));
-
       return;
     }
 
@@ -807,69 +1012,60 @@ export default function TimesheetView({
     );
 
     const nextMonthString = monthString(nextMonth);
+    const firstDate = `${nextMonthString}-01`;
 
     setMonth(nextMonthString);
-
-    setSelectedWeek(
-      weekStart(`${nextMonthString}-01`)
-    );
+    setSelectedWeek(weekStart(firstDate));
+    setSelectedDate(firstDate);
   };
 
   const periodLabel =
-    viewMode === "week"
-      ? `${dateLabel(weekDates[0], {
-          month: "short",
-          day: "numeric",
-        })} – ${dateLabel(weekDates[6], {
+    viewMode === "day"
+      ? dateLabel(selectedDate, {
+          weekday: "long",
           month: "short",
           day: "numeric",
           year: "numeric",
-        })}`
-      : dateLabel(`${month}-01`, {
-          month: "long",
-          year: "numeric",
-        });
-
-  const totalsByDate = visibleDates.map((date) =>
-    filteredEntries.reduce(
-      (total, entry) =>
-        total + hoursForDate(entry, date),
-      0
-    )
-  );
-
-  const totalVisibleHours = totalsByDate.reduce(
-    (total, hours) => total + hours,
-    0
-  );
-
-  const visibleByPeriod = filteredEntries;
+        })
+      : viewMode === "week" || viewMode === "list"
+        ? `${dateLabel(weekDates[0], {
+            month: "short",
+            day: "numeric",
+          })} – ${dateLabel(weekDates[6], {
+            month: "short",
+            day: "numeric",
+            year: "numeric",
+          })}`
+        : dateLabel(`${month}-01`, {
+            month: "long",
+            year: "numeric",
+          });
 
   const stats = [
     {
       label: "Total Hours",
-      value: monthlyStats.total,
+      value: periodStats.total,
       icon: Clock3,
       color: "text-sky-700",
       iconBg: "bg-sky-50",
     },
     {
       label: "Submitted Hours",
-      value: monthlyStats.submitted,
+      value: periodStats.submitted,
       icon: CheckCircle2,
       color: "text-emerald-700",
       iconBg: "bg-emerald-50",
     },
     {
       label: "Pending Approval",
-      value: monthlyStats.pending,
+      value: periodStats.pending,
       icon: Timer,
       color: "text-amber-700",
       iconBg: "bg-amber-50",
     },
     {
       label: "Billable Hours",
-      value: monthlyStats.billable,
+      value: periodStats.billable,
       icon: CalendarDays,
       color: "text-indigo-700",
       iconBg: "bg-indigo-50",
@@ -887,7 +1083,6 @@ export default function TimesheetView({
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
             Timesheet
           </h1>
-
           <p className="mt-1 text-sm text-slate-500">
             Log your work hours, tasks, and project activities.
           </p>
@@ -898,14 +1093,14 @@ export default function TimesheetView({
           disabled={
             !hasLoaded ||
             isSaving ||
-            isSubmitted
+            isCurrentPeriodSubmitted
           }
           onClick={() => {
+            if (isCurrentPeriodSubmitted) return;
+
             setNotice("");
             setNewTask("");
-            setNewProjectName(
-              projects[0]?.name || ""
-            );
+            setNewProjectName(projects[0]?.name || "");
             setIsAddingEntry(true);
           }}
           className="inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
@@ -956,7 +1151,6 @@ export default function TimesheetView({
                 <p className="text-xs font-medium text-slate-500">
                   {stat.label}
                 </p>
-
                 <p className="mt-0.5 text-xl font-bold text-slate-900">
                   {formatHours(stat.value)}
                 </p>
@@ -978,14 +1172,13 @@ export default function TimesheetView({
               value={month}
               onChange={(event) => {
                 const nextMonth = event.target.value;
-
                 if (!nextMonth) return;
 
-                setMonth(nextMonth);
+                const firstDate = `${nextMonth}-01`;
 
-                setSelectedWeek(
-                  weekStart(`${nextMonth}-01`)
-                );
+                setMonth(nextMonth);
+                setSelectedDate(firstDate);
+                setSelectedWeek(weekStart(firstDate));
               }}
               className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-700 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
             />
@@ -1006,10 +1199,7 @@ export default function TimesheetView({
               <option value="all">All Projects</option>
 
               {projectFilterOptions.map((project) => (
-                <option
-                  key={project.id}
-                  value={project.id}
-                >
+                <option key={project.id} value={project.id}>
                   {project.name}
                 </option>
               ))}
@@ -1077,6 +1267,22 @@ export default function TimesheetView({
 
           {activeTab === "mine" && (
             <div className="flex flex-wrap items-center gap-2">
+              {viewMode === "day" && (
+                <input
+                  type="date"
+                  value={selectedDate}
+                  onChange={(event) => {
+                    const nextDate = event.target.value;
+                    if (!nextDate) return;
+
+                    setSelectedDate(nextDate);
+                    setSelectedWeek(weekStart(nextDate));
+                    setMonth(nextDate.slice(0, 7));
+                  }}
+                  className="h-9 rounded-lg border border-slate-200 px-2 text-sm text-slate-700 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                />
+              )}
+
               <div className="flex items-center gap-1">
                 <button
                   type="button"
@@ -1102,7 +1308,7 @@ export default function TimesheetView({
               </div>
 
               <div className="inline-flex rounded-lg border border-slate-200 p-1">
-                {(["week", "month", "list"] as const).map(
+                {(["day", "week", "month", "list"] as const).map(
                   (mode) => (
                     <button
                       key={mode}
@@ -1114,7 +1320,7 @@ export default function TimesheetView({
                           : "text-slate-600 hover:bg-slate-100"
                       }`}
                     >
-                      {mode}
+                      {mode === "day" ? "Day" : mode}
                     </button>
                   )
                 )}
@@ -1134,9 +1340,8 @@ export default function TimesheetView({
             </h2>
 
             <p className="mx-auto mt-1 max-w-md text-sm text-slate-500">
-              This view is for your personal timesheet.
-              Team timesheets require a separate reporting
-              manager workflow.
+              This view is for your personal timesheet. Team timesheets
+              require a separate reporting manager workflow.
             </p>
           </div>
         ) : viewMode === "list" ? (
@@ -1147,32 +1352,26 @@ export default function TimesheetView({
                   <th className="px-5 py-3 font-semibold">
                     Task / Project
                   </th>
-
                   <th className="px-5 py-3 font-semibold">
                     Date
                   </th>
-
                   <th className="px-5 py-3 font-semibold">
                     Hours
                   </th>
-
                   <th className="px-5 py-3 font-semibold">
                     Type
                   </th>
-
                   <th className="px-5 py-3 font-semibold">
                     Status
                   </th>
-
                   <th className="px-5 py-3" />
                 </tr>
               </thead>
 
               <tbody className="divide-y divide-slate-100">
-                {visibleByPeriod.flatMap((entry) => {
+                {filteredEntries.flatMap((entry) => {
                   const datesWithHours = visibleDates.filter(
-                    (date) =>
-                      hoursForDate(entry, date) > 0
+                    (date) => hoursForDate(entry, date) > 0
                   );
 
                   const datesToShow: (string | null)[] =
@@ -1191,10 +1390,7 @@ export default function TimesheetView({
                         </p>
 
                         <p className="mt-0.5 text-xs text-slate-500">
-                          {getProjectName(
-                            entry.projectId,
-                            projects
-                          )}
+                          {getProjectName(entry.projectId, projects)}
                         </p>
                       </td>
 
@@ -1210,9 +1406,7 @@ export default function TimesheetView({
 
                       <td className="px-5 py-3 font-semibold">
                         {date
-                          ? formatHours(
-                              hoursForDate(entry, date)
-                            )
+                          ? formatHours(hoursForDate(entry, date))
                           : "—"}
                       </td>
 
@@ -1225,10 +1419,8 @@ export default function TimesheetView({
                       <td className="px-5 py-3">
                         <StatusBadge
                           status={
-                            date
-                              ? entry.statusByWeek[
-                                  weekStart(date)
-                                ] || "draft"
+                            date && submittedDates.includes(date)
+                              ? "submitted"
                               : "draft"
                           }
                         />
@@ -1237,14 +1429,8 @@ export default function TimesheetView({
                       <td className="px-5 py-3 text-right">
                         <button
                           type="button"
-                          disabled={
-                            !hasLoaded ||
-                            isSaving ||
-                            isSubmitted
-                          }
-                          onClick={() =>
-                            removeEntry(entry.id)
-                          }
+                          disabled={!hasLoaded || isSaving}
+                          onClick={() => removeEntry(entry.id)}
                           aria-label={`Remove ${entry.task}`}
                           className="rounded-md p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-40"
                         >
@@ -1257,9 +1443,10 @@ export default function TimesheetView({
               </tbody>
             </table>
 
-            {visibleByPeriod.length === 0 && (
+            {filteredEntries.length === 0 && (
               <EmptyTimesheet
                 onAdd={() => {
+                  if (isCurrentPeriodSubmitted) return;
                   setNotice("");
                   setIsAddingEntry(true);
                 }}
@@ -1270,9 +1457,11 @@ export default function TimesheetView({
           <div className="overflow-x-auto">
             <table
               className={`w-full text-sm ${
-                viewMode === "week"
-                  ? "min-w-[900px]"
-                  : "min-w-[1600px]"
+                viewMode === "day"
+                  ? "min-w-[650px]"
+                  : viewMode === "week"
+                    ? "min-w-[900px]"
+                    : "min-w-[1600px]"
               }`}
             >
               <thead>
@@ -1287,9 +1476,7 @@ export default function TimesheetView({
                       className="min-w-[88px] border-b border-slate-200 px-2 py-2 text-center"
                     >
                       <span className="block text-xs font-semibold">
-                        {dateLabel(date, {
-                          weekday: "short",
-                        })}
+                        {dateLabel(date, { weekday: "short" })}
                       </span>
 
                       <span className="mt-0.5 block text-[11px] font-normal text-slate-500">
@@ -1298,6 +1485,12 @@ export default function TimesheetView({
                           day: "numeric",
                         })}
                       </span>
+
+                      {submittedDates.includes(date) && (
+                        <span className="mt-1 block text-[10px] font-semibold text-emerald-700">
+                          Submitted
+                        </span>
+                      )}
                     </th>
                   ))}
 
@@ -1310,7 +1503,7 @@ export default function TimesheetView({
               </thead>
 
               <tbody className="divide-y divide-slate-100">
-                {visibleByPeriod.map((entry) => {
+                {filteredEntries.map((entry) => {
                   const entryTotal = visibleDates.reduce(
                     (total, date) =>
                       total + hoursForDate(entry, date),
@@ -1332,11 +1525,7 @@ export default function TimesheetView({
                             </p>
 
                             <p className="mt-0.5 truncate text-xs text-slate-500">
-                              {getProjectName(
-                                entry.projectId,
-                                projects
-                              )}{" "}
-                              ·{" "}
+                              {getProjectName(entry.projectId, projects)} ·{" "}
                               {entry.billable
                                 ? "Billable"
                                 : "Non-billable"}
@@ -1347,9 +1536,7 @@ export default function TimesheetView({
 
                       {visibleDates.map((date) => {
                         const dateIsSubmitted =
-                          entry.statusByWeek[
-                            weekStart(date)
-                          ] === "submitted";
+                          submittedDates.includes(date);
 
                         return (
                           <td
@@ -1374,7 +1561,6 @@ export default function TimesheetView({
                               disabled={
                                 !hasLoaded ||
                                 isSaving ||
-                                isSubmitted ||
                                 dateIsSubmitted
                               }
                               aria-label={`${entry.task}, ${dateLabel(
@@ -1398,14 +1584,8 @@ export default function TimesheetView({
                       <td className="px-2 text-center">
                         <button
                           type="button"
-                          disabled={
-                            !hasLoaded ||
-                            isSaving ||
-                            isSubmitted
-                          }
-                          onClick={() =>
-                            removeEntry(entry.id)
-                          }
+                          disabled={!hasLoaded || isSaving}
+                          onClick={() => removeEntry(entry.id)}
                           aria-label={`Remove ${entry.task}`}
                           className="rounded-md p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-40"
                         >
@@ -1416,10 +1596,14 @@ export default function TimesheetView({
                   );
                 })}
 
-                {visibleByPeriod.length > 0 && (
+                {filteredEntries.length > 0 && (
                   <tr className="bg-indigo-50/70 font-semibold text-slate-800">
                     <td className="sticky left-0 z-[1] border-r border-indigo-100 bg-indigo-50/70 px-4 py-3">
-                      Total Hours
+                      {viewMode === "day"
+                        ? "Daily Total Hours"
+                        : viewMode === "week"
+                          ? "Weekly Total Hours"
+                          : "Monthly Total Hours"}
                     </td>
 
                     {totalsByDate.map((total, index) => (
@@ -1441,9 +1625,10 @@ export default function TimesheetView({
               </tbody>
             </table>
 
-            {visibleByPeriod.length === 0 && (
+            {filteredEntries.length === 0 && (
               <EmptyTimesheet
                 onAdd={() => {
+                  if (isCurrentPeriodSubmitted) return;
                   setNotice("");
                   setIsAddingEntry(true);
                 }}
@@ -1468,19 +1653,23 @@ export default function TimesheetView({
               <textarea
                 id="timesheet-comments"
                 rows={3}
-                value={comments[selectedWeek] || ""}
+                value={comments[activeCommentKey] || ""}
                 disabled={
                   !hasLoaded ||
                   isSaving ||
-                  isSubmitted
+                  isCurrentPeriodSubmitted
                 }
-                onChange={(event) =>
+                onChange={(event) => {
                   setComments((current) => ({
                     ...current,
-                    [selectedWeek]: event.target.value,
-                  }))
+                    [activeCommentKey]: event.target.value,
+                  }));
+                }}
+                placeholder={
+                  viewMode === "day"
+                    ? "Add notes for your selected date..."
+                    : "Add any notes for this week..."
                 }
-                placeholder="Add any notes for this week..."
                 className="min-h-[82px] flex-1 resize-y rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-700 outline-none placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-100"
               />
 
@@ -1491,15 +1680,14 @@ export default function TimesheetView({
                   disabled={
                     !hasLoaded ||
                     isSaving ||
-                    isSubmitted
+                    (viewMode === "day"
+                      ? isSelectedDateSubmitted
+                      : isWeekFullySubmitted)
                   }
                   className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Save className="h-4 w-4" />
-
-                  {isSaving
-                    ? "Saving..."
-                    : "Save as Draft"}
+                  {isSaving ? "Saving..." : "Save as Draft"}
                 </button>
 
                 <button
@@ -1508,12 +1696,13 @@ export default function TimesheetView({
                   disabled={
                     !hasLoaded ||
                     isSaving ||
-                    isSubmitted
+                    (viewMode === "day"
+                      ? isSelectedDateSubmitted
+                      : isWeekFullySubmitted)
                   }
                   className="inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Send className="h-4 w-4" />
-
                   {isSaving
                     ? "Submitting..."
                     : "Submit for Approval"}
@@ -1521,9 +1710,13 @@ export default function TimesheetView({
               </div>
             </div>
 
-            {isSubmitted && (
+            {isCurrentPeriodSubmitted && (
               <p className="mt-3 text-sm font-medium text-emerald-700">
-                This week's timesheet has been submitted and is locked for editing.
+                {viewMode === "day"
+                  ? "This day's timesheet has been submitted and is locked for editing."
+                  : viewMode === "week"
+                    ? "All seven days of this week's timesheet have been submitted."
+                    : "All dates in this displayed period have been submitted."}
               </p>
             )}
 
@@ -1542,8 +1735,6 @@ export default function TimesheetView({
           </div>
         )}
       </section>
-
-      {/* ADD TIME ENTRY MODAL */}
 
       {isAddingEntry && (
         <div
@@ -1644,13 +1835,10 @@ export default function TimesheetView({
                   type="checkbox"
                   checked={newEntryBillable}
                   onChange={(event) =>
-                    setNewEntryBillable(
-                      event.target.checked
-                    )
+                    setNewEntryBillable(event.target.checked)
                   }
                   className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                 />
-
                 Billable work
               </label>
 
@@ -1679,10 +1867,6 @@ export default function TimesheetView({
   );
 }
 
-// =====================================================
-// STATUS BADGE
-// =====================================================
-
 function StatusBadge({
   status,
 }: {
@@ -1696,16 +1880,10 @@ function StatusBadge({
           : "bg-slate-100 text-slate-600"
       }`}
     >
-      {status === "submitted"
-        ? "Submitted"
-        : "Draft"}
+      {status === "submitted" ? "Submitted" : "Draft"}
     </span>
   );
 }
-
-// =====================================================
-// EMPTY TIMESHEET
-// =====================================================
 
 function EmptyTimesheet({
   onAdd,

@@ -1859,6 +1859,8 @@ technical_skills:
 ],
 
 
+
+
       };
 
       Object.entries(
@@ -2113,7 +2115,8 @@ sensitiveDocumentIdsRef.current = {};
 setSensitiveDocumentIds({});
 
 // Check direct updates
-const directUpdate = (data as any).directUpdate || {};
+const directUpdate =
+  (data as { directUpdate?: Record<string, unknown> }).directUpdate ?? {};
 
 const hasDirectUpdate =
   Object.keys(directUpdate).length > 0;
@@ -4747,9 +4750,13 @@ const tabs: ProfileTab[] = [
               <input
                 type="text"
                 name={`${item.prefix}_institution`}
-                value={
-                  (editFormData as any)[`${item.prefix}_institution`] ?? ""
-                }
+               value={
+  String(
+    (editFormData as typeof editFormData & Record<string, unknown>)[
+      `${item.prefix}_institution`
+    ] ?? ""
+  )
+}
                 onChange={handleInputChange}
                 placeholder={`Enter ${item.nameLabel.toLowerCase()}`}
                 className={inputClass}
@@ -4765,7 +4772,11 @@ const tabs: ProfileTab[] = [
                 type="text"
                 name={`${item.prefix}_board`}
                 value={
-                  (editFormData as any)[`${item.prefix}_board`] ?? ""
+                  String(
+                    (editFormData as typeof editFormData & Record<string, unknown>)[
+                      `${item.prefix}_board`
+                    ] ?? ""
+                  )
                 }
                 onChange={handleInputChange}
                 placeholder="Enter board or university"
@@ -4781,9 +4792,13 @@ const tabs: ProfileTab[] = [
               <input
                 type="number"
                 name={`${item.prefix}_year`}
-                value={
-                  (editFormData as any)[`${item.prefix}_year`] ?? ""
-                }
+               value={
+                String(
+                  (editFormData as typeof editFormData & Record<string, unknown>)[
+                    `${item.prefix}_year`
+                  ] ?? ""
+                )
+              }
                 onChange={handleInputChange}
                 placeholder="Enter passing year"
                 className={inputClass}
@@ -4799,7 +4814,11 @@ const tabs: ProfileTab[] = [
                 type="text"
                 name={`${item.prefix}_result`}
                 value={
-                  (editFormData as any)[`${item.prefix}_result`] ?? ""
+                  String(
+                    (editFormData as typeof editFormData & Record<string, unknown>)[
+                      `${item.prefix}_result`
+                    ] ?? ""
+                  )
                 }
                 onChange={handleInputChange}
                 placeholder="Enter result"
@@ -4861,7 +4880,7 @@ const tabs: ProfileTab[] = [
         <input
           type="text"
           name="professional_certification_name"
-          value={editFormData.professional_certification_name ?? ""}
+          value={String(editFormData.professional_certification_name ?? "")}
           onChange={handleInputChange}
           placeholder="Example: AWS Certified Developer"
           className={inputClass}
@@ -4876,7 +4895,7 @@ const tabs: ProfileTab[] = [
         <input
           type="text"
           name="professional_certification_organization"
-          value={editFormData.professional_certification_organization ?? ""}
+          value={String(editFormData.professional_certification_organization ?? "")}
           onChange={handleInputChange}
           placeholder="Example: Amazon Web Services"
           className={inputClass}

@@ -1,56 +1,12 @@
 /**
  * Master Payroll Calculation Engine
- * 
- * Accurately implements the exact company payroll structure as defined in the
- * master register spreadsheet:
- * 
- * Columns:
- * 1. Emp. Code
- * 2. Name
- * 3. DOJ
- * 4. CTC
- * 5. Designation
- * 6. Bank Account No
- * "IFSC Code",
- * 7. Bank Name
- * 8. PF A/c No.
- * 9. PF UAN
- * 10. PAN
- * 11. Basic (50% of CTC)
- * 12. HRA (50% of Basic / 25% of CTC)
- * 13. Conveyance (1,600)
- * 14. Medical Allowance (1,250)
- * 15. Leave Travel All (0)
- * 16. Employer PF (min(12% of Basic, 3,000))
- * 17. Special Allowance (CTC - Basic - HRA - Conv - Med - LTA - Employer PF)
- * 18. Arrears
- * 19. No. Of Days
- * 20. Pay Days (No. Of Days - LOP Days)
- * 21. Gross Salary (CTC * Pay Days / No. Of Days)
- * 22. Incentive
- * 23. Loss of pay (CTC * LOP Days / No. Of Days)
- * 24. Advance
- * 25. TDS
- * 26. PT (200 if PT eligible)
- * 27. EPF (Employee PF: 4,800 for CTC >= 50k, 4,200 for 39k, 3,000 for 25k, or 12% of Basic)
- * 28. ESIC-Emp (0.75% of Gross if CTC <= 21,000)
- * 29. Other Deduction
- * 30. ESIC-Empr (3.25% of Gross if CTC <= 21,000)
- * 31. PF Admin (150 if PF eligible)
- * 32. Total Deduction (Advance + TDS + PT + EPF + ESIC-Emp + Other Deduction)
- * 33. Net Payout (Gross Salary + Incentive + Arrears - Total Deduction)
- * 34. Remarks
- */
-
-
-/**
- * Master Payroll Calculation Engine
  *
  * Payroll rules:
- * - No. Of Days is based on the employee's active employment dates
- *   within the selected payroll month.
+ * - No. Of Days is based on employee active employment dates.
  * - Joining date and exit date are inclusive.
  * - Dates before joining and after exit are not LOP.
+ * - Pending manager attendance is neither payable nor LOP.
+ * - Pay Days = Working Days - Pending Days - LOP Days.
  * - Gross Salary and LOP use employee-eligible calendar days.
  * - Existing salary components and statutory rules are preserved.
  */
@@ -77,6 +33,14 @@ export interface MasterPayrollEmployee {
   pt_eligible?: boolean | null;
   tds_eligible?: boolean | null;
   exit_date?: string | null;
+  project_id?: string | null;
+
+  // Attendance calendar and shift settings
+  retained_project_id?: string | null;
+  retained_calendar_id?: string | null;
+  retained_shift_start_time?: string | null;
+  retained_shift_end_time?: string | null;
+  shift_type?: string | null;
 }
 
 export interface MasterPayrollAdjustments {
@@ -117,6 +81,7 @@ export interface MasterPayrollRow {
   arrears: number;
 
   working_days: number;
+  pending_days: number;
   pay_days: number;
   gross_salary: number;
 
@@ -158,6 +123,8 @@ export interface MasterRegisterTotals {
   special_allowance: number;
   arrears: number;
   working_days: number;
+  pending_days: number;
+  lop_days: number;
   pay_days: number;
   gross_salary: number;
   incentive: number;
@@ -184,15 +151,30 @@ function normalizeDate(value: string | null | undefined): string | null {
   return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : null;
 }
 
+
 /**
- * Counts inclusive calendar days within the employee's employment period.
- * Joining date and exit date are both included.
+ * Counts eligible payroll working days within the employee's
+ * active employment period using the employee's resolved calendar.
+ *
+ * Sundays, non-working Saturdays and normal holidays are excluded.
+ * Working Saturdays, working holidays and optional holidays are included.
+ * Joining and exit dates are inclusive.
  */
+
 export function calculateEmployeePayrollDays(
   joiningDate: string | null | undefined,
   exitDate: string | null | undefined,
   monthStart: string,
-  monthEnd: string
+  monthEnd: string,
+  options?: {
+    holidays?: Array<{
+      holiday_date: string;
+      is_working_day?: boolean;
+      is_optional?: boolean;
+    }>;
+    workingSaturdays?: number[];
+    workingDates?: string[];
+  }
 ): number {
   const normalizedJoin = normalizeDate(joiningDate);
   const normalizedExit = normalizeDate(exitDate);
@@ -209,13 +191,85 @@ export function calculateEmployeePayrollDays(
 
   if (start > end) return 0;
 
+  // Attendance Reports working dates are the source of truth
+  // whenever the caller supplies them.
+  if (options?.workingDates !== undefined) {
+    const workingDateSet = new Set(
+      options.workingDates.map((date) => String(date).slice(0, 10))
+    );
+
+    let eligibleDays = 0;
+
+    const startTime = Date.parse(`${start}T00:00:00Z`);
+    const endTime = Date.parse(`${end}T00:00:00Z`);
+
+    if (!Number.isFinite(startTime) || !Number.isFinite(endTime)) {
+      return 0;
+    }
+
+    for (
+      let timestamp = startTime;
+      timestamp <= endTime;
+      timestamp += 86400000
+    ) {
+      const dateString = new Date(timestamp).toISOString().slice(0, 10);
+
+      if (workingDateSet.has(dateString)) {
+        eligibleDays++;
+      }
+    }
+
+    return eligibleDays;
+  }
+
+  // Legacy fallback for existing callers.
   const startTime = Date.parse(`${start}T00:00:00Z`);
   const endTime = Date.parse(`${end}T00:00:00Z`);
 
-  if (!Number.isFinite(startTime) || !Number.isFinite(endTime)) return 0;
+  if (!Number.isFinite(startTime) || !Number.isFinite(endTime)) {
+    return 0;
+  }
 
-  return Math.floor((endTime - startTime) / 86400000) + 1;
+  const holidayDates = new Set(
+    (options?.holidays ?? [])
+      .filter(
+        (holiday) =>
+          holiday.is_working_day !== true &&
+          holiday.is_optional !== true
+      )
+      .map((holiday) => String(holiday.holiday_date).slice(0, 10))
+  );
+
+  const workingSaturdaySet = new Set(
+    options?.workingSaturdays ?? []
+  );
+
+  let eligibleDays = 0;
+
+  for (
+    let timestamp = startTime;
+    timestamp <= endTime;
+    timestamp += 86400000
+  ) {
+    const date = new Date(timestamp);
+    const weekday = date.getUTCDay();
+    const dayOfMonth = date.getUTCDate();
+    const dateString = date.toISOString().slice(0, 10);
+
+    if (weekday === 0) continue;
+
+    if (weekday === 6 && !workingSaturdaySet.has(dayOfMonth)) {
+      continue;
+    }
+
+    if (holidayDates.has(dateString)) continue;
+
+    eligibleDays++;
+  }
+
+  return eligibleDays;
 }
+
 
 /**
  * Normalizes salary to Monthly CTC.
@@ -257,9 +311,9 @@ export function calculateMasterPayrollRow(
   calculatedLopDays: number = 0,
   adjustments?: MasterPayrollAdjustments,
   existingPayslip?: Record<string, unknown> | null,
-  
   pendingStatutory?: { pf: number; esi: number },
-  employeeDaysInPeriod?: number
+  employeeDaysInPeriod?: number,
+  pendingDays: number = 0
 ): MasterPayrollRow {
   const ctc = getMonthlyCtc(emp.salary);
 
@@ -279,6 +333,14 @@ export function calculateMasterPayrollRow(
     Math.floor(employeeDaysInPeriod ?? daysInMonth)
   );
 
+  // Pending days are not payable and must never become LOP.
+  const pendingDaysCount = round2(
+    Math.min(
+      workingDays,
+      Math.max(0, Number(pendingDays) || 0)
+    )
+  );
+
   const requestedLopDays = Math.max(
     0,
     adjustments?.lopDays !== undefined
@@ -288,8 +350,18 @@ export function calculateMasterPayrollRow(
         : Number(existingPayslip?.lop_days || 0)
   );
 
-  const lopDays = round2(Math.min(workingDays, requestedLopDays));
-  const payDays = Math.max(0, workingDays - lopDays);
+  // LOP cannot overlap pending days.
+  const lopDays = round2(
+    Math.min(
+      Math.max(0, workingDays - pendingDaysCount),
+      requestedLopDays
+    )
+  );
+
+  const payDays = Math.max(
+    0,
+    workingDays - pendingDaysCount - lopDays
+  );
 
   // Earnings components
   const basic = round2(ctc * 0.5);
@@ -321,7 +393,7 @@ export function calculateMasterPayrollRow(
       : Number(existingPayslip?.arrears || 0)
   );
 
-  // Gross and LOP use employee-eligible calendar days.
+  // Eligible payroll working-day denominator is used for salary proration.
   const lossOfPay =
     workingDays > 0
       ? round2((ctc * lopDays) / workingDays)
@@ -417,13 +489,23 @@ export function calculateMasterPayrollRow(
       ? String(adjustments.remarks)
       : String(existingPayslip?.remarks || "");
 
-  if (payDays === 0 && workingDays > 0) {
+  if (payDays === 0 && workingDays > 0 && pendingDaysCount === 0) {
     const absenceNote =
       `Full month absence (Pay Days: 0, PF ₹${epf} carried to pending)`;
 
     remarks = remarks
       ? `${remarks} · ${absenceNote}`
       : absenceNote;
+  }
+
+  if (pendingDaysCount > 0) {
+    const pendingNote = `Attendance pending: ${pendingDaysCount} day(s) excluded from Pay Days and LOP`;
+
+    if (!remarks.includes("Attendance pending:")) {
+      remarks = remarks
+        ? `${remarks} · ${pendingNote}`
+        : pendingNote;
+    }
   }
 
   if (recoveredStatutory > 0 && !remarks.includes("recovered")) {
@@ -467,6 +549,7 @@ export function calculateMasterPayrollRow(
     arrears,
 
     working_days: workingDays,
+    pending_days: pendingDaysCount,
     pay_days: payDays,
     gross_salary: grossSalary,
 
@@ -511,6 +594,8 @@ export function calculateRegisterTotals(
     special_allowance: 0,
     arrears: 0,
     working_days: 0,
+    pending_days: 0,
+    lop_days: 0,
     pay_days: 0,
     gross_salary: 0,
     incentive: 0,
@@ -538,6 +623,8 @@ export function calculateRegisterTotals(
     totals.special_allowance += row.special_allowance;
     totals.arrears += row.arrears;
     totals.working_days += row.working_days;
+    totals.pending_days += row.pending_days;
+    totals.lop_days += row.lop_days;
     totals.pay_days += row.pay_days;
     totals.gross_salary += row.gross_salary;
     totals.incentive += row.incentive;
@@ -572,9 +659,9 @@ export function generateExcelCsv(
   const totals = calculateRegisterTotals(rows);
 
   const headerLines = [
-    `Company Name: ${companyName}` + ",".repeat(33),
-    `Address: ${companyAddress}` + ",".repeat(33),
-    `Month: ${monthName} ${year},,,"${companyContact}"` + ",".repeat(30),
+    `Company Name: ${companyName}` + ",".repeat(34),
+    `Address: ${companyAddress}` + ",".repeat(34),
+    `Month: ${monthName} ${year},,,"${companyContact}"` + ",".repeat(31),
     [
       "Emp. Code",
       "Name",
@@ -597,6 +684,7 @@ export function generateExcelCsv(
       "Arrears",
       "No. Of Days",
       "Pay Days",
+      "Pending",
       "Gross Salary",
       "Incentive",
       "Loss of pay",
@@ -637,6 +725,7 @@ export function generateExcelCsv(
       r.arrears,
       r.working_days,
       r.pay_days,
+      r.pending_days,
       r.gross_salary,
       r.incentive,
       r.loss_of_pay,
@@ -676,6 +765,7 @@ export function generateExcelCsv(
     totals.arrears,
     totals.working_days,
     totals.pay_days,
+    totals.pending_days,
     totals.gross_salary,
     totals.incentive,
     totals.loss_of_pay,
@@ -761,6 +851,8 @@ export interface LopCalculationOptions {
     is_optional?: boolean;
   }>;
   workingSaturdays?: number[];
+  workingDates?: string[];
+  pendingDates?: string[];
 }
 
 export function calculateEmployeeLopDays(
@@ -786,6 +878,17 @@ export function calculateEmployeeLopDays(
   }
 
   const workingSatSet = new Set(options?.workingSaturdays ?? []);
+
+  const workingDateSet =
+    options?.workingDates !== undefined
+      ? new Set(
+          options.workingDates.map((date) => String(date).slice(0, 10))
+        )
+      : null;
+
+  const pendingDateSet = new Set(
+    options?.pendingDates ?? []
+  );
 
   const joinDateStr = normalizeDate(options?.joiningDate);
   const exitDateStr = normalizeDate(options?.exitDate);
@@ -848,6 +951,7 @@ export function calculateEmployeeLopDays(
   let lopDays = 0;
   let totalWorkingDays = 0;
   let totalCalendarDays = 0;
+  let pendingWorkingDays = 0;
 
   const cur = parseLocalDate(monthStart);
   const end = parseLocalDate(monthEnd);
@@ -874,10 +978,11 @@ export function calculateEmployeeLopDays(
       isSaturday && workingSatSet.has(dayOfMonth);
     const isHoliday = holidayDates.has(dateStr);
 
-    const isWorkingDay =
-      !isSunday &&
-      (!isSaturday || isWorkingSaturday) &&
-      !isHoliday;
+    const isWorkingDay = workingDateSet
+      ? workingDateSet.has(dateStr)
+      : !isSunday &&
+        (!isSaturday || isWorkingSaturday) &&
+        !isHoliday;
 
     if (!isWorkingDay) {
       cur.setDate(cur.getDate() + 1);
@@ -885,6 +990,13 @@ export function calculateEmployeeLopDays(
     }
 
     totalWorkingDays++;
+
+    // Pending dates are excluded from both payable days and LOP.
+    if (pendingDateSet.has(dateStr)) {
+      pendingWorkingDays++;
+      cur.setDate(cur.getDate() + 1);
+      continue;
+    }
 
     if (leaveCoveredDays.has(dateStr)) {
       const leaveInfo = leaveCoveredDays.get(dateStr)!;
@@ -918,14 +1030,15 @@ export function calculateEmployeeLopDays(
     cur.setDate(cur.getDate() + 1);
   }
 
-  // Full-month absence: count only eligible calendar days,
-  // never dates before joining or after exit.
+  // Full-month absence applies only when there are no pending dates.
+  // Pending attendance must not be converted into LOP.
   if (
     totalWorkingDays > 0 &&
+    pendingWorkingDays === 0 &&
     presentDays === 0 &&
     paidLeaveDays === 0
   ) {
-    return Number(totalCalendarDays.toFixed(1));
+    return Number(totalWorkingDays.toFixed(1));
   }
 
   return Number(Math.max(0, lopDays).toFixed(1));

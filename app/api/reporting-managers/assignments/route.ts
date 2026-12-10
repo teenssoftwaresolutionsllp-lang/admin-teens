@@ -3,6 +3,13 @@ import {
   createClient,
   createAdminClient,
 } from "@/lib/supabase-server";
+import {
+  circularReportingGuard,
+  isOperationalEmployee,
+  logAssignmentHistory,
+  notifyEmployeesOfManagerChange,
+  notifyHrUsers,
+} from "@/lib/reporting-manager-utils";
 
 export const dynamic = "force-dynamic";
 
@@ -217,7 +224,7 @@ async function notifyPreviousManagersOfRemoval(params: {
   }
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const auth = await authenticateAssignmentRequester();
     if ("errorResponse" in auth) {
@@ -233,6 +240,45 @@ export async function GET() {
           error: "Only HR or CEO can view all reporting manager assignments.",
         },
         { status: 403 }
+      );
+    }
+
+    const extrasOnly =
+      new URL(request.url).searchParams.get("extras") === "1";
+
+    // History + transfer requests. If the migration has not been run yet the
+    // tables will not exist, so we degrade to empty lists instead of failing.
+    const [historyRes, requestsRes] = await Promise.all([
+      admin
+        .from("reporting_manager_history")
+        .select(
+          "id, employee_id, previous_manager_id, new_manager_id, action, changed_by, note, created_at"
+        )
+        .order("created_at", { ascending: false })
+        .limit(200),
+      admin
+        .from("reporting_manager_transfer_requests")
+        .select(
+          "id, employee_id, from_manager_id, to_manager_id, requested_by, reason, status, review_note, created_at, reviewed_at"
+        )
+        .order("created_at", { ascending: false })
+        .limit(200),
+    ]);
+
+    if (historyRes.error) {
+      console.warn("Reporting Manager history unavailable:", historyRes.error.message);
+    }
+    if (requestsRes.error) {
+      console.warn("Transfer requests unavailable:", requestsRes.error.message);
+    }
+
+    const history = historyRes.error ? [] : historyRes.data ?? [];
+    const transferRequests = requestsRes.error ? [] : requestsRes.data ?? [];
+
+    if (extrasOnly) {
+      return NextResponse.json(
+        { success: true, history, transferRequests },
+        { headers: { "Cache-Control": "no-store, max-age=0" } }
       );
     }
 
@@ -271,6 +317,8 @@ export async function GET() {
         employees: employeesRes.data ?? [],
         departments: departmentsRes.data ?? [],
         projects: projectsRes.data ?? [],
+        history,
+        transferRequests,
       },
       {
         headers: {
@@ -386,10 +434,12 @@ export async function POST(request: Request) {
       );
     }
 
-    // 4. Verify the selected manager.
+    // 4. Verify the selected manager (must be a provisioned, operational manager).
     const { data: manager, error: selectedManagerError } = await admin
       .from("employees")
-      .select("id, user_id, project_id, is_reporting_manager")
+      .select(
+        "id, user_id, project_id, is_reporting_manager, status, first_name, last_name"
+      )
       .eq("id", managerId)
       .maybeSingle();
 
@@ -400,10 +450,7 @@ export async function POST(request: Request) {
       );
     }
 
-    if (
-      manager.is_reporting_manager !== true ||
-      !manager.user_id
-    ) {
+    if (manager.is_reporting_manager !== true || !manager.user_id) {
       return NextResponse.json(
         {
           success: false,
@@ -412,6 +459,21 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+
+    if (!isOperationalEmployee(manager.status)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            "Only Active or On Notice Reporting Managers can receive assignments.",
+        },
+        { status: 400 }
+      );
+    }
+
+    const managerName =
+      `${manager.first_name ?? ""} ${manager.last_name ?? ""}`.trim() ||
+      "Your Reporting Manager";
 
     // 5. Prevent assigning a manager to themselves.
     if (employeeIds.includes(manager.id)) {
@@ -429,7 +491,7 @@ export async function POST(request: Request) {
       const { data: existingEmployees, error: existingError } = await admin
         .from("employees")
         .select(
-          "id, employee_id, first_name, last_name, designation, reporting_manager_id"
+          "id, user_id, employee_id, first_name, last_name, designation, status, reporting_manager_id"
         )
         .in("id", employeeIds);
 
@@ -447,6 +509,30 @@ export async function POST(request: Request) {
           { status: 404 }
         );
       }
+
+      const ineligibleEmployees = existingEmployees.filter(
+        (emp) => !isOperationalEmployee(emp.status)
+      );
+
+      if (ineligibleEmployees.length > 0) {
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              "Only Active and On Notice employees can be assigned. Please remove inactive or exited employees from your selection.",
+            ineligibleEmployeeIds: ineligibleEmployees.map((emp) => emp.id),
+          },
+          { status: 400 }
+        );
+      }
+
+      // Circular reporting protection (A -> B -> A)
+      const circularResponse = await circularReportingGuard(
+        admin,
+        manager.id,
+        employeeIds
+      );
+      if (circularResponse) return circularResponse;
 
       const newlyAssignedEmployees = existingEmployees.filter(
         (emp) => emp.reporting_manager_id !== manager.id
@@ -480,6 +566,25 @@ export async function POST(request: Request) {
         excludeManagerId: manager.id,
       });
 
+      // Tell the employees who their new manager is.
+      await notifyEmployeesOfManagerChange(admin, {
+        employees: newlyAssignedEmployees,
+        managerName,
+        action: "assigned",
+      });
+
+      // Audit trail.
+      await logAssignmentHistory(
+        admin,
+        newlyAssignedEmployees.map((emp) => ({
+          employee_id: emp.id,
+          previous_manager_id: emp.reporting_manager_id ?? null,
+          new_manager_id: manager.id,
+          action: emp.reporting_manager_id ? "reassigned" : "assigned",
+          changed_by: user.id,
+        }))
+      );
+
       const count = updatedEmployees?.length ?? 0;
 
       return NextResponse.json({
@@ -498,7 +603,7 @@ export async function POST(request: Request) {
     const { data: employee, error: employeeError } = await admin
       .from("employees")
       .select(
-        "id, employee_id, first_name, last_name, designation, project_id, reporting_manager_id"
+        "id, user_id, employee_id, first_name, last_name, designation, status, project_id, reporting_manager_id"
       )
       .eq("id", employeeId)
       .maybeSingle();
@@ -509,15 +614,80 @@ export async function POST(request: Request) {
         { status: 404 }
       );
     }
+    if (!isOperationalEmployee(employee.status)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Only Active and On Notice employees can be assigned.",
+        },
+        { status: 400 }
+      );
+    }
 
     // 8. HR/CEO can assign across projects.
-    // Managers can only add unassigned employees.
+    // Managers can only add unassigned employees (or request a transfer).
     if (!isAdmin) {
-      if (employee.reporting_manager_id) {
+      if (
+        employee.reporting_manager_id &&
+        employee.reporting_manager_id !== manager.id
+      ) {
+        // Already owned by another manager: create a transfer request for HR/CEO.
+        const { data: pendingRequest } = await admin
+          .from("reporting_manager_transfer_requests")
+          .select("id")
+          .eq("employee_id", employee.id)
+          .eq("to_manager_id", manager.id)
+          .eq("status", "pending")
+          .maybeSingle();
+
+        if (pendingRequest) {
+          return NextResponse.json(
+            {
+              success: false,
+              transferRequested: true,
+              error:
+                "A transfer request for this employee is already waiting for HR/CEO approval.",
+            },
+            { status: 409 }
+          );
+        }
+
+        const reason =
+          typeof body.reason === "string" ? body.reason.trim().slice(0, 500) : null;
+
+        const { error: requestError } = await admin
+          .from("reporting_manager_transfer_requests")
+          .insert({
+            employee_id: employee.id,
+            from_manager_id: employee.reporting_manager_id,
+            to_manager_id: manager.id,
+            requested_by: user.id,
+            reason,
+            status: "pending",
+          });
+
+        if (requestError) {
+          console.error("Transfer request insert error:", requestError);
+          return NextResponse.json(
+            { success: false, error: "Failed to submit the transfer request." },
+            { status: 500 }
+          );
+        }
+
+        await notifyHrUsers(admin, {
+          title: "Transfer Request Pending",
+          message: `${managerName} has requested to take ${formatEmployeeSummary(
+            employee
+          )} into their team. Review it in Assign Reporting Manager > Transfer Requests.`,
+          employeeId: employee.id,
+        });
+
         return NextResponse.json(
           {
             success: false,
-            error: "This employee is already assigned to a Reporting Manager. A transfer request must be approved by HR/CEO.",
+            transferRequested: true,
+            error:
+              "This employee is already assigned to another Reporting Manager. A transfer request has been sent to HR/CEO for approval.",
           },
           { status: 409 }
         );
@@ -551,6 +721,12 @@ export async function POST(request: Request) {
         managerEmployeeId: manager.id,
       });
     }
+
+    // Circular reporting protection (A -> B -> A)
+    const circularResponse = await circularReportingGuard(admin, manager.id, [
+      employee.id,
+    ]);
+    if (circularResponse) return circularResponse;
 
     // 9. Save the assignment.
     let updateQuery = admin
@@ -612,6 +788,22 @@ export async function POST(request: Request) {
       });
     }
 
+    await notifyEmployeesOfManagerChange(admin, {
+      employees: [{ id: employee.id, user_id: employee.user_id }],
+      managerName,
+      action: "assigned",
+    });
+
+    await logAssignmentHistory(admin, [
+      {
+        employee_id: employee.id,
+        previous_manager_id: employee.reporting_manager_id ?? null,
+        new_manager_id: manager.id,
+        action: employee.reporting_manager_id ? "reassigned" : "assigned",
+        changed_by: user.id,
+      },
+    ]);
+
     return NextResponse.json({
       success: true,
       message: "Reporting Manager assigned successfully.",
@@ -642,7 +834,7 @@ export async function DELETE(request: Request) {
       return auth.errorResponse;
     }
 
-    const { isAdmin, admin } = auth;
+    const { user, isAdmin, admin } = auth;
 
     if (!isAdmin) {
       return NextResponse.json(
@@ -667,7 +859,7 @@ export async function DELETE(request: Request) {
     const { data: existingEmployees, error: existingError } = await admin
       .from("employees")
       .select(
-        "id, employee_id, first_name, last_name, designation, reporting_manager_id"
+        "id, user_id, employee_id, first_name, last_name, designation, status, reporting_manager_id"
       )
       .in("id", employeeIds);
 
@@ -676,6 +868,32 @@ export async function DELETE(request: Request) {
       return NextResponse.json(
         { success: false, error: "Failed to verify selected employees." },
         { status: 500 }
+      );
+    }
+
+    if (!existingEmployees || existingEmployees.length !== employeeIds.length) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "One or more selected employees were not found.",
+        },
+        { status: 404 }
+      );
+    }
+
+    const ineligibleEmployees = existingEmployees.filter(
+      (emp) => !isOperationalEmployee(emp.status)
+    );
+
+    if (ineligibleEmployees.length > 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            "Only Active and On Notice employees can be unassigned. Inactive or exited employees cannot be changed.",
+          ineligibleEmployeeIds: ineligibleEmployees.map((emp) => emp.id),
+        },
+        { status: 400 }
       );
     }
 
@@ -698,6 +916,26 @@ export async function DELETE(request: Request) {
       employees: (existingEmployees ?? []) as EmployeeNotificationTarget[],
       action: "unassigned",
     });
+
+    const previouslyAssigned = existingEmployees.filter((emp) =>
+      Boolean(emp.reporting_manager_id)
+    );
+
+    await notifyEmployeesOfManagerChange(admin, {
+      employees: previouslyAssigned,
+      action: "unassigned",
+    });
+
+    await logAssignmentHistory(
+      admin,
+      previouslyAssigned.map((emp) => ({
+        employee_id: emp.id,
+        previous_manager_id: emp.reporting_manager_id ?? null,
+        new_manager_id: null,
+        action: "unassigned" as const,
+        changed_by: user.id,
+      }))
+    );
 
     const count = updatedEmployees?.length ?? 0;
 

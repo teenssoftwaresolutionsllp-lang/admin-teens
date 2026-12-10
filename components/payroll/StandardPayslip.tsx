@@ -33,7 +33,7 @@ export type StandardPayslipProps = {
 
   workingDays?: number;
   paidDays?: number;
-  paidLeaves?: number;
+  pendingDays?: number;
   lopDays?: number;
 
   grossSalaryBeforeLOP: number;
@@ -60,7 +60,7 @@ export default function StandardPayslip({
   amountInWords,
   workingDays = 0,
   paidDays = 0,
-  paidLeaves = 0,
+  pendingDays = 0,
   lopDays = 0,
   grossSalaryBeforeLOP,
   grossDeductions,
@@ -190,9 +190,9 @@ export default function StandardPayslip({
 
         <div className="grid grid-cols-2 gap-2 text-center sm:grid-cols-4">
           {[
-            { label: "Working Days", value: workingDays },
-            { label: "Paid Days", value: paidDays },
-            { label: "Paid Leaves", value: paidLeaves },
+            { label: "Eligible Days", value: workingDays },
+            { label: "Verified Pay Days", value: paidDays },
+            { label: "Pending Days", value: pendingDays },
             { label: "LOP Days", value: lopDays },
           ].map((item) => (
             <div

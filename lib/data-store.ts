@@ -306,6 +306,20 @@ export class DataStore {
         .order("created_at", { ascending: false });
 
       if (!error && data && data.length > 0) {
+
+        console.log("[GET EMPLOYEES DEBUG]", {
+          totalEmployees: data.length,
+          tn5111Found: data.some(
+            (emp) =>
+              emp.employee_id === "TN5111" ||
+              emp.id === "221c3748-7dcb-4761-97bf-829b09a011d5"
+          ),
+          tn5111Record: data.find(
+            (emp) =>
+              emp.employee_id === "TN5111" ||
+              emp.id === "221c3748-7dcb-4761-97bf-829b09a011d5"
+          ),
+        });
         let projects: Project[] = [];
 
         if (includeProject) {
@@ -1197,15 +1211,15 @@ static async createProfileChangeRequest({
 
 
   // ==========================================
-// PAYROLL WORKING SATURDAYS
-// Uses existing public.holidays table
-//
-// A Saturday with title:
-// "Working Saturday"
-// ==========================================
-// =========================================================
-// GET WORKING SATURDAYS
-// =========================================================
+  // PAYROLL WORKING SATURDAYS
+  // Uses existing public.holidays table
+  //
+  // A Saturday with title:
+  // "Working Saturday"
+  // ==========================================
+  // =========================================================
+  // GET WORKING SATURDAYS
+  // =========================================================
 
   static async getWorkingSaturdays(
     year: number,
@@ -1759,6 +1773,26 @@ static async getAttendanceLogs(
 
     if (updateError) throw new Error(updateError.message);
 
+    // Check whether this employee qualifies for leave restoration.
+    if (
+      String(updatedLog.status ?? "").trim().toLowerCase() === "present"
+    ) {
+      const { error: restoreError } = await supabase.rpc(
+        "restore_leave_for_attendance_date",
+        {
+          p_employee_id: employee.id,
+          p_attendance_date: log.attendance_date,
+        }
+      );
+
+      if (restoreError) {
+        console.error(
+          "Leave restoration check failed:",
+          restoreError
+        );
+      }
+    }
+
     return updatedLog as AttendanceLog;
 
   }
@@ -2233,8 +2267,25 @@ static async getLeaveBalances(
     status: string;
   };
 
-  const approvedRequests =
-    (requests ?? []) as ApprovedLeaveRequest[];
+  const approvedRequests = (requests ?? []) as ApprovedLeaveRequest[];
+
+
+  // Fetch recorded leave restorations for this employee.
+  const { data: restorationRows, error: restorationError } =
+    await supabase
+      .from("leave_attendance_restorations")
+      .select("leave_type_id, attendance_date, restored_days, balance_credited_at")
+      .eq("employee_id", employeeUuid)
+      .gte("attendance_date", `${joiningYear}-01-01`)
+      .lte("attendance_date", `${year}-12-31`);
+
+  if (restorationError) {
+    throw new Error(
+      `Failed to load leave restorations: ${restorationError.message}`
+    );
+  }
+
+  const restorations = restorationRows ?? [];
 
   // Calculate the approved leave used in a selected year.
   const getYearlyUsedDays = (
@@ -2261,7 +2312,7 @@ static async getLeaveBalances(
       999
     );
 
-    return approvedRequests
+    const grossUsedDays = approvedRequests
       .filter(
         (request) =>
           request.leave_type_id === leaveTypeId
@@ -2324,7 +2375,23 @@ static async getLeaveBalances(
             totalCalendarDays
         );
       }, 0);
-  };
+
+      const restoredDays = restorations
+        .filter(
+          (restoration) =>
+            restoration.leave_type_id === leaveTypeId &&
+            Number(String(restoration.attendance_date).slice(0, 4)) ===
+              selectedYear &&
+            restoration.balance_credited_at != null
+        )
+        .reduce(
+          (total, restoration) =>
+            total + Number(restoration.restored_days ?? 0),
+          0
+        );
+
+      return Math.max(0, grossUsedDays - restoredDays);
+    };
 
   // Joining-year CL accrues from the joining month.
   // Joining-year SL starts in the joining month only
@@ -2439,6 +2506,7 @@ const getAnnualCredits = (
       balance_days: Number(balanceDays.toFixed(2)),
     });
   }
+  // console.log("[LEAVE BALANCES BEFORE UPSERT]", balancesToSave);
 
   // IMPORTANT:
   // Save balances in Supabase, not only in the cache.
@@ -2493,6 +2561,46 @@ const getAnnualCredits = (
 
   return [];
 }
+
+  static async getLeaveAttendanceRestorations(
+    startDate: string,
+    endDate: string
+  ): Promise<
+    {
+      id: string;
+      leave_request_id: string;
+      employee_id: string;
+      leave_type_id: string;
+      attendance_date: string;
+      restored_days: number | string;
+      balance_credited_at: string | null;
+    }[]
+  > {
+    const supabase = await createAdminClient();
+
+    const { data, error } = await supabase
+      .from("leave_attendance_restorations")
+      .select(`
+        id,
+        leave_request_id,
+        employee_id,
+        leave_type_id,
+        attendance_date,
+        restored_days,
+        balance_credited_at
+      `)
+      .gte("attendance_date", startDate)
+      .lte("attendance_date", endDate)
+      .not("balance_credited_at", "is", null);
+
+    if (error) {
+      throw new Error(
+        `Failed to load credited leave restorations: ${error.message}`
+      );
+    }
+
+    return data ?? [];
+  }
 
 
   static async getLeaveRequests(employeeId?: string): Promise<LeaveRequest[]> {
@@ -2560,524 +2668,514 @@ const getAnnualCredits = (
     return requests;
   }
 
+  static async createLeaveRequest({
+    employeeId,
+    leaveTypeId,
+    startDate,
+    endDate,
+    totalDays,
+    isHalfDay = false,
+    reason,
+    supportingDocumentUrl,
+    leaveDuration,
+    leaveDurationUnit,
+    halfDayDuration = null,
+  }: {
+    employeeId: string;
+    leaveTypeId: string;
+    startDate: string;
+    endDate: string;
+    totalDays: number;
+    isHalfDay?: boolean;
+    reason: string;
+    supportingDocumentUrl?: string;
+    leaveDuration?: number;
+    leaveDurationUnit?: "days";
+    halfDayDuration?: "first_half" | "second_half" | null;
+  }): Promise<LeaveRequest> {
+    const cache = getCache();
+    const supabase = await createAdminClient();
 
+    const employee = await this.getEmployeeById(employeeId);
 
-static async createLeaveRequest({
-  employeeId,
-  leaveTypeId,
-  startDate,
-  endDate,
-  totalDays,
-  isHalfDay = false,
-  reason,
-  supportingDocumentUrl,
-  leaveDuration,
-  leaveDurationUnit,
-  halfDayDuration = null,
-}: {
-  employeeId: string;
-  leaveTypeId: string;
-  startDate: string;
-  endDate: string;
-  totalDays: number;
-  isHalfDay?: boolean;
-  reason: string;
-  supportingDocumentUrl?: string;
-  leaveDuration?: number;
-  leaveDurationUnit?: "days";
-  halfDayDuration?: "first_half" | "second_half" | null;
-}): Promise<LeaveRequest> {
-  const cache = getCache();
-  const supabase = await createAdminClient();
-
-  const employee = await this.getEmployeeById(employeeId);
-
-  if (!employee) {
-    throw new Error("Employee not found");
-  }
-
-  const { data: leaveType, error: leaveTypeError } =
-    await supabase
-      .from("leave_types")
-      .select("*")
-      .eq("id", leaveTypeId)
-      .maybeSingle();
-
-  if (leaveTypeError) {
-    throw new Error(leaveTypeError.message);
-  }
-
-  const allowedLeaveCodes = [
-    "CL",
-    "SL",
-    "EL",
-    "LOP",
-    "ML",
-    "PL",
-  ];
-
-  if (
-    !leaveType ||
-    !leaveType.is_active ||
-    !allowedLeaveCodes.includes(
-      String(leaveType.code).toUpperCase()
-    )
-  ) {
-    throw new Error("Invalid or inactive leave type");
-  }
-
-  const code = String(leaveType.code).toUpperCase();
-
-  // Validate dates.
-  const datePattern = /^\d{4}-\d{2}-\d{2}$/;
-
-  if (
-    !datePattern.test(startDate) ||
-    !datePattern.test(endDate) ||
-    Number.isNaN(Date.parse(`${startDate}T00:00:00.000Z`)) ||
-    Number.isNaN(Date.parse(`${endDate}T00:00:00.000Z`)) ||
-    endDate < startDate
-  ) {
-    throw new Error("Please provide valid leave dates");
-  }
-
-  if (!reason?.trim()) {
-    throw new Error("Please provide a reason for leave");
-  }
-
-  // Calculate calendar days, including weekends.
-  const start = new Date(`${startDate}T00:00:00.000Z`);
-  const end = new Date(`${endDate}T00:00:00.000Z`);
-
-  const totalCalendarDays =
-    Math.floor(
-      (end.getTime() - start.getTime()) / 86400000
-    ) + 1;
-
-  if (totalCalendarDays <= 0) {
-    throw new Error("Invalid leave duration");
-  }
-
-  // Calculate working days, excluding Saturday and Sunday.
-  let totalWorkingDays = 0;
-  const current = new Date(start);
-
-  while (current <= end) {
-    const day = current.getUTCDay();
-
-    if (day !== 0 && day !== 6) {
-      totalWorkingDays++;
+    if (!employee) {
+      throw new Error("Employee not found");
     }
 
-    current.setUTCDate(current.getUTCDate() + 1);
-  }
-
-  let validatedTotalDays = isHalfDay
-    ? 0.5
-    : totalCalendarDays;
-
-  const duration = leaveDuration ?? null;
-  const durationUnit = leaveDurationUnit ?? null;
-
-  // =====================================================
-  // MATERNITY AND PATERNITY VALIDATIONS
-  // =====================================================
-
-  if (code === "ML" || code === "PL") {
-    if (isHalfDay) {
-      throw new Error(
-        "Half-day leave is not available for Maternity or Paternity Leave"
-      );
-    }
-
-    const gender = String(
-      (employee as { gender?: string }).gender ?? ""
-    )
-      .trim()
-      .toLowerCase();
-
-    if (
-      code === "ML" &&
-      !["female", "f"].includes(gender)
-    ) {
-      throw new Error(
-        "Maternity Leave is available only for female employees"
-      );
-    }
-
-    if (
-      code === "PL" &&
-      !["male", "m"].includes(gender)
-    ) {
-      throw new Error(
-        "Paternity Leave is available only for male employees"
-      );
-    }
-
-    if (!supportingDocumentUrl?.trim()) {
-      throw new Error(
-        "Please upload the supporting document before applying"
-      );
-    }
-
-    if (
-      duration === null ||
-      !Number.isInteger(duration)
-    ) {
-      throw new Error("Please select a valid leave duration");
-    }
-
-    if (durationUnit !== "days") {
-      throw new Error("Leave duration must be provided in days");
-    }
-
-    // Maternity: 90 or 180 calendar days.
-    if (code === "ML") {
-      if (![90, 180].includes(duration)) {
-        throw new Error(
-          "Select maternity leave for 3 months (90 days) or 6 months (180 days)"
-        );
-      }
-    }
-
-    // Paternity: 2, 7, 14, 21 or 28 calendar days.
-    if (code === "PL") {
-      if (![2, 7, 14, 21, 28].includes(duration)) {
-        throw new Error(
-          "Paternity Leave duration must be 2 days, 1, 2, 3, or 4 weeks"
-        );
-      }
-    }
-
-    // Calculate expected end date using calendar days.
-    const expectedEnd = new Date(start);
-
-    expectedEnd.setUTCDate(
-      expectedEnd.getUTCDate() + duration - 1
-    );
-
-    const expectedEndString = expectedEnd
-      .toISOString()
-      .slice(0, 10);
-
-    if (endDate !== expectedEndString) {
-      throw new Error(
-        `End date does not match the selected leave duration. Expected ${expectedEndString}`
-      );
-    }
-
-    if (
-      totalCalendarDays !== duration ||
-      Number(totalDays) !== duration
-    ) {
-      throw new Error(
-        `Selected leave duration must be exactly ${duration} calendar days`
-      );
-    }
-
-    validatedTotalDays = duration;
-  }
-
-  // =====================================================
-  // HALF-DAY VALIDATION
-  // =====================================================
-
-  if (isHalfDay && startDate !== endDate) {
-    throw new Error(
-      "Half-day leave must be applied for one date only"
-    );
-  }
-
-  if (
-    isHalfDay &&
-    !["first_half", "second_half"].includes(
-      String(halfDayDuration)
-    )
-  ) {
-    throw new Error("Please select the half-day duration");
-  }
-
-  // =====================================================
-  // REGULAR LEAVE CALCULATION
-  //
-  // CL, SL, EL = Calendar days.
-  // LOP = Working days only.
-  // =====================================================
-
-  if (!["ML", "PL"].includes(code)) {
-    const expectedDays =
-      code === "LOP"
-        ? totalWorkingDays
-        : totalCalendarDays;
-
-    if (isHalfDay) {
-      validatedTotalDays = 0.5;
-    } else {
-      if (expectedDays <= 0) {
-        throw new Error(
-          "LOP cannot be applied for Saturday and Sunday because they are non-working days."
-        );
-      }
-
-      if (
-        Math.abs(Number(totalDays) - expectedDays) > 0.001
-      ) {
-        throw new Error(
-          code === "LOP"
-            ? `Invalid LOP duration. Expected ${expectedDays} working day(s), excluding Saturday and Sunday.`
-            : `Invalid leave duration. Expected ${expectedDays} calendar day(s), including Saturday and Sunday.`
-        );
-      }
-
-      validatedTotalDays = expectedDays;
-    }
-  }
-
-  // =====================================================
-  // CREATE LEAVE REQUEST
-  // Initial status: pending_manager
-  // =====================================================
-
-  const insertPayload: Record<string, unknown> = {
-    employee_id: employee.id,
-    leave_type_id: leaveTypeId,
-    start_date: startDate,
-    end_date: endDate,
-    total_days: validatedTotalDays,
-    is_half_day: isHalfDay,
-    reason: reason.trim(),
-    status: "pending_manager",
-  };
-
-  if (isHalfDay) {
-    insertPayload.leave_duration = halfDayDuration;
-  }
-
-  if (code === "ML" || code === "PL") {
-    insertPayload.supporting_document_url =
-      supportingDocumentUrl!.trim();
-
-    insertPayload.leave_duration = duration;
-    insertPayload.leave_duration_unit = durationUnit;
-  }
-
-  const { data, error } = await supabase
-    .from("leave_requests")
-    .insert(insertPayload)
-    .select("*, employee:employees(*), leave_type:leave_types(*)")
-    .single();
-
-  if (error) {
-    throw new Error(error.message);
-  }
-
-  if (!data) {
-    throw new Error(
-      "Leave request was not returned after insert"
-    );
-  }
-
-  const createdRequest = data as LeaveRequest;
-
-  cache.leaveRequests.unshift(createdRequest);
-
-  return createdRequest;
-}
-
-
-
- 
-
-
-static async reviewLeaveRequest({
-  requestId,
-  status,
-  reviewerId,
-  rejectionReason,
-}: {
-  requestId: string;
-  status: "approved" | "rejected";
-  reviewerId: string;
-  rejectionReason?: string;
-}): Promise<boolean> {
-  const cache = getCache();
-  const supabase = await createAdminClient();
-
-  // 1. Fetch request details.
-  const { data: req, error: requestError } =
-    await supabase
-      .from("leave_requests")
-      .select("*")
-      .eq("id", requestId)
-      .maybeSingle();
-
-  if (requestError) {
-    throw new Error(requestError.message);
-  }
-
-  if (!req) {
-    return false;
-  }
-
-  if (req.status !== "pending") {
-    throw new Error(
-      `Leave request has already been ${req.status}.`
-    );
-  }
-
-  // 2. Initialize missing balances before the transaction.
-  // The SQL function will lock and update balances atomically.
-  let leaveType: {
-    id: string;
-    name: string;
-    code: string | null;
-  } | null = null;
-
-  const years: number[] = [];
-
-  if (status === "approved") {
-    const { data: type, error: typeError } =
+    const { data: leaveType, error: leaveTypeError } =
       await supabase
         .from("leave_types")
-        .select("id, name, code")
-        .eq("id", req.leave_type_id)
+        .select("*")
+        .eq("id", leaveTypeId)
         .maybeSingle();
 
-    if (typeError) {
-      throw new Error(typeError.message);
+    if (leaveTypeError) {
+      throw new Error(leaveTypeError.message);
     }
 
-    if (!type) {
-      throw new Error("Leave type not found.");
+    const allowedLeaveCodes = [
+      "CL",
+      "SL",
+      "EL",
+      "LOP",
+      "ML",
+      "PL",
+    ];
+
+    if (
+      !leaveType ||
+      !leaveType.is_active ||
+      !allowedLeaveCodes.includes(
+        String(leaveType.code).toUpperCase()
+      )
+    ) {
+      throw new Error("Invalid or inactive leave type");
     }
 
-    leaveType = type;
+    const code = String(leaveType.code).toUpperCase();
 
-    const code = String(type.code ?? "").toUpperCase();
-    const name = String(type.name ?? "").toLowerCase();
+    // Validate dates.
+    const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 
-    const isLOP =
-      code === "LOP" ||
-      name.includes("loss of pay");
+    if (
+      !datePattern.test(startDate) ||
+      !datePattern.test(endDate) ||
+      Number.isNaN(Date.parse(`${startDate}T00:00:00.000Z`)) ||
+      Number.isNaN(Date.parse(`${endDate}T00:00:00.000Z`)) ||
+      endDate < startDate
+    ) {
+      throw new Error("Please provide valid leave dates");
+    }
 
-    const isSpecialLeave =
-      ["ML", "PL"].includes(code) ||
-      name.includes("maternity") ||
-      name.includes("paternity");
+    if (!reason?.trim()) {
+      throw new Error("Please provide a reason for leave");
+    }
 
-    // Only normal leave types require CL/SL balances.
-    if (!isLOP && !isSpecialLeave) {
-      const start = new Date(`${req.start_date}T00:00:00.000Z`);
-      const end = new Date(`${req.end_date}T00:00:00.000Z`);
+    // Calculate calendar days, including weekends.
+    const start = new Date(`${startDate}T00:00:00.000Z`);
+    const end = new Date(`${endDate}T00:00:00.000Z`);
+
+    const totalCalendarDays =
+      Math.floor(
+        (end.getTime() - start.getTime()) / 86400000
+      ) + 1;
+
+    if (totalCalendarDays <= 0) {
+      throw new Error("Invalid leave duration");
+    }
+
+    // Calculate working days, excluding Saturday and Sunday.
+    let totalWorkingDays = 0;
+    const current = new Date(start);
+
+    while (current <= end) {
+      const day = current.getUTCDay();
+
+      if (day !== 0 && day !== 6) {
+        totalWorkingDays++;
+      }
+
+      current.setUTCDate(current.getUTCDate() + 1);
+    }
+
+    let validatedTotalDays = isHalfDay
+      ? 0.5
+      : totalCalendarDays;
+
+    const duration = leaveDuration ?? null;
+    const durationUnit = leaveDurationUnit ?? null;
+
+    // =====================================================
+    // MATERNITY AND PATERNITY VALIDATIONS
+    // =====================================================
+
+    if (code === "ML" || code === "PL") {
+      if (isHalfDay) {
+        throw new Error(
+          "Half-day leave is not available for Maternity or Paternity Leave"
+        );
+      }
+
+      const gender = String(
+        (employee as { gender?: string }).gender ?? ""
+      )
+        .trim()
+        .toLowerCase();
 
       if (
-        Number.isNaN(start.getTime()) ||
-        Number.isNaN(end.getTime()) ||
-        end < start
+        code === "ML" &&
+        !["female", "f"].includes(gender)
       ) {
-        throw new Error("Invalid leave request dates.");
+        throw new Error(
+          "Maternity Leave is available only for female employees"
+        );
       }
 
-      const startYear = start.getUTCFullYear();
-      const endYear = end.getUTCFullYear();
-
-      for (
-        let year = startYear;
-        year <= endYear;
-        year++
+      if (
+        code === "PL" &&
+        !["male", "m"].includes(gender)
       ) {
-        years.push(year);
-
-        // Keep your existing balance initialization logic.
-        await DataStore.getLeaveBalances(
-          req.employee_id,
-          year
+        throw new Error(
+          "Paternity Leave is available only for male employees"
         );
+      }
+
+      if (!supportingDocumentUrl?.trim()) {
+        throw new Error(
+          "Please upload the supporting document before applying"
+        );
+      }
+
+      if (
+        duration === null ||
+        !Number.isInteger(duration)
+      ) {
+        throw new Error("Please select a valid leave duration");
+      }
+
+      if (durationUnit !== "days") {
+        throw new Error("Leave duration must be provided in days");
+      }
+
+      // Maternity: 90 or 180 calendar days.
+      if (code === "ML") {
+        if (![90, 180].includes(duration)) {
+          throw new Error(
+            "Select maternity leave for 3 months (90 days) or 6 months (180 days)"
+          );
+        }
+      }
+
+      // Paternity: 2, 7, 14, 21 or 28 calendar days.
+      if (code === "PL") {
+        if (![2, 7, 14, 21, 28].includes(duration)) {
+          throw new Error(
+            "Paternity Leave duration must be 2 days, 1, 2, 3, or 4 weeks"
+          );
+        }
+      }
+
+      // Calculate expected end date using calendar days.
+      const expectedEnd = new Date(start);
+
+      expectedEnd.setUTCDate(
+        expectedEnd.getUTCDate() + duration - 1
+      );
+
+      const expectedEndString = expectedEnd
+        .toISOString()
+        .slice(0, 10);
+
+      if (endDate !== expectedEndString) {
+        throw new Error(
+          `End date does not match the selected leave duration. Expected ${expectedEndString}`
+        );
+      }
+
+      if (
+        totalCalendarDays !== duration ||
+        Number(totalDays) !== duration
+      ) {
+        throw new Error(
+          `Selected leave duration must be exactly ${duration} calendar days`
+        );
+      }
+
+      validatedTotalDays = duration;
+    }
+
+    // =====================================================
+    // HALF-DAY VALIDATION
+    // =====================================================
+
+    if (isHalfDay && startDate !== endDate) {
+      throw new Error(
+        "Half-day leave must be applied for one date only"
+      );
+    }
+
+    if (
+      isHalfDay &&
+      !["first_half", "second_half"].includes(
+        String(halfDayDuration)
+      )
+    ) {
+      throw new Error("Please select the half-day duration");
+    }
+
+    // =====================================================
+    // REGULAR LEAVE CALCULATION
+    //
+    // CL, SL, EL = Calendar days.
+    // LOP = Working days only.
+    // =====================================================
+
+    if (!["ML", "PL"].includes(code)) {
+      const expectedDays =
+        code === "LOP"
+          ? totalWorkingDays
+          : totalCalendarDays;
+
+      if (isHalfDay) {
+        validatedTotalDays = 0.5;
+      } else {
+        if (expectedDays <= 0) {
+          throw new Error(
+            "LOP cannot be applied for Saturday and Sunday because they are non-working days."
+          );
+        }
+
+        if (
+          Math.abs(Number(totalDays) - expectedDays) > 0.001
+        ) {
+          throw new Error(
+            code === "LOP"
+              ? `Invalid LOP duration. Expected ${expectedDays} working day(s), excluding Saturday and Sunday.`
+              : `Invalid leave duration. Expected ${expectedDays} calendar day(s), including Saturday and Sunday.`
+          );
+        }
+
+        validatedTotalDays = expectedDays;
       }
     }
+
+    // =====================================================
+    // CREATE LEAVE REQUEST
+    // Initial status: pending_manager
+    // =====================================================
+
+    const insertPayload: Record<string, unknown> = {
+      employee_id: employee.id,
+      leave_type_id: leaveTypeId,
+      start_date: startDate,
+      end_date: endDate,
+      total_days: validatedTotalDays,
+      is_half_day: isHalfDay,
+      reason: reason.trim(),
+      status: "pending_manager",
+    };
+
+    if (isHalfDay) {
+      insertPayload.leave_duration = halfDayDuration;
+    }
+
+    if (code === "ML" || code === "PL") {
+      insertPayload.supporting_document_url =
+        supportingDocumentUrl!.trim();
+
+      insertPayload.leave_duration = duration;
+      insertPayload.leave_duration_unit = durationUnit;
+    }
+
+    const { data, error } = await supabase
+      .from("leave_requests")
+      .insert(insertPayload)
+      .select("*, employee:employees(*), leave_type:leave_types(*)")
+      .single();
+
+    if (error) {
+      throw new Error(error.message);
+    }
+
+    if (!data) {
+      throw new Error(
+        "Leave request was not returned after insert"
+      );
+    }
+
+    const createdRequest = data as LeaveRequest;
+
+    cache.leaveRequests.unshift(createdRequest);
+
+    return createdRequest;
   }
+  static async reviewLeaveRequest({
+    requestId,
+    status,
+    reviewerId,
+    rejectionReason,
+  }: {
+    requestId: string;
+    status: "approved" | "rejected";
+    reviewerId: string;
+    rejectionReason?: string;
+  }): Promise<boolean> {
+    const cache = getCache();
+    const supabase = await createAdminClient();
 
-  // 3. Execute the complete review in one database transaction.
-  const { data: success, error: reviewError } =
-    await supabase.rpc("review_leave_request_atomic", {
-      p_request_id: requestId,
-      p_status: status,
-      p_reviewer_id: reviewerId,
-      p_rejection_reason: rejectionReason || null,
-    });
+    // 1. Fetch request details.
+    const { data: req, error: requestError } =
+      await supabase
+        .from("leave_requests")
+        .select("*")
+        .eq("id", requestId)
+        .maybeSingle();
 
-  if (reviewError) {
-    throw new Error(reviewError.message);
-  }
+    if (requestError) {
+      throw new Error(requestError.message);
+    }
 
-  if (success !== true) {
-    return false;
-  }
+    if (!req) {
+      return false;
+    }
 
-  // 4. Synchronize leave request cache.
-  const cachedRequest = cache.leaveRequests.find(
-    (item) => item.id === requestId
-  );
+    if (req.status !== "pending") {
+      throw new Error(
+        `Leave request has already been ${req.status}.`
+      );
+    }
 
-  if (cachedRequest) {
-    cachedRequest.status = status;
-    cachedRequest.reviewed_by = reviewerId;
-    cachedRequest.reviewed_at = new Date().toISOString();
-    cachedRequest.rejection_reason =
-      status === "rejected"
-        ? rejectionReason || null
-        : null;
-  }
+    // 2. Initialize missing balances before the transaction.
+    // The SQL function will lock and update balances atomically.
+    let leaveType: {
+      id: string;
+      name: string;
+      code: string | null;
+    } | null = null;
 
-  // 5. Refresh balance cache after successful approval.
-  if (
-    status === "approved" &&
-    leaveType &&
-    years.length > 0
-  ) {
-    for (const year of years) {
-      const { data: balances, error: balanceError } =
+    const years: number[] = [];
+
+    if (status === "approved") {
+      const { data: type, error: typeError } =
         await supabase
-          .from("employee_leave_balances")
-          .select("*")
-          .eq("employee_id", req.employee_id)
-          .eq("leave_type_id", req.leave_type_id)
-          .eq("year", year);
+          .from("leave_types")
+          .select("id, name, code")
+          .eq("id", req.leave_type_id)
+          .maybeSingle();
 
-      if (balanceError) {
-        console.error(
-          "Failed to refresh leave balance cache:",
-          balanceError.message
-        );
-        continue;
+      if (typeError) {
+        throw new Error(typeError.message);
       }
 
-      for (const balance of balances ?? []) {
-        const index = cache.leaveBalances.findIndex(
-          (item) =>
-            item.employee_id === balance.employee_id &&
-            item.leave_type_id === balance.leave_type_id &&
-            item.year === balance.year
-        );
+      if (!type) {
+        throw new Error("Leave type not found.");
+      }
 
-        const updatedBalance = {
-          ...balance,
-          leave_type: leaveType,
-        } as EmployeeLeaveBalance;
+      leaveType = type;
 
-        if (index >= 0) {
-          cache.leaveBalances[index] = updatedBalance;
-        } else {
-          cache.leaveBalances.push(updatedBalance);
+      const code = String(type.code ?? "").toUpperCase();
+      const name = String(type.name ?? "").toLowerCase();
+
+      const isLOP =
+        code === "LOP" ||
+        name.includes("loss of pay");
+
+      const isSpecialLeave =
+        ["ML", "PL"].includes(code) ||
+        name.includes("maternity") ||
+        name.includes("paternity");
+
+      // Only normal leave types require CL/SL balances.
+      if (!isLOP && !isSpecialLeave) {
+        const start = new Date(`${req.start_date}T00:00:00.000Z`);
+        const end = new Date(`${req.end_date}T00:00:00.000Z`);
+
+        if (
+          Number.isNaN(start.getTime()) ||
+          Number.isNaN(end.getTime()) ||
+          end < start
+        ) {
+          throw new Error("Invalid leave request dates.");
+        }
+
+        const startYear = start.getUTCFullYear();
+        const endYear = end.getUTCFullYear();
+
+        for (
+          let year = startYear;
+          year <= endYear;
+          year++
+        ) {
+          years.push(year);
+
+          // Keep your existing balance initialization logic.
+          await DataStore.getLeaveBalances(
+            req.employee_id,
+            year
+          );
         }
       }
     }
+
+    // 3. Execute the complete review in one database transaction.
+    const { data: success, error: reviewError } =
+      await supabase.rpc("review_leave_request_atomic", {
+        p_request_id: requestId,
+        p_status: status,
+        p_reviewer_id: reviewerId,
+        p_rejection_reason: rejectionReason || null,
+      });
+
+    if (reviewError) {
+      throw new Error(reviewError.message);
+    }
+
+    if (success !== true) {
+      return false;
+    }
+
+    // 4. Synchronize leave request cache.
+    const cachedRequest = cache.leaveRequests.find(
+      (item) => item.id === requestId
+    );
+
+    if (cachedRequest) {
+      cachedRequest.status = status;
+      cachedRequest.reviewed_by = reviewerId;
+      cachedRequest.reviewed_at = new Date().toISOString();
+      cachedRequest.rejection_reason =
+        status === "rejected"
+          ? rejectionReason || null
+          : null;
+    }
+
+    // 5. Refresh balance cache after successful approval.
+    if (
+      status === "approved" &&
+      leaveType &&
+      years.length > 0
+    ) {
+      for (const year of years) {
+        const { data: balances, error: balanceError } =
+          await supabase
+            .from("employee_leave_balances")
+            .select("*")
+            .eq("employee_id", req.employee_id)
+            .eq("leave_type_id", req.leave_type_id)
+            .eq("year", year);
+
+        if (balanceError) {
+          console.error(
+            "Failed to refresh leave balance cache:",
+            balanceError.message
+          );
+          continue;
+        }
+
+        for (const balance of balances ?? []) {
+          const index = cache.leaveBalances.findIndex(
+            (item) =>
+              item.employee_id === balance.employee_id &&
+              item.leave_type_id === balance.leave_type_id &&
+              item.year === balance.year
+          );
+
+          const updatedBalance = {
+            ...balance,
+            leave_type: leaveType,
+          } as EmployeeLeaveBalance;
+
+          if (index >= 0) {
+            cache.leaveBalances[index] = updatedBalance;
+          } else {
+            cache.leaveBalances.push(updatedBalance);
+          }
+        }
+      }
+    }
+
+    return true;
   }
-
-  return true;
-}
-
-
 
   // ==========================================
   // SALARY COMPONENTS & PAYROLL ENGINE
