@@ -32,6 +32,7 @@ import {
   Check,
 } from "lucide-react";
 import jobTitlesData from "@/data/employee_job_titles.json";
+import countryPhoneCodesData from "@/data/phone-code.json";
 
 const jobTitlesList: string[] = Array.from(
   new Set(
@@ -357,6 +358,17 @@ const initialForm = {
   tds_eligible: "",
 };
 
+type CountryPhoneCode = {
+  name: string;
+  iso2: string;
+  callingCode: string;
+  flag: string;
+};
+
+const COUNTRY_CODES: CountryPhoneCode[] = (
+  countryPhoneCodesData as { countries: CountryPhoneCode[] }
+).countries;
+
 const statusLabels: Record<string, string> = {
   selected: "Selected",
   offer_sent: "Offer Sent",
@@ -434,6 +446,7 @@ export default function JoiningCandidates() {
   const router = useAppRouter();
 
   const [form, setForm] = useState(initialForm);
+  const [mobileCountryCode, setMobileCountryCode] = useState("+91");
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [departmentsLoading, setDepartmentsLoading] = useState(true);
@@ -1091,6 +1104,12 @@ export default function JoiningCandidates() {
       return;
     }
 
+
+    if (!/^[0-9]{10}$/.test(form.mobile_number)) {
+      showToast("error", "Mobile number must contain exactly 10 digits.");
+      return;
+    }
+
     setSaving(true);
 
     try {
@@ -1101,7 +1120,7 @@ export default function JoiningCandidates() {
           first_name: form.first_name,
           last_name: form.last_name,
           personal_email: form.personal_email,
-          mobile_number: form.mobile_number,
+          mobile_number: `${mobileCountryCode}${form.mobile_number.trim()}`,
           designation: form.designation,
           annual_ctc: Number(form.annual_ctc),
           gender: form.gender,
@@ -1367,11 +1386,12 @@ export default function JoiningCandidates() {
       return;
     }
 
-    if (
-      offerEditForm.mobile_number.trim().length < 7 ||
-      offerEditForm.mobile_number.trim().length > 20
-    ) {
-      setOfferEditError("Enter a valid mobile number (7 to 20 digits).");
+    const mobileDigits = offerEditForm.mobile_number.replace(/\D/g, "");
+
+    if (!/^91[0-9]{10}$/.test(mobileDigits)) {
+      setOfferEditError(
+        "Mobile number must contain exactly 10 digits after +91."
+      );
       return;
     }
 
@@ -1884,20 +1904,44 @@ export default function JoiningCandidates() {
                 />
               </label>
 
-              <label className={labelClass}>
+              <div className={labelClass}>
                 Mobile number *
-                <input
-                  required
-                  type="tel"
-                  maxLength={20}
-                  value={form.mobile_number}
-                  onChange={(e) =>
-                    updateField("mobile_number", e.target.value)
-                  }
-                  className={inputClass}
-                  placeholder="Mobile number"
-                />
-              </label>
+                <div className="mt-1.5 flex min-w-0 gap-2">
+                  <select
+                    aria-label="Country calling code"
+                    value={mobileCountryCode}
+                    onChange={(e) => setMobileCountryCode(e.target.value)}
+                    className="w-[118px] shrink-0 rounded-xl border border-slate-200 bg-white px-2.5 py-2.5 text-xs sm:text-sm font-medium text-slate-800 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                  >
+                    {COUNTRY_CODES.map((country) => (
+                      <option
+                        key={country.iso2}
+                        value={country.callingCode}
+                      >
+                        {country.flag} {country.callingCode}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    required
+                    type="tel"
+                    inputMode="numeric"
+                    minLength={10}
+                    maxLength={10}
+                    pattern="[0-9]{10}"
+                    value={form.mobile_number}
+                    onChange={(e) =>
+                      updateField(
+                        "mobile_number",
+                        e.target.value.replace(/[^0-9]/g, "").slice(0, 10)
+                      )
+                    }
+                    className={inputClass.replace("mt-1.5 ", "")}
+                    placeholder="Enter 10-digit mobile number"
+                    autoComplete="tel-national"
+                  />
+                </div>
+              </div>
 
               <label className={labelClass}>
                 Gender *
@@ -2973,13 +3017,20 @@ export default function JoiningCandidates() {
                       Mobile number *
                       <input
                         type="tel"
+                        inputMode="numeric"
+                        maxLength={13}
                         value={offerEditForm.mobile_number}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const digits = e.target.value.replace(/\D/g, "");
+                          const mobile = digits.startsWith("91")
+                            ? digits.slice(2, 12)
+                            : digits.slice(0, 10);
+
                           setOfferEditForm((v) => ({
                             ...v,
-                            mobile_number: e.target.value,
-                          }))
-                        }
+                            mobile_number: `+91${mobile}`,
+                          }));
+                        }}
                         className={inputClass}
                         placeholder="+91 98765 43210"
                         autoComplete="tel"

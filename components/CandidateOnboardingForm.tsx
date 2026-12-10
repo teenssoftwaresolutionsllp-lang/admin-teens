@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Image from "next/image";
+import countryPhoneCodesData from "@/data/phone-code.json";
 type Candidate = {
   firstName: string;
   lastName: string;
@@ -30,6 +31,7 @@ type EmploymentHistoryItem = {
   employmentEndDate: string;
   referencePersonName: string;
   referencePersonDesignation: string;
+  referenceCountryCode: string;
   referenceContactNumber: string;
   referenceOfficialEmail: string;
 };
@@ -52,6 +54,7 @@ type OnboardingData = {
     employmentEndDate?: unknown;
     referencePersonName?: unknown;
     referencePersonDesignation?: unknown;
+    referenceCountryCode?: unknown;
     referenceContactNumber?: unknown;
     referenceOfficialEmail?: unknown;
   };
@@ -182,6 +185,8 @@ type OnboardingDocument = {
 
 const MAX_EMPLOYERS = 20;
 
+const PHONE_COUNTRY_CODES = countryPhoneCodesData.countries;
+
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -262,6 +267,7 @@ function createEmptyEmployment(): EmploymentHistoryItem {
     employmentEndDate: "",
     referencePersonName: "",
     referencePersonDesignation: "",
+    referenceCountryCode: "+91",
     referenceContactNumber: "",
     referenceOfficialEmail: "",
   };
@@ -679,6 +685,12 @@ function validateFinalSubmission(form: FormValues, intermediateQualification: "1
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(employer.referenceOfficialEmail.trim())) {
       return `Please enter a valid Reference Official Email for Previous Employer ${index + 1}.`;
     }
+    if (
+      employer.referenceContactNumber.trim() &&
+      !/^\d{10}$/.test(employer.referenceContactNumber)
+    ) {
+      return `Please enter exactly 10 digits for the Reference Contact Number of Previous Employer ${index + 1}.`;
+    }
   }
 
   return null;
@@ -739,6 +751,7 @@ function readEmploymentHistory(
     referencePersonDesignation: readString(
       item?.referencePersonDesignation
     ),
+    referenceCountryCode: readString(item?.referenceCountryCode) || "+91",
     referenceContactNumber: readString(
       item?.referenceContactNumber
     ),
@@ -1647,6 +1660,10 @@ export default function CandidateOnboardingForm({
     }
     if (!hasDocument("pan_card")) {
       setError("Please upload your mandatory PAN Card.");
+      return;
+    }
+    if (!hasDocument("education_10th")) {
+      setError("Please upload your mandatory 10th Certificate.");
       return;
     }
     if (!hasDocument("bank_account_proof")) {
@@ -2751,7 +2768,7 @@ export default function CandidateOnboardingForm({
                 />
 
                 <Field
-                  label="Driving Licence number (if available)"
+                  label="Driving Licence Number (Optional)"
                   value={form.identityDetails.drivingLicenseNumber}
                   maxLength={20}
                   onChange={(value) =>
@@ -2765,7 +2782,7 @@ export default function CandidateOnboardingForm({
 
                 <DocumentUpload
                   documentType="driving_license"
-                  label="Driving Licence"
+                  label="Driving Licence Document (Optional)"
                   documents={documents}
                   uploading={uploading}
                   onUpload={uploadDocument}
@@ -2845,7 +2862,7 @@ export default function CandidateOnboardingForm({
                     
                     <DocumentUpload
                         documentType="education_10th"
-                        label="10th Certificate"
+                        label="10th Certificate *"
                         documents={documents}
                         uploading={uploading}
                         onUpload={uploadDocument}
@@ -3498,18 +3515,54 @@ export default function CandidateOnboardingForm({
                               required
                             />
 
-                            <Field
-                              label="Reference Contact Number (Optional)"
-                              value={employment.referenceContactNumber}
-                              maxLength={20}
-                              onChange={(value) =>
-                                updateEmployment(
-                                  employment.id,
-                                  "referenceContactNumber",
-                                  value
-                                )
-                              }
-                            />
+                            <div className="block">
+                              <span className="mb-1 block text-sm font-medium text-slate-700">
+                                Reference Contact Number (Optional)
+                              </span>
+                              <div className="grid grid-cols-[minmax(112px,0.8fr)_minmax(0,1.5fr)] gap-2">
+                                <select
+                                  value={employment.referenceCountryCode || "+91"}
+                                  onChange={(event) =>
+                                    updateEmployment(
+                                      employment.id,
+                                      "referenceCountryCode",
+                                      event.target.value
+                                    )
+                                  }
+                                  aria-label="Reference contact country code"
+                                  className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                                >
+                                  {PHONE_COUNTRY_CODES.map((country) => (
+                                    <option
+                                      key={country.iso2}
+                                      value={country.callingCode}
+                                    >
+                                      {country.flag} {country.callingCode} ({country.name})
+                                    </option>
+                                  ))}
+                                </select>
+                                <input
+                                  type="tel"
+                                  inputMode="numeric"
+                                  autoComplete="tel-national"
+                                  value={employment.referenceContactNumber}
+                                  maxLength={10}
+                                  pattern="[0-9]{10}"
+                                  placeholder="10-digit phone number"
+                                  onChange={(event) =>
+                                    updateEmployment(
+                                      employment.id,
+                                      "referenceContactNumber",
+                                      event.target.value.replace(/\D/g, "").slice(0, 10)
+                                    )
+                                  }
+                                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                                />
+                              </div>
+                              <p className="mt-1 text-xs text-slate-500">
+                                Enter exactly 10 digits. Country code is selected separately.
+                              </p>
+                            </div>
 
                             <Field
                               label="Reference Official Email"

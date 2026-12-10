@@ -8,6 +8,8 @@ import { User, Briefcase, Loader2, KeyRound, File, CreditCard, FileText, MapPin,
 import companiesData from "@/data/companies.json";
 import jobTitlesData from "@/data/employee_job_titles.json";
 import DocumentUpload from "./DocumentUpload";
+import countryPhoneCodesData from "@/data/phone-code.json";
+
 
 const companies = companiesData.companies;
 const jobTitlesList: string[] = Array.from(
@@ -18,6 +20,7 @@ const jobTitlesList: string[] = Array.from(
     ).flatMap((dept) => dept.titles || [])
   )
 ).sort((a, b) => a.localeCompare(b));
+const PHONE_COUNTRY_CODES = countryPhoneCodesData.countries;
 
 interface EmployeeFormProps {
   employee: Employee;
@@ -116,6 +119,7 @@ const [formData, setFormData] = useState<
     last_name: employee?.last_name || "",
     email: employee?.email || "",
     phone: employee?.phone || "",
+    phone_country_code: employee?.phone_country_code || "+91",
     date_of_birth: employee?.date_of_birth?.split("T")[0] || "",
     gender: employee?.gender || null,
     blood_group: employee?.blood_group || "",
@@ -351,6 +355,7 @@ educational_details: {
         last_name: employee.last_name ?? "",
         email: employee.email ?? "",
         phone: employee.phone ?? "",
+        phone_country_code: employee.phone_country_code ?? "+91",
         date_of_birth: employee.date_of_birth ? employee.date_of_birth.split("T")[0] : "",
         gender: employee.gender ?? null,
         blood_group: employee.blood_group ?? "",
@@ -493,6 +498,12 @@ const handleManagerPermission = async () => {
 const handleSubmit = async (e: React.FormEvent) => {
   e.preventDefault();
   setError([]);
+  const phone = (formData.phone || "").trim();
+
+  if (!/^\d{10}$/.test(phone)) {
+    toast.error("Phone number must contain exactly 10 digits");
+    return;
+  }
 
   // ---------------------------------------------------------
   // SAVE
@@ -761,27 +772,49 @@ const handleSubmit = async (e: React.FormEvent) => {
               <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
                 Phone Number
               </label>
-              <input
-                type="tel"
-                name="phone"
-                value={formData.phone || ""}
-                onChange={(e) => {
-                  const value = e.target.value.replace(/\D/g, "").slice(0, 10);
 
-                  setFormData((prev) => ({
-                    ...prev,
-                    phone: value,
-                  }));
-                }}
-                inputMode="numeric"
-                maxLength={10}
-                pattern="[0-9]{10}"
-                required
-                placeholder="Enter 10-digit phone number"
-                className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all outline-none"
-              />
+              <div className="flex gap-2">
+                <select
+                  value={formData.phone_country_code || "+91"}
+                  onChange={(e) =>
+                    setFormData((prev) => ({
+                      ...prev,
+                      phone_country_code: e.target.value,
+                    }))
+                  }
+                  className="w-36 rounded-xl border border-slate-200 bg-white px-2 py-2.5 text-sm font-semibold text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none"
+                >
+                  {PHONE_COUNTRY_CODES.map((country) => (
+                    <option
+                      key={`${country.iso2}-${country.callingCode}`}
+                      value={country.callingCode}
+                    >
+                      {country.flag} {country.callingCode} ({country.iso2})
+                    </option>
+                  ))}
+                </select>
+
+                <input
+                  type="tel"
+                  name="phone"
+                  value={formData.phone || ""}
+                  onChange={(e) => {
+                    const value = e.target.value.replace(/\D/g, "").slice(0, 10);
+
+                    setFormData((prev) => ({
+                      ...prev,
+                      phone: value,
+                    }));
+                  }}
+                  inputMode="numeric"
+                  maxLength={10}
+                  pattern="[0-9]{10}"
+                  required
+                  placeholder="10-digit number"
+                  className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none"
+                />
+              </div>
             </div>
-
 
             {/* Date of Birth */}
             <div>
