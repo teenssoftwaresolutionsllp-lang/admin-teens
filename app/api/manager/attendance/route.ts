@@ -7,6 +7,10 @@ import {
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
+// ======================================================
+// DATE HELPERS
+// ======================================================
+
 function getIndiaDate() {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Kolkata",
@@ -14,6 +18,24 @@ function getIndiaDate() {
     month: "2-digit",
     day: "2-digit",
   }).format(new Date());
+}
+
+function getWeekStartDate(dateString: string) {
+  const [year, month, day] = dateString.split("-").map(Number);
+
+  const date = new Date(Date.UTC(year, month - 1, day));
+
+  const dayOfWeek = date.getUTCDay();
+
+  const difference = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+
+  date.setUTCDate(date.getUTCDate() - difference);
+
+  return [
+    date.getUTCFullYear(),
+    String(date.getUTCMonth() + 1).padStart(2, "0"),
+    String(date.getUTCDate()).padStart(2, "0"),
+  ].join("-");
 }
 
 function formatTime(value?: string | null) {
@@ -31,6 +53,10 @@ function formatTime(value?: string | null) {
   });
 }
 
+// ======================================================
+// ATTENDANCE HELPERS
+// ======================================================
+
 function calculateHours(
   checkIn?: string | null,
   checkOut?: string | null,
@@ -47,6 +73,7 @@ function calculateHours(
   if (!checkIn) return 0;
 
   const start = new Date(checkIn).getTime();
+
   const end = checkOut
     ? new Date(checkOut).getTime()
     : Date.now();
@@ -69,11 +96,70 @@ function normalizeStatus(value?: string | null) {
     .replace(/[\s-]+/g, "_");
 }
 
+// ======================================================
+// EMPLOYEE ELIGIBILITY
+// ======================================================
+
+function isEligibleEmployee(
+  employee: {
+    status?: string | null;
+    planned_last_working_date?: string | null;
+    exit_date?: string | null;
+  },
+  selectedDate: string
+) {
+  const employeeStatus = normalizeStatus(employee.status);
+
+  if (
+    [
+      "terminated",
+      "resigned",
+      "inactive",
+      "terminated_member",
+      "resigned_member",
+    ].includes(employeeStatus)
+  ) {
+    return false;
+  }
+
+  const lastWorkingDate =
+    employee.planned_last_working_date ||
+    employee.exit_date;
+
+  if (
+    lastWorkingDate &&
+    selectedDate > String(lastWorkingDate).slice(0, 10)
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+// ======================================================
+// APPROVED LEAVE CHECK
+// ======================================================
+
+function isFullyApprovedLeave(status?: string | null) {
+  const value = normalizeStatus(status);
+
+  return [
+    "approved",
+    "hr_approved",
+    "fully_approved",
+  ].includes(value);
+}
+
+// ======================================================
+// GET MANAGER ATTENDANCE
+// ======================================================
+
 export async function GET(request: NextRequest) {
   try {
     const supabase = await createClient();
     const admin = await createAdminClient();
 
+    // AUTHENTICATION
     const {
       data: { user },
       error: authError,
@@ -89,7 +175,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Find reporting manager profile.
+    // MANAGER DETAILS
     const { data: manager, error: managerError } = await admin
       .from("employees")
       .select("id, user_id, is_reporting_manager")
@@ -118,6 +204,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    // SELECTED DATE
     const requestedDate =
       request.nextUrl.searchParams.get("date");
 
@@ -133,13 +220,25 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Fetch employees assigned to this reporting manager.
-    // Include employment status to exclude resigned and terminated members.
+    // MONDAY OF SELECTED WEEK
+    const weekStartDate = getWeekStartDate(selectedDate);
+
+    // ==================================================
+    // FETCH DIRECT TEAM
+    // ==================================================
+
     const { data: team, error: teamError } = await admin
       .from("employees")
-      .select(
-        "id, user_id, employee_id, first_name, last_name, status"
-      )
+      .select(`
+        id,
+        user_id,
+        employee_id,
+        first_name,
+        last_name,
+        status,
+        exit_date,
+        planned_last_working_date
+      `)
       .eq("reporting_manager_id", manager.id);
 
     if (teamError) {
@@ -154,22 +253,14 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Exclude terminated and resigned employees.
-    const teamMembers = (team || []).filter((employee) => {
-      const employeeStatus = normalizeStatus(employee.status);
+    const teamMembers = (team || []).filter((employee) =>
+      isEligibleEmployee(employee, selectedDate)
+    );
 
-      return ![
-        "terminated",
-        "resigned",
-      ].includes(employeeStatus);
-    });
-
-    // Only eligible team members are used for attendance.
     const employeeIds = teamMembers.map(
       (employee) => employee.id
     );
 
-    // Return empty result when no eligible employees exist.
     if (employeeIds.length === 0) {
       return NextResponse.json(
         {
@@ -180,33 +271,35 @@ export async function GET(request: NextRequest) {
         },
         {
           headers: {
-            "Cache-Control":
-              "no-store, no-cache, must-revalidate",
+            "Cache-Control": "no-store, no-cache, must-revalidate",
           },
         }
       );
     }
 
-    // Fetch attendance records for the selected date.
-    const { data: attendanceLogs, error: attendanceError } =
-      await admin
-        .from("attendance_logs")
-        .select(
-          `
-          id,
-          employee_id,
-          attendance_date,
-          check_in_time,
-          check_out_time,
-          total_hours,
-          status,
-          is_late,
-          is_regularized,
-          work_mode
-        `
-        )
-        .in("employee_id", employeeIds)
-        .eq("attendance_date", selectedDate);
+    // ==================================================
+    // FETCH ATTENDANCE LOGS
+    // ==================================================
+
+    const {
+      data: attendanceLogs,
+      error: attendanceError,
+    } = await admin
+      .from("attendance_logs")
+      .select(`
+        id,
+        employee_id,
+        attendance_date,
+        check_in_time,
+        check_out_time,
+        total_hours,
+        status,
+        is_late,
+        is_regularized,
+        work_mode
+      `)
+      .in("employee_id", employeeIds)
+      .eq("attendance_date", selectedDate);
 
     if (attendanceError) {
       console.error("Attendance query error:", attendanceError);
@@ -220,15 +313,18 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Fetch WFH requests for the selected date.
-    const { data: wfhRequests, error: wfhError } =
-      await admin
-        .from("wfh_requests")
-        .select(
-          "id, employee_id, request_date, status"
-        )
-        .in("employee_id", employeeIds)
-        .eq("request_date", selectedDate);
+    // ==================================================
+    // FETCH WFH REQUESTS
+    // ==================================================
+
+    const {
+      data: wfhRequests,
+      error: wfhError,
+    } = await admin
+      .from("wfh_requests")
+      .select("id, employee_id, request_date, status")
+      .in("employee_id", employeeIds)
+      .eq("request_date", selectedDate);
 
     if (wfhError) {
       console.error("WFH query error:", wfhError);
@@ -242,7 +338,77 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Create attendance lookup.
+    // ==================================================
+    // FETCH APPROVED LEAVES
+    // ==================================================
+
+    const {
+      data: leaveRequests,
+      error: leaveError,
+    } = await admin
+      .from("leave_requests")
+      .select(`
+        id,
+        employee_id,
+        start_date,
+        end_date,
+        status
+      `)
+      .in("employee_id", employeeIds)
+      .lte("start_date", selectedDate)
+      .gte("end_date", selectedDate);
+
+    if (leaveError) {
+      console.error("Manager leave query error:", leaveError);
+
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Unable to fetch approved leave records.",
+        },
+        { status: 500 }
+      );
+    }
+
+    // ==================================================
+    // FETCH SUBMITTED WEEKLY TIMESHEETS
+    // ==================================================
+
+    const {
+      data: submittedTimesheets,
+      error: timesheetError,
+    } = await admin
+      .from("employee_timesheets")
+      .select(`
+        id,
+        employee_id,
+        week_start_date,
+        status,
+        submitted_at
+      `)
+      .in("employee_id", employeeIds)
+      .eq("week_start_date", weekStartDate)
+      .eq("status", "submitted");
+
+    if (timesheetError) {
+      console.error(
+        "Manager timesheet query error:",
+        timesheetError
+      );
+
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Unable to fetch submitted timesheets.",
+        },
+        { status: 500 }
+      );
+    }
+
+    // ==================================================
+    // CREATE LOOKUP MAPS
+    // ==================================================
+
     const attendanceByEmployee = new Map<
       string,
       NonNullable<typeof attendanceLogs>[number]
@@ -252,7 +418,6 @@ export async function GET(request: NextRequest) {
       attendanceByEmployee.set(log.employee_id, log);
     }
 
-    // Create WFH lookup.
     const wfhByEmployee = new Map<
       string,
       NonNullable<typeof wfhRequests>[number]
@@ -262,11 +427,29 @@ export async function GET(request: NextRequest) {
       wfhByEmployee.set(request.employee_id, request);
     }
 
+    const approvedLeaveEmployeeIds = new Set<string>();
+
+    for (const leave of leaveRequests || []) {
+      if (isFullyApprovedLeave(leave.status)) {
+        approvedLeaveEmployeeIds.add(leave.employee_id);
+      }
+    }
+
+    const submittedTimesheetEmployeeIds = new Set<string>();
+
+    for (const timesheet of submittedTimesheets || []) {
+      submittedTimesheetEmployeeIds.add(timesheet.employee_id);
+    }
+
+    // ==================================================
+    // BUILD TEAM ATTENDANCE
+    // ==================================================
+
     const today = getIndiaDate();
 
-    // Build attendance response for eligible employees only.
     const attendance = teamMembers.map((employee) => {
       const log = attendanceByEmployee.get(employee.id);
+
       const wfh = wfhByEmployee.get(employee.id);
 
       const employeeName = [
@@ -278,36 +461,86 @@ export async function GET(request: NextRequest) {
         .trim();
 
       const rawStatus = normalizeStatus(log?.status);
+
       const wfhStatus = normalizeStatus(wfh?.status);
+
       const workMode = log?.work_mode || null;
 
-      const isApprovedWfh = [
+      const hasApprovedLeave =
+        approvedLeaveEmployeeIds.has(employee.id);
+
+      const hasApprovedWfh = [
         "approved",
         "hr_approved",
       ].includes(wfhStatus);
 
+      const hasCheckedIn = Boolean(log?.check_in_time);
+
+      const hasCheckedOut = Boolean(log?.check_out_time);
+
+      const hasSubmittedTimesheet =
+        submittedTimesheetEmployeeIds.has(employee.id);
+
       let status = "Not Checked In";
 
-      if (
+      // ----------------------------------------------
+      // 1. Employee logged in
+      // ----------------------------------------------
+
+      if (hasCheckedIn) {
+        // Present only after checkout AND timesheet submission.
+        if (hasCheckedOut && hasSubmittedTimesheet) {
+          status = "Present";
+        } else {
+          status = "Pending";
+        }
+      }
+
+      // ----------------------------------------------
+      // 2. Approved leave, no attendance login
+      // ----------------------------------------------
+
+      else if (hasApprovedLeave) {
+        status = "On Leave";
+      }
+
+      // ----------------------------------------------
+      // 3. Existing attendance statuses
+      // ----------------------------------------------
+
+      else if (rawStatus === "half_day") {
+        status = "Half Day";
+      } else if (
+        rawStatus === "absent" ||
         rawStatus === "leave" ||
         rawStatus === "on_leave"
       ) {
-        status = "Leave";
-      } else if (rawStatus === "absent") {
-        status = "Absent";
-      } else if (rawStatus === "half_day") {
-        status = "Half Day";
-      } else if (
-        workMode?.toLowerCase() === "wfh" ||
-        (isApprovedWfh && !log?.check_in_time)
-      ) {
+        status =
+          rawStatus === "absent" ? "Absent" : "On Leave";
+      }
+
+      // ----------------------------------------------
+      // 4. Approved WFH
+      // ----------------------------------------------
+
+      else if (hasApprovedWfh) {
         status = "WFH";
-      } else if (log?.check_in_time) {
-        status = "Present";
-      } else if (isApprovedWfh) {
-        status = "WFH";
-      } else if (selectedDate < today) {
+      }
+
+      // ----------------------------------------------
+      // 5. Past date with no attendance
+      // ----------------------------------------------
+
+      else if (selectedDate < today) {
         status = "Absent";
+      }
+
+      // ----------------------------------------------
+      // 6. Today or future date
+      // ----------------------------------------------
+
+      else {
+        status = "Not Checked In";
       }
 
       const hours = calculateHours(
@@ -318,38 +551,60 @@ export async function GET(request: NextRequest) {
 
       return {
         id: log?.id || employee.id,
+
         employeeUuid: employee.id,
+
         employee:
           employeeName ||
           employee.employee_id ||
           "Unknown employee",
+
         employeeId: employee.employee_id || "-",
+
         date: selectedDate,
+
         checkIn: log?.check_in_time || null,
+
         checkOut: log?.check_out_time || null,
+
         checkInFormatted: formatTime(log?.check_in_time),
+
         checkOutFormatted: formatTime(log?.check_out_time),
+
         workingHours: hours,
+
         status,
+
         workMode:
-          workMode || (isApprovedWfh ? "WFH" : "WFO"),
+          workMode || (hasApprovedWfh ? "WFH" : "WFO"),
+
         isLate: Boolean(log?.is_late),
+
         isRegularized: Boolean(log?.is_regularized),
+
         wfhRequestStatus: wfh?.status || null,
+
+        leaveApproved: hasApprovedLeave,
+
+        timesheetSubmitted: hasSubmittedTimesheet,
       };
     });
+
+    // ==================================================
+    // RESPONSE
+    // ==================================================
 
     return NextResponse.json(
       {
         success: true,
         date: selectedDate,
+        weekStartDate,
         teamCount: teamMembers.length,
         attendance,
       },
       {
         headers: {
-          "Cache-Control":
-            "no-store, no-cache, must-revalidate",
+          "Cache-Control": "no-store, no-cache, must-revalidate",
         },
       }
     );

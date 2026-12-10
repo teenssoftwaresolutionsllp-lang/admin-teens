@@ -513,7 +513,7 @@ export default function ResignationForm({ employeeId }: Props) {
             </div>
 
             {/* Resignation Letter */}
-            <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 md:p-5">
+            {/* <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 md:p-5">
               <h3 className="text-sm font-semibold text-gray-900">
                 Resignation Letter *
               </h3>
@@ -545,7 +545,7 @@ export default function ResignationForm({ employeeId }: Props) {
                   PDF, JPG, JPEG, or PNG. Maximum size: 5 MB.
                 </p>
               </div>
-            </div>
+            </div> */}
 
 
             {error && (

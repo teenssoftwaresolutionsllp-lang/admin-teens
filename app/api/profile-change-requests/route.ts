@@ -1,88 +1,127 @@
-import { NextResponse } from 'next/server';
-import { DataStore } from '@/lib/data-store';
+
+import { NextResponse } from "next/server";
+import { DataStore } from "@/lib/data-store";
 import {
   createClient,
   createAdminClient,
-} from '@/lib/supabase-server';
+} from "@/lib/supabase-server";
 
-export const dynamic = 'force-dynamic';
+export const dynamic = "force-dynamic";
 
 // ======================================================
 // CONSTANTS
 // ======================================================
 
 const SENSITIVE_DOCUMENT_TYPES = [
-  'aadhar card',
-  'aadhaar card',
-  'pan card',
-  'passport',
-  'bank passbook',
+  "aadhar card",
+  "aadhaar card",
+  "pan card",
+  "passport",
+  "bank passbook",
 ];
 
 const SENSITIVE_PROFILE_FIELDS = [
-  'bank_name',
-  'bank_account_number',
-  'ifsc_code',
-  'aadhar_number',
-  'aadhaar_number',
-  'pan_number',
-  'passport_number',
+  "bank_name",
+  "bank_account_number",
+  "ifsc_code",
+  "aadhar_number",
+  "aadhaar_number",
+  "pan_number",
+  "passport_number",
 ];
 
 const CERTIFICATION_DOCUMENT_TYPE =
-  'professional certification';
+  "professional certification";
 
 const CERTIFICATION_TEXT_FIELDS = [
-  'professional_certification_name',
-  'professional_certification_organization',
-  'professional_certification_credential_id',
+  "professional_certification_name",
+  "professional_certification_organization",
+  "professional_certification_credential_id",
 ];
 
 const CERTIFICATION_DATE_FIELDS = [
-  'professional_certification_issue_date',
-  'professional_certification_expiry_date',
+  "professional_certification_issue_date",
+  "professional_certification_expiry_date",
 ];
 
-// Qualification Details fields stored inside JSONB.
+// Education fields stored inside educational_details JSONB.
 const EDUCATION_FIELDS: string[] = [
-  'education_10th_institution',
-  'education_10th_board',
-  'education_10th_year',
-  'education_10th_result_type',
-  'education_10th_result',
+  "education_10th_institution",
+  "education_10th_board",
+  "education_10th_year",
+  "education_10th_result_type",
+  "education_10th_result",
 
-  'education_12th_institution',
-  'education_12th_board',
-  'education_12th_year',
-  'education_12th_result_type',
-  'education_12th_result',
+  "education_12th_institution",
+  "education_12th_board",
+  "education_12th_year",
+  "education_12th_result_type",
+  "education_12th_result",
 
-  'education_graduation_institution',
-  'education_graduation_board',
-  'education_graduation_year',
-  'education_graduation_result_type',
-  'education_graduation_result',
+  "education_graduation_institution",
+  "education_graduation_board",
+  "education_graduation_year",
+  "education_graduation_result_type",
+  "education_graduation_result",
 
-  'education_post_graduation_institution',
-  'education_post_graduation_board',
-  'education_post_graduation_year',
-  'education_post_graduation_result_type',
-  'education_post_graduation_result',
+  "education_post_graduation_institution",
+  "education_post_graduation_board",
+  "education_post_graduation_year",
+  "education_post_graduation_result_type",
+  "education_post_graduation_result",
 
-  'education_diploma_institution',
-  'education_diploma_board',
-  'education_diploma_year',
-  'education_diploma_result_type',
-  'education_diploma_result',
+  "education_diploma_institution",
+  "education_diploma_board",
+  "education_diploma_year",
+  "education_diploma_result_type",
+  "education_diploma_result",
 ];
 
-// These fields are updated directly.
-// They do not require HR approval.
+// Personal, address and emergency fields.
+// These do not require HR approval.
+const PERSONAL_DIRECT_FIELDS = [
+  "first_name",
+  "last_name",
+  "phone",
+  "date_of_birth",
+  "gender",
+  "blood_group",
+  "marital_status",
+];
+
+const ADDRESS_DIRECT_FIELDS = [
+  "permanent_address",
+  "permanent_city",
+  "permanent_state",
+  "permanent_pincode",
+
+  "communication_address",
+  "communication_city",
+  "communication_state",
+  "communication_pincode",
+
+  "emergency_contact_name",
+  "emergency_contact_phone",
+  "emergency_contact_relation",
+
+  "emergency_contact_2_name",
+  "emergency_contact_2_phone",
+  "emergency_contact_2_relation",
+
+  "emergency_contact_3_name",
+  "emergency_contact_3_phone",
+  "emergency_contact_3_relation",
+];
+
+// All direct-update fields.
+// These do not require HR approval.
 const DIRECT_UPDATE_FIELDS = [
+  ...PERSONAL_DIRECT_FIELDS,
+  ...ADDRESS_DIRECT_FIELDS,
   ...CERTIFICATION_TEXT_FIELDS,
   ...CERTIFICATION_DATE_FIELDS,
-  'technical_skills',
-  'educational_details',
+  "technical_skills",
+  "educational_details",
 ];
 
 // ======================================================
@@ -117,7 +156,7 @@ export async function GET() {
 
     if (!user) {
       return NextResponse.json(
-        { error: 'Unauthorized' },
+        { error: "Unauthorized" },
         { status: 401 },
       );
     }
@@ -126,29 +165,29 @@ export async function GET() {
       data: profile,
       error: profileError,
     } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('id', user.id)
+      .from("profiles")
+      .select("role")
+      .eq("id", user.id)
       .maybeSingle();
 
     if (profileError || !profile) {
       return NextResponse.json(
         {
-          error: 'Unable to verify user permissions.',
+          error: "Unable to verify user permissions.",
         },
         { status: 403 },
       );
     }
 
-    const role = String(profile.role ?? '')
+    const role = String(profile.role ?? "")
       .trim()
       .toLowerCase();
 
-    if (!['hr', 'ceo'].includes(role)) {
+    if (!["hr", "ceo"].includes(role)) {
       return NextResponse.json(
         {
           error:
-            'Only HR and CEO can view profile change requests.',
+            "Only HR and CEO can view profile change requests.",
         },
         { status: 403 },
       );
@@ -160,7 +199,7 @@ export async function GET() {
     return NextResponse.json(requests);
   } catch (error: unknown) {
     console.error(
-      'GET profile change requests error:',
+      "GET profile change requests error:",
       error,
     );
 
@@ -169,7 +208,7 @@ export async function GET() {
         error:
           error instanceof Error
             ? error.message
-            : 'Unable to load profile change requests.',
+            : "Unable to load profile change requests.",
       },
       { status: 500 },
     );
@@ -194,7 +233,7 @@ export async function POST(request: Request) {
 
     if (!user) {
       return NextResponse.json(
-        { error: 'Unauthorized' },
+        { error: "Unauthorized" },
         { status: 401 },
       );
     }
@@ -205,18 +244,6 @@ export async function POST(request: Request) {
 
     const body = await request.json();
 
-    console.log(
-      '[PROFILE CHANGE REQUEST] Incoming payload:',
-      {
-        employeeId: body.employeeId,
-        requestedChanges: body.requestedChanges,
-        sensitiveDocumentIds:
-          body.sensitiveDocumentIds,
-        certificationDocumentId:
-          body.certificationDocumentId,
-      },
-    );
-
     const {
       employeeId,
       requestedChanges,
@@ -225,6 +252,13 @@ export async function POST(request: Request) {
       certificationDocumentId,
     } = body;
 
+    console.log("[PROFILE CHANGE REQUEST]", {
+      employeeId,
+      requestedChanges,
+      sensitiveDocumentIds,
+      certificationDocumentId,
+    });
+
     // --------------------------------------------------
     // VALIDATE REQUEST BODY
     // --------------------------------------------------
@@ -232,13 +266,13 @@ export async function POST(request: Request) {
     if (
       !employeeId ||
       !requestedChanges ||
-      typeof requestedChanges !== 'object' ||
+      typeof requestedChanges !== "object" ||
       Array.isArray(requestedChanges)
     ) {
       return NextResponse.json(
         {
           error:
-            'Missing or invalid employeeId or requestedChanges.',
+            "Missing or invalid employeeId or requestedChanges.",
         },
         { status: 400 },
       );
@@ -246,21 +280,42 @@ export async function POST(request: Request) {
 
     if (
       !sensitiveDocumentIds ||
-      typeof sensitiveDocumentIds !== 'object' ||
+      typeof sensitiveDocumentIds !== "object" ||
       Array.isArray(sensitiveDocumentIds)
     ) {
       return NextResponse.json(
-        { error: 'Invalid sensitiveDocumentIds.' },
+        { error: "Invalid sensitiveDocumentIds." },
         { status: 400 },
       );
     }
 
-    if (
-      Object.keys(requestedChanges).length === 0
-    ) {
+    if (Object.keys(requestedChanges).length === 0) {
       return NextResponse.json(
         {
-          error: 'No profile changes were submitted.',
+          error: "No profile changes were submitted.",
+        },
+        { status: 400 },
+      );
+    }
+
+    // Employee ID and email must never be editable.
+    const forbiddenFields = [
+      "id",
+      "employee_id",
+      "email",
+      "email_id",
+      "user_id",
+    ];
+
+    const submittedForbiddenField =
+      Object.keys(requestedChanges).find((field) =>
+        forbiddenFields.includes(field.toLowerCase()),
+      );
+
+    if (submittedForbiddenField) {
+      return NextResponse.json(
+        {
+          error: `${submittedForbiddenField} cannot be edited.`,
         },
         { status: 400 },
       );
@@ -283,34 +338,69 @@ export async function POST(request: Request) {
       return NextResponse.json(
         {
           error:
-            'The profile change request does not match your employee account.',
+            "The profile change request does not match your employee account.",
         },
         { status: 403 },
       );
     }
 
     // --------------------------------------------------
+    // VALIDATE PERSONAL AND ADDRESS DIRECT FIELDS
+    // --------------------------------------------------
+
+    const simpleDirectFields = [
+      ...PERSONAL_DIRECT_FIELDS,
+      ...ADDRESS_DIRECT_FIELDS,
+    ];
+
+    for (const field of simpleDirectFields) {
+      if (
+        !Object.prototype.hasOwnProperty.call(
+          requestedChanges,
+          field,
+        )
+      ) {
+        continue;
+      }
+
+      const value = requestedChanges[field];
+
+      if (
+        value !== null &&
+        typeof value !== "string"
+      ) {
+        return NextResponse.json(
+          {
+            error: `${field.replaceAll("_", " ")} must be text.`,
+          },
+          { status: 400 },
+        );
+      }
+
+      requestedChanges[field] =
+        typeof value === "string" ? value.trim() : null;
+    }
+
+    // --------------------------------------------------
     // VALIDATE QUALIFICATION DETAILS
-    // Store all education fields in educational_details.
-    // No HR approval is required.
     // --------------------------------------------------
 
     if (
       Object.prototype.hasOwnProperty.call(
         requestedChanges,
-        'educational_details',
+        "educational_details",
       )
     ) {
       const education = requestedChanges.educational_details;
 
       if (
         !education ||
-        typeof education !== 'object' ||
+        typeof education !== "object" ||
         Array.isArray(education)
       ) {
         return NextResponse.json(
           {
-            error: 'Invalid qualification details.',
+            error: "Invalid qualification details.",
           },
           { status: 400 },
         );
@@ -337,8 +427,8 @@ export async function POST(request: Request) {
         if (
           value !== undefined &&
           value !== null &&
-          typeof value !== 'string' &&
-          typeof value !== 'number'
+          typeof value !== "string" &&
+          typeof value !== "number"
         ) {
           return NextResponse.json(
             {
@@ -350,7 +440,7 @@ export async function POST(request: Request) {
 
         cleanedEducation[field] =
           value === undefined || value === null
-            ? ''
+            ? ""
             : String(value).trim();
       }
 
@@ -371,10 +461,10 @@ export async function POST(request: Request) {
       ) {
         const value = requestedChanges[field];
 
-        if (typeof value !== 'string') {
+        if (typeof value !== "string") {
           return NextResponse.json(
             {
-              error: `${field.replaceAll('_', ' ')} must be text.`,
+              error: `${field.replaceAll("_", " ")} must be text.`,
             },
             { status: 400 },
           );
@@ -397,18 +487,18 @@ export async function POST(request: Request) {
       ) {
         const value = requestedChanges[field];
 
-        if (value === null || value === '') {
+        if (value === null || value === "") {
           requestedChanges[field] = null;
           continue;
         }
 
         if (
-          typeof value !== 'string' ||
+          typeof value !== "string" ||
           !isValidDateOnly(value.trim())
         ) {
           return NextResponse.json(
             {
-              error: `${field.replaceAll('_', ' ')} must be a valid date.`,
+              error: `${field.replaceAll("_", " ")} must be a valid date.`,
             },
             { status: 400 },
           );
@@ -425,7 +515,7 @@ export async function POST(request: Request) {
     if (
       Object.prototype.hasOwnProperty.call(
         requestedChanges,
-        'technical_skills',
+        "technical_skills",
       )
     ) {
       const skills = requestedChanges.technical_skills;
@@ -433,14 +523,13 @@ export async function POST(request: Request) {
       if (
         !Array.isArray(skills) ||
         skills.some(
-          (skill: unknown) =>
-            typeof skill !== 'string',
+          (skill: unknown) => typeof skill !== "string",
         )
       ) {
         return NextResponse.json(
           {
             error:
-              'Technical skills must be an array of text values.',
+              "Technical skills must be an array of text values.",
           },
           { status: 400 },
         );
@@ -478,9 +567,8 @@ export async function POST(request: Request) {
     const hasApprovalChanges =
       Object.keys(approvalChanges).length > 0;
 
-    console.log('DIRECT CHANGES:', directChanges);
-    console.log('APPROVAL CHANGES:', approvalChanges);
-    console.log('EMPLOYEE UUID:', employeeId);
+    console.log("DIRECT CHANGES:", directChanges);
+    console.log("APPROVAL CHANGES:", approvalChanges);
 
     // --------------------------------------------------
     // PREPARE SENSITIVE DOCUMENTS
@@ -498,10 +586,8 @@ export async function POST(request: Request) {
 
     const normalizedDocuments = documentEntries.map(
       ([documentType, documentId]) => ({
-        documentType: documentType
-          .trim()
-          .toLowerCase(),
-        documentId: String(documentId ?? '').trim(),
+        documentType: documentType.trim().toLowerCase(),
+        documentId: String(documentId ?? "").trim(),
       }),
     );
 
@@ -512,7 +598,7 @@ export async function POST(request: Request) {
       return NextResponse.json(
         {
           error:
-            'Upload the supporting identity or bank document before submitting these sensitive profile changes.',
+            "Upload the supporting identity or bank document before submitting these sensitive profile changes.",
         },
         { status: 400 },
       );
@@ -521,15 +607,13 @@ export async function POST(request: Request) {
     if (
       normalizedDocuments.some(
         ({ documentType, documentId }) =>
-          !SENSITIVE_DOCUMENT_TYPES.includes(
-            documentType,
-          ) || !documentId,
+          !SENSITIVE_DOCUMENT_TYPES.includes(documentType) ||
+          !documentId,
       )
     ) {
       return NextResponse.json(
         {
-          error:
-            'Invalid sensitive document type or ID.',
+          error: "Invalid sensitive document type or ID.",
         },
         { status: 400 },
       );
@@ -540,7 +624,7 @@ export async function POST(request: Request) {
     // --------------------------------------------------
 
     const normalizedCertificationDocumentId =
-      String(certificationDocumentId ?? '').trim();
+      String(certificationDocumentId ?? "").trim();
 
     // --------------------------------------------------
     // VERIFY EMPLOYEE IN DATABASE
@@ -552,9 +636,9 @@ export async function POST(request: Request) {
       data: employee,
       error: employeeError,
     } = await admin
-      .from('employees')
-      .select('id, first_name, last_name')
-      .eq('id', employeeId)
+      .from("employees")
+      .select("id, first_name, last_name")
+      .eq("id", employeeId)
       .maybeSingle();
 
     if (employeeError) {
@@ -563,7 +647,7 @@ export async function POST(request: Request) {
 
     if (!employee) {
       return NextResponse.json(
-        { error: 'Employee not found.' },
+        { error: "Employee not found." },
         { status: 404 },
       );
     }
@@ -577,11 +661,11 @@ export async function POST(request: Request) {
         data: document,
         error: documentError,
       } = await admin
-        .from('employee_documents')
+        .from("employee_documents")
         .select(
-          'id, employee_id, document_type, verification_status, profile_change_request_id',
+          "id, employee_id, document_type, verification_status, profile_change_request_id",
         )
-        .eq('id', item.documentId)
+        .eq("id", item.documentId)
         .maybeSingle();
 
       if (documentError) {
@@ -590,30 +674,29 @@ export async function POST(request: Request) {
 
       if (
         !document ||
-        String(document.employee_id) !==
-          String(employeeId) ||
-        String(document.document_type ?? '')
+        String(document.employee_id) !== String(employeeId) ||
+        String(document.document_type ?? "")
           .trim()
           .toLowerCase() !== item.documentType
       ) {
         return NextResponse.json(
           {
             error:
-              'A supporting document does not match this employee or document type.',
+              "A supporting document does not match this employee or document type.",
           },
           { status: 400 },
         );
       }
 
       if (
-        String(document.verification_status ?? '')
-          .toLowerCase() !== 'pending' ||
+        String(document.verification_status ?? "")
+          .toLowerCase() !== "pending" ||
         document.profile_change_request_id
       ) {
         return NextResponse.json(
           {
             error:
-              'A supporting document is no longer pending or is already linked to another request. Refresh and upload again if needed.',
+              "A supporting document is no longer pending or is already linked to another request. Refresh and upload again if needed.",
           },
           { status: 409 },
         );
@@ -629,11 +712,11 @@ export async function POST(request: Request) {
         data: certificationDocument,
         error: certificationError,
       } = await admin
-        .from('employee_documents')
+        .from("employee_documents")
         .select(
-          'id, employee_id, document_type, verification_status, profile_change_request_id',
+          "id, employee_id, document_type, verification_status, profile_change_request_id",
         )
-        .eq('id', normalizedCertificationDocumentId)
+        .eq("id", normalizedCertificationDocumentId)
         .maybeSingle();
 
       if (certificationError) {
@@ -644,47 +727,40 @@ export async function POST(request: Request) {
         !certificationDocument ||
         String(certificationDocument.employee_id) !==
           String(employeeId) ||
-        String(certificationDocument.document_type ?? '')
+        String(certificationDocument.document_type ?? "")
           .trim()
-          .toLowerCase() !==
-          CERTIFICATION_DOCUMENT_TYPE
+          .toLowerCase() !== CERTIFICATION_DOCUMENT_TYPE
       ) {
         return NextResponse.json(
           {
             error:
-              'The professional certification document does not match this employee.',
+              "The professional certification document does not match this employee.",
           },
           { status: 400 },
         );
       }
 
-      if (
-        certificationDocument.profile_change_request_id
-      ) {
+      if (certificationDocument.profile_change_request_id) {
         return NextResponse.json(
           {
             error:
-              'The certification document is already linked to another request.',
+              "The certification document is already linked to another request.",
           },
           { status: 409 },
         );
       }
 
       const certificationStatus = String(
-        certificationDocument.verification_status ?? '',
+        certificationDocument.verification_status ?? "",
       )
         .trim()
         .toLowerCase();
 
-      if (
-        !['approved', 'pending'].includes(
-          certificationStatus,
-        )
-      ) {
+      if (!["approved", "pending"].includes(certificationStatus)) {
         return NextResponse.json(
           {
             error:
-              'The certification document has an invalid verification status.',
+              "The certification document has an invalid verification status.",
           },
           { status: 409 },
         );
@@ -693,23 +769,45 @@ export async function POST(request: Request) {
 
     // --------------------------------------------------
     // SAVE DIRECT FIELDS
-    // QUALIFICATION, CERTIFICATION AND SKILLS
     // NO HR APPROVAL REQUIRED
     // --------------------------------------------------
 
-    let updatedEmployee: Record<string, unknown> | null =
-      null;
+    let updatedEmployee: Record<string, unknown> | null = null;
 
     if (hasDirectChanges) {
       const {
         data,
         error: updateError,
       } = await admin
-        .from('employees')
+        .from("employees")
         .update(directChanges)
-        .eq('id', employeeId)
+        .eq("id", employeeId)
         .select(`
           id,
+          first_name,
+          last_name,
+          phone,
+          date_of_birth,
+          gender,
+          blood_group,
+          marital_status,
+          permanent_address,
+          permanent_city,
+          permanent_state,
+          permanent_pincode,
+          communication_address,
+          communication_city,
+          communication_state,
+          communication_pincode,
+          emergency_contact_name,
+          emergency_contact_phone,
+          emergency_contact_relation,
+          emergency_contact_2_name,
+          emergency_contact_2_phone,
+          emergency_contact_2_relation,
+          emergency_contact_3_name,
+          emergency_contact_3_phone,
+          emergency_contact_3_relation,
           educational_details,
           professional_certification_name,
           professional_certification_organization,
@@ -721,19 +819,13 @@ export async function POST(request: Request) {
         .maybeSingle();
 
       if (updateError) {
-        console.error(
-          'DIRECT UPDATE ERROR:',
-          updateError,
-        );
-
+        console.error("DIRECT UPDATE ERROR:", updateError);
         throw updateError;
       }
 
-      console.log('UPDATED EMPLOYEE DATA:', data);
-
       if (!data) {
         throw new Error(
-          'Employee update returned no record.',
+          "Employee update returned no record.",
         );
       }
 
@@ -756,12 +848,12 @@ export async function POST(request: Request) {
 
       if (
         !newRequest?.id ||
-        String(newRequest.id).startsWith('pcr-')
+        String(newRequest.id).startsWith("pcr-")
       ) {
         return NextResponse.json(
           {
             error:
-              'The profile-change request could not be saved to the database.',
+              "The profile-change request could not be saved to the database.",
             directUpdateSaved: hasDirectChanges,
           },
           { status: 500 },
@@ -777,16 +869,16 @@ export async function POST(request: Request) {
           data: linkedDocument,
           error: linkError,
         } = await admin
-          .from('employee_documents')
+          .from("employee_documents")
           .update({
             profile_change_request_id: newRequest.id,
             profile_change_approved: false,
           })
-          .eq('id', item.documentId)
-          .eq('employee_id', employeeId)
-          .eq('verification_status', 'pending')
-          .is('profile_change_request_id', null)
-          .select('id')
+          .eq("id", item.documentId)
+          .eq("employee_id", employeeId)
+          .eq("verification_status", "pending")
+          .is("profile_change_request_id", null)
+          .select("id")
           .maybeSingle();
 
         if (linkError) {
@@ -795,7 +887,7 @@ export async function POST(request: Request) {
 
         if (!linkedDocument) {
           throw new Error(
-            'A supporting document could not be linked. Please contact HR before retrying.',
+            "A supporting document could not be linked. Please contact HR before retrying.",
           );
         }
       }
@@ -808,12 +900,34 @@ export async function POST(request: Request) {
     const directUpdateLabels: string[] = [];
 
     if (
-      Object.prototype.hasOwnProperty.call(
-        directChanges,
-        'educational_details',
+      PERSONAL_DIRECT_FIELDS.some((field) =>
+        Object.prototype.hasOwnProperty.call(
+          directChanges,
+          field,
+        ),
       )
     ) {
-      directUpdateLabels.push('Qualification Details');
+      directUpdateLabels.push("Personal Details");
+    }
+
+    if (
+      ADDRESS_DIRECT_FIELDS.some((field) =>
+        Object.prototype.hasOwnProperty.call(
+          directChanges,
+          field,
+        ),
+      )
+    ) {
+      directUpdateLabels.push("Address and Emergency Details");
+    }
+
+    if (
+      Object.prototype.hasOwnProperty.call(
+        directChanges,
+        "educational_details",
+      )
+    ) {
+      directUpdateLabels.push("Qualification Details");
     }
 
     if (
@@ -830,25 +944,23 @@ export async function POST(request: Request) {
         ),
       )
     ) {
-      directUpdateLabels.push(
-        'Professional Certification',
-      );
+      directUpdateLabels.push("Professional Certification");
     }
 
     if (
       Object.prototype.hasOwnProperty.call(
         directChanges,
-        'technical_skills',
+        "technical_skills",
       )
     ) {
-      directUpdateLabels.push('Technical Skills');
+      directUpdateLabels.push("Technical Skills");
     }
 
     const directUpdateText =
-      directUpdateLabels.join(', ');
+      directUpdateLabels.join(", ");
 
     // --------------------------------------------------
-    // SEND INFORMATIONAL NOTIFICATION TO HR
+    // SEND NOTIFICATION TO HR
     // --------------------------------------------------
 
     try {
@@ -856,9 +968,9 @@ export async function POST(request: Request) {
         data: hrProfiles,
         error: hrProfilesError,
       } = await admin
-        .from('profiles')
-        .select('id, role')
-        .eq('role', 'hr');
+        .from("profiles")
+        .select("id, role")
+        .eq("role", "hr");
 
       if (hrProfilesError) {
         throw new Error(hrProfilesError.message);
@@ -866,7 +978,7 @@ export async function POST(request: Request) {
 
       if (!hrProfiles || hrProfiles.length === 0) {
         console.warn(
-          'No HR profiles found. Notification was not created.',
+          "No HR profiles found. Notification was not created.",
         );
       } else {
         const employeeName = [
@@ -874,28 +986,33 @@ export async function POST(request: Request) {
           employee.last_name,
         ]
           .filter(Boolean)
-          .join(' ');
+          .join(" ");
 
-        const notificationTitle =
-          hasDirectChanges
-            ? 'Employee Profile Details Updated'
-            : 'New Profile Change Request';
+        let notificationTitle = "";
+        let notificationMessage = "";
 
-        let notificationMessage = '';
+        if (hasDirectChanges && hasApprovalChanges) {
+          notificationTitle =
+            "Employee Profile Details Updated";
 
-        if (
-          hasDirectChanges &&
-          hasApprovalChanges
-        ) {
           notificationMessage =
             `${employeeName} updated ${directUpdateText}. ` +
-            `Other profile changes are waiting for HR approval. Request ID: ${newRequest?.id}`;
+            `Other profile changes are waiting for HR approval. ` +
+            `Request ID: ${newRequest?.id}`;
         } else if (hasDirectChanges) {
+          notificationTitle =
+            "Employee Profile Details Updated";
+
           notificationMessage =
-            `${employeeName} updated ${directUpdateText}. No HR approval is required.`;
+            `${employeeName} updated ${directUpdateText}. ` +
+            "No HR approval is required.";
         } else {
+          notificationTitle =
+            "New Profile Change Request";
+
           notificationMessage =
-            `${employeeName} submitted a profile change request. Request ID: ${newRequest?.id}`;
+            `${employeeName} submitted a profile change request. ` +
+            `Request ID: ${newRequest?.id}`;
         }
 
         const notificationRows = hrProfiles.map(
@@ -904,7 +1021,7 @@ export async function POST(request: Request) {
             employee_id: employeeId,
             title: notificationTitle,
             message: notificationMessage,
-            type: 'profile_request',
+            type: "profile_request",
             is_read: false,
           }),
         );
@@ -913,10 +1030,10 @@ export async function POST(request: Request) {
           data: insertedNotifications,
           error: notificationError,
         } = await admin
-          .from('notifications')
+          .from("notifications")
           .insert(notificationRows)
           .select(
-            'id, recipient_user_id, title, type',
+            "id, recipient_user_id, title, type",
           );
 
         if (notificationError) {
@@ -924,14 +1041,14 @@ export async function POST(request: Request) {
         }
 
         console.log(
-          'HR notifications successfully created:',
+          "HR notifications successfully created:",
           insertedNotifications,
         );
       }
     } catch (notificationError: unknown) {
-      // Notification failure must not undo a saved update.
+      // A notification failure must not undo saved changes.
       console.error(
-        'HR PROFILE NOTIFICATION ERROR:',
+        "HR PROFILE NOTIFICATION ERROR:",
         notificationError instanceof Error
           ? notificationError.message
           : notificationError,
@@ -942,45 +1059,36 @@ export async function POST(request: Request) {
     // SUCCESS RESPONSE
     // --------------------------------------------------
 
-    let successMessage = '';
+    let successMessage = "";
 
     if (hasDirectChanges && hasApprovalChanges) {
       successMessage =
         `${directUpdateText} updated successfully. ` +
-        'Other profile changes were submitted for HR approval.';
+        "Other profile changes were submitted for HR approval.";
     } else if (hasDirectChanges) {
       successMessage =
         `${directUpdateText} updated successfully.`;
     } else {
       successMessage =
-        'Profile change request submitted successfully.';
+        "Profile change request submitted successfully.";
     }
 
     return NextResponse.json(
       {
         success: true,
-
         message: successMessage,
-
         directUpdate: directChanges,
-
         updatedEmployee,
-
         request: newRequest,
-
         certificationDocumentReceived:
-          Boolean(
-            normalizedCertificationDocumentId,
-          ),
-
-        certificationDocumentLinkedToApproval:
-          false,
+          Boolean(normalizedCertificationDocumentId),
+        certificationDocumentLinkedToApproval: false,
       },
       { status: 201 },
     );
   } catch (error: unknown) {
     console.error(
-      'Profile-change request error:',
+      "Profile-change request error:",
       error,
     );
 
@@ -989,7 +1097,7 @@ export async function POST(request: Request) {
         error:
           error instanceof Error
             ? error.message
-            : 'Unable to submit profile changes.',
+            : "Unable to submit profile changes.",
       },
       { status: 500 },
     );

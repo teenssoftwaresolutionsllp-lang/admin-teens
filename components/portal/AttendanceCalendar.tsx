@@ -870,7 +870,7 @@ export default function AttendanceCalendar({
 
         <Legend
           color="bg-[#94a3b8]"
-          label="Holiday"
+          label="Public Holiday"
         />
       </div>
     </section>
