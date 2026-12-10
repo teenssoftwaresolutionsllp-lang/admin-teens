@@ -3645,12 +3645,6 @@ export default function AddEmployeeWorkspace({
       employmentRecordId: null,
     },
     {
-      key: "driving_license",
-      label: "Driving Licence",
-      documentType: "driving_license",
-      employmentRecordId: null,
-    },
-    {
       key: "passport_photo",
       label: "Passport-size Photo",
       documentType: "passport_photo",
@@ -3771,7 +3765,7 @@ export default function AddEmployeeWorkspace({
       "otherResult",
     ]);
 
-    if (has12th || hasGraduation || hasPostGraduation) {
+        if (has12th || (!hasDiploma && (hasGraduation || hasPostGraduation))) {
       requiredEducationTypes.push("education_12th");
     }
 
@@ -3976,6 +3970,18 @@ export default function AddEmployeeWorkspace({
           label: `Salary Hike / Increment Letter – ${companyName}`,
           documentType: "salary_hike_letter",
           employmentRecordId,
+        },
+        { 
+          key: `bank_statement:${employmentRecordId}`, 
+          label: `Bank Statements – ${companyName}`, 
+          documentType: "bank_statement", 
+          employmentRecordId 
+        },
+        { 
+          key: `form_16:${employmentRecordId}`, 
+          label: `Form 16 – ${companyName}`, 
+          documentType: "form_16", 
+          employmentRecordId 
         }
       );
     });
@@ -4829,9 +4835,13 @@ export default function AddEmployeeWorkspace({
               <DocumentList
                 documents={documents}
                 variant="grid"
-                onReview={
-                  verificationCompleted ? undefined : handleDocumentReview
-                }
+                onReview={verificationCompleted ? undefined : handleDocumentReview}
+                reviewBusyId={documentReviewBusyId}
+                reviewReasons={documentReviewReasons}
+                reviewErrors={documentReviewErrors}
+                correctionInstructions={documentCorrectionInstructions}
+                onReasonChange={(id, value) => setDocumentReviewReasons((p) => ({ ...p, [id]: value }))}
+                onCorrectionInstructionChange={(id, value) => setDocumentCorrectionInstructions((p) => ({ ...p, [id]: value }))}
               />
             </div>
           </div>

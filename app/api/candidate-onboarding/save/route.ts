@@ -59,6 +59,7 @@ const SECTION_FIELDS = {
     referencePersonName: 120,
     referencePersonDesignation: 150,
     referenceContactNumber: 20,
+    referenceCountryCode: 10,
     referenceOfficialEmail: 254,
   },
   educationDetails: {
@@ -159,6 +160,7 @@ const EMPLOYMENT_HISTORY_FIELDS = {
   referencePersonName: 120,
   referencePersonDesignation: 150,
   referenceContactNumber: 20,
+  referenceCountryCode: 10,
   referenceOfficialEmail: 254,
 } as const;
 
@@ -287,6 +289,7 @@ function validatePreviousEmploymentDetails(
     referencePersonName: 120,
     referencePersonDesignation: 150,
     referenceContactNumber: 20,
+    referenceCountryCode: 10,
     referenceOfficialEmail: 254,
   };
 

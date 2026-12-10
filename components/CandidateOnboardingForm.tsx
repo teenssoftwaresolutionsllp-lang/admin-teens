@@ -247,7 +247,7 @@ const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const ALL_STEPS: Array<{ key: StepKey; title: string }> = [
-  { key: "personal", title: "Personal" },
+  { key: "personal", title: "Personal & Emergency" },
   { key: "emergency", title: "Emergency Contacts" },
   { key: "address", title: "Address" },
   { key: "bank", title: "Bank" },
@@ -1128,6 +1128,8 @@ function validateEducation(
       afterLabel: "UG",
     });
     if (err) return err;
+    if (!hasDoc("education_post_graduation")) 
+    return "Please upload your PG Certificate.";
   }
 
   // 5. Additional qualifications (optional; complete if started)
@@ -1155,6 +1157,8 @@ function validateEducation(
       afterLabel: "10th",
     });
     if (err) return err;
+    if (!hasDoc("education_other")) 
+    return "Please upload your additional qualification certificate.";
   }
 
   return null;
@@ -2007,7 +2011,7 @@ function ReviewPanel({
         {steps
           .filter((s) => s.key !== "review")
           .map((step, index) => {
-            const err = validateStep(step.key, form, inter, hasDoc, joiningDate);
+            const err = validateStep(step.key, form, inter, hasDoc, joiningDate) || (step.key === "personal" ? validateEmergency(form) : null);
             const stepWarnings = warnings.filter((w) => w.step === step.key);
 
             return (
@@ -2091,7 +2095,7 @@ export default function CandidateOnboardingForm({ token }: { token: string }) {
 
     // During corrections, only sections explicitly requested by HR are editable.
     return correctionItems.some(
-      (item) => item.type === "section" && item.key === sectionKey
+      (item) => item.type === "section" &&  (item.key === sectionKey || (sectionKey === "emergency" && item.key === "personal"))
     );
   };
 
@@ -2506,20 +2510,27 @@ export default function CandidateOnboardingForm({ token }: { token: string }) {
     setError("");
     setMessage("");
 
-    // In correction mode only steps HR asked to fix are validated.
-    if (!isSubmitted && canEditSection(currentStep.key)) {
-      const err = validateStep(
-        currentStep.key,
-        form,
-        intermediateQualification,
-        hasDocument,
-        joiningDate
-      );
+    const keys: StepKey[] =
+      currentStep.key === "personal" ? ["personal", "emergency"] : [currentStep.key];
 
-      if (err) {
-        setError(err);
-        scrollToTop();
-        return;
+    // In correction mode, only check the sections HR asked to fix.
+    const editable = keys.filter((key) => canEditSection(key));
+
+    if (!isSubmitted && editable.length > 0) {
+      for (const key of editable) {
+        const err = validateStep(
+          key,
+          form,
+          intermediateQualification,
+          hasDocument,
+          joiningDate
+        );
+
+        if (err) {
+          setError(err);
+          scrollToTop();
+          return;
+        }
       }
 
       if (!(await saveDraft())) {
@@ -3160,7 +3171,7 @@ export default function CandidateOnboardingForm({ token }: { token: string }) {
 
             {/* ========================= STEP: EMERGENCY CONTACTS ===================== */}
 
-            {currentStep.key === "emergency" && (
+            {currentStep.key === "personal" && (
               <Section
                 title="Emergency Contacts"
                 editable={canEditSection("emergency")}
