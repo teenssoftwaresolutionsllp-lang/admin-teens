@@ -1,3 +1,4 @@
+
 "use client";
 
 import Link from "next/link";
@@ -35,6 +36,9 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
 
+  const isReportingManager =
+    profile.role === "employee" && pathname.startsWith("/manager");
+
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [loadingNotifications, setLoadingNotifications] = useState(false);
@@ -48,6 +52,20 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
   ).length;
 
   const getPageTitle = () => {
+    // Reporting Manager pages
+    if (pathname === "/manager") return "Reporting Manager Dashboard";
+    if (pathname === "/manager/projects") return "My Projects";
+    if (pathname === "/manager/tasks") return "My Tasks";
+    if (pathname === "/manager/kanban") return "Kanban Desk";
+    if (pathname === "/manager/messages") return "Messages";
+    if (pathname === "/manager/calendar") return "Team Calendar";
+    if (pathname === "/manager/attendance-timesheet") {
+      return "Attendance & Timesheet";
+    }
+    if (pathname === "/manager/team") return "Team Members";
+    if (pathname === "/manager/settings") return "Account Settings";
+
+    // CEO / HR pages
     if (pathname === "/dashboard") {
       return profile.role === "ceo"
         ? "Executive CEO Overview"
@@ -89,8 +107,11 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
       return "Payroll & Salary Processing";
     }
 
-    if (pathname === "/dashboard/projects") return "Company Events & Announcements - Holiday Calendars";
+    if (pathname === "/dashboard/projects") {
+      return "Company Events & Announcements - Holiday Calendars";
+    }
 
+    // Employee pages
     if (pathname === "/portal/profile") return "My Employee Profile";
 
     if (pathname === "/portal/attendance") {
@@ -113,6 +134,13 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
   };
 
   const getRoleBadge = (role: string) => {
+    if (isReportingManager) {
+      return {
+        label: "Reporting Manager",
+        color: "bg-purple-100 text-purple-800",
+      };
+    }
+
     if (role === "ceo") {
       return {
         label: "CEO / Executive",
@@ -143,7 +171,6 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
           .substring(0, 2)
       : "U";
 
-  // Set notification title color based on its status.
   const getNotificationTitleColor = (
     title: string,
     type?: string
@@ -209,10 +236,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
 
     return () => {
       window.removeEventListener("profile-photo-updated", handlePhotoUpdate);
-      window.removeEventListener(
-        "employee-profile-photo",
-        handlePhotoUpdate
-      );
+      window.removeEventListener("employee-profile-photo", handlePhotoUpdate);
       window.removeEventListener(
         "employee-profile-photo-updated",
         handlePhotoUpdate
@@ -227,32 +251,32 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     setNotificationError("");
 
     try {
-     const response = await fetch("/api/notifications", {
-  method: "GET",
-  cache: "no-store",
-  credentials: "same-origin",
-  headers: {
-    Accept: "application/json",
-  },
-});
+      const response = await fetch("/api/notifications", {
+        method: "GET",
+        cache: "no-store",
+        credentials: "same-origin",
+        headers: {
+          Accept: "application/json",
+        },
+      });
 
       const contentType = response.headers.get("content-type") || "";
 
       if (!contentType.toLowerCase().includes("application/json")) {
-  const responseText = await response.text();
+        const responseText = await response.text();
 
-  console.error("Notifications API returned HTML or another format:", {
-    status: response.status,
-    url: response.url,
-    redirected: response.redirected,
-    contentType,
-    response: responseText.substring(0, 1000),
-  });
+        console.error("Notifications API returned HTML or another format:", {
+          status: response.status,
+          url: response.url,
+          redirected: response.redirected,
+          contentType,
+          response: responseText.substring(0, 1000),
+        });
 
-  throw new Error(
-    `Notifications API error: HTTP ${response.status}. URL: ${response.url}. Check the browser console for the response.`
-  );
-}
+        throw new Error(
+          `Notifications API error: HTTP ${response.status}. URL: ${response.url}. Check the browser console for the response.`
+        );
+      }
 
       const data = await response.json();
 
@@ -337,7 +361,6 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     };
   }, []);
 
-  // Clicking the bell fetches the latest notifications.
   const toggleNotifications = () => {
     const nextOpen = !notificationsOpen;
     setNotificationsOpen(nextOpen);
@@ -347,8 +370,9 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     }
   };
 
-  // Mark one notification as read in the database.
-  const markNotificationAsRead = async (notificationId: number | string) => {
+  const markNotificationAsRead = async (
+    notificationId: number | string
+  ) => {
     try {
       const response = await fetch("/api/notifications", {
         method: "PATCH",
@@ -360,7 +384,9 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
       const result = await response.json();
 
       if (!response.ok || !result.success) {
-        throw new Error(result.error || "Failed to mark notification as read.");
+        throw new Error(
+          result.error || "Failed to mark notification as read."
+        );
       }
 
       setNotifications((previous) =>
@@ -373,7 +399,9 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     } catch (error) {
       console.error("Mark notification as read failed:", error);
       setNotificationError(
-        error instanceof Error ? error.message : "Unable to update notification."
+        error instanceof Error
+          ? error.message
+          : "Unable to update notification."
       );
     }
   };
@@ -389,6 +417,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     if (category.includes("attendance")) return "bg-sky-100 text-sky-700";
     if (category.includes("pay")) return "bg-violet-100 text-violet-700";
     if (category.includes("resign")) return "bg-orange-100 text-orange-700";
+
     if (category.includes("profile") || category.includes("document")) {
       return "bg-cyan-100 text-cyan-700";
     }
@@ -421,7 +450,6 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
       console.error("Mark all notifications as read failed:", error);
     }
   };
-
 
   const formatNotificationTime = (notification: NotificationItem) => {
     const value = notification.time || notification.created_at;
@@ -529,15 +557,12 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                 ) : notificationError && notifications.length === 0 ? (
                   <div className="px-4 py-6 text-center">
                     <AlertCircle className="mx-auto mb-2 h-7 w-7 text-amber-500" />
-
                     <p className="text-sm font-medium text-slate-700">
                       Unable to load notifications
                     </p>
-
                     <p className="mt-1 break-words text-xs text-slate-500">
                       {notificationError}
                     </p>
-
                     <button
                       type="button"
                       onClick={() => void fetchNotifications()}
@@ -549,15 +574,12 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                 ) : notifications.length === 0 ? (
                   <div className="px-4 py-10 text-center">
                     <BellRing className="mx-auto mb-2 h-8 w-8 text-slate-300" />
-
                     <p className="text-sm font-semibold text-slate-700">
                       No notifications yet
                     </p>
-
                     <p className="mt-1 text-xs text-slate-500">
                       HR leave and attendance request updates will appear here.
                     </p>
-
                     {notificationError && (
                       <p className="mt-2 break-words text-xs text-amber-600">
                         {notificationError}
@@ -608,6 +630,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                               {notification.title}
                             </p>
                           )}
+
                           <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-5 text-slate-600">
                             {notification.message}
                           </p>
@@ -629,7 +652,9 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                               type="button"
                               title="Mark as read"
                               aria-label={`Mark ${notification.title} as read`}
-                              onClick={() => void markNotificationAsRead(notification.id)}
+                              onClick={() =>
+                                void markNotificationAsRead(notification.id)
+                              }
                               className="rounded-md p-1.5 text-slate-400 transition hover:bg-white hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                             >
                               <CheckCheck className="h-4 w-4" />
@@ -695,7 +720,6 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
           </Link>
         </div>
       </div>
-
     </header>
   );
 }

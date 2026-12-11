@@ -8,9 +8,7 @@ import { redirect } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
 
-import AddEmployeeButton from "@/components/manager/AddEmployeeButton";
 import ManagerLeaveActions from "@/components/manager/ApprovalManagerLeave";
-import ManagerNotificationBell from "@/components/manager/Notificationbell";
 import TeamWFHRequests from "@/components/manager/TeamWFHRequest";
 
 import {
@@ -189,12 +187,6 @@ export default async function ManagerPage() {
     redirect("/portal");
   }
 
-  const managerName = [employee.first_name, employee.last_name]
-    .filter(Boolean)
-    .join(" ");
-
-  const firstName = employee.first_name || "Manager";
-
   // INDIA TODAY
   const today = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Kolkata",
@@ -217,7 +209,6 @@ export default async function ManagerPage() {
   }
 
   // FILTER EMPLOYEES
-  // Keep notice-period employees until their last working date.
   const teamMembers = (teamMembersData || []).filter((member) => {
     const status = normalizeStatus(member.status);
 
@@ -447,51 +438,6 @@ export default async function ManagerPage() {
       employeeName: getEmployeeName(request.employee_id),
     }));
 
-  // MANAGER NOTIFICATIONS
-  const {
-    data: notificationsData,
-    error: notificationsError,
-  } = await admin
-    .from("notifications" as never)
-    .select("id, title, message, type, is_read, created_at")
-    .eq("recipient_user_id", user.id)
-    .order("created_at", { ascending: false })
-    .limit(20);
-
-  if (notificationsError) {
-    console.error(
-      "Manager notifications error:",
-      notificationsError.message
-    );
-  }
-
-  type ManagerNotification = {
-    id: string;
-    title: string;
-    message: string;
-    type: string;
-    is_read: boolean;
-    created_at: string;
-  };
-
-  const notifications: ManagerNotification[] = (
-    (notificationsData ?? []) as unknown as Array<{
-      id: string;
-      title: string | null;
-      message: string | null;
-      type: string | null;
-      is_read: boolean | null;
-      created_at: string;
-    }>
-  ).map((item) => ({
-    id: item.id,
-    title: item.title ?? "",
-    message: item.message ?? "",
-    type: item.type ?? "",
-    is_read: item.is_read ?? false,
-    created_at: item.created_at,
-  }));
-
   // DASHBOARD STATISTICS
   const stats = [
     {
@@ -529,18 +475,20 @@ export default async function ManagerPage() {
   ];
 
   return (
-    <div className="h-screen min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain bg-[#f5f6f8] text-slate-900">
-      <section className="min-h-full min-w-0 p-4 pb-8 sm:p-6 lg:p-7">
+    <div className="min-h-full min-w-0 overflow-x-hidden bg-[#f5f6f8] text-slate-900">
+      <section className="min-w-0 p-4 pb-8 sm:p-6 lg:p-7">
 
-        {/* HEADER */}
-        <header className="mb-7 flex flex-wrap items-center justify-between gap-4">
+        {/* DASHBOARD CONTENT - COMMON HEADER IS IN MANAGER LAYOUT */}
+
+        <div className="mb-7 flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-2xl font-bold tracking-tight">
               Overview
             </h1>
 
             <p className="mt-1 text-sm text-slate-500">
-              Welcome back, {managerName || firstName}
+              Welcome back,{" "}
+              {employee.first_name || "Manager"}
             </p>
           </div>
 
@@ -552,27 +500,8 @@ export default async function ManagerPage() {
               <FolderKanban className="h-4 w-4" />
               View Projects
             </Link>
-
-            <AddEmployeeButton />
-
-            <ManagerNotificationBell
-              initialNotifications={notifications}
-            />
-
-            <Link
-              href="/portal/profile"
-              className="rounded-full"
-              title={managerName}
-            >
-              <EmployeeAvatar
-                photoUrl={employee.profile_photo_url}
-                firstName={employee.first_name}
-                lastName={employee.last_name}
-                size={40}
-              />
-            </Link>
           </div>
-        </header>
+        </div>
 
         {/* STATISTICS */}
         <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -647,14 +576,12 @@ export default async function ManagerPage() {
                     key={project.id}
                     className="rounded-xl border border-slate-100 p-4 transition hover:border-purple-200 hover:shadow-sm"
                   >
-                    {/* PROJECT LABEL - THREE DOTS REMOVED */}
                     <div className="mb-3">
                       <span className="rounded-full bg-purple-50 px-2 py-1 text-[10px] font-bold text-purple-700">
                         Team Project
                       </span>
                     </div>
 
-                    {/* PROJECT NAME */}
                     <h3 className="text-sm font-bold text-slate-900">
                       {project.name}
                     </h3>
@@ -663,7 +590,6 @@ export default async function ManagerPage() {
                       Project configuration
                     </p>
 
-                    {/* PROJECT DETAILS */}
                     <div className="mt-4 space-y-2 border-t border-slate-100 pt-3">
                       <div className="flex items-center justify-between text-[10px]">
                         <span className="font-bold text-slate-600">
@@ -724,7 +650,6 @@ export default async function ManagerPage() {
               </span>
             </div>
 
-            {/* ATTENDANCE COUNTS */}
             <div className="mb-4 grid grid-cols-2 gap-3">
               <div className="rounded-xl bg-emerald-50 p-3">
                 <p className="text-[10px] text-emerald-700">
@@ -767,7 +692,6 @@ export default async function ManagerPage() {
               </div>
             </div>
 
-            {/* ATTENDANCE EMPLOYEE LIST */}
             {attendanceDisplayRows.length === 0 ? (
               <div className="py-8 text-center">
                 <CalendarCheck className="mx-auto mb-2 h-8 w-8 text-slate-300" />
@@ -880,9 +804,6 @@ export default async function ManagerPage() {
                   const isManagerPending =
                     normalizeStatus(leave.status) === "pending_manager";
 
-                  const isHrPending =
-                    normalizeStatus(leave.status) === "pending";
-
                   return (
                     <div
                       key={leave.id}
@@ -932,14 +853,6 @@ export default async function ManagerPage() {
                           </p>
 
                           <ManagerLeaveActions leaveId={leave.id} />
-                        </div>
-                      )}
-
-                      {isHrPending && (
-                        <div className="mt-3 border-t border-slate-100 pt-3">
-                          <p className="text-[10px] font-medium text-blue-600">
-                            Manager approved. Waiting for HR final approval.
-                          </p>
                         </div>
                       )}
                     </div>
@@ -1037,8 +950,6 @@ export default async function ManagerPage() {
 
           <TeamWFHRequests requests={pendingWFHRequests} />
         </div>
-
-        {/* MY TASKS SECTION REMOVED */}
 
         {/* FOOTER */}
         <footer className="mt-7 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-5 text-xs text-slate-400">

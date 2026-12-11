@@ -1,3 +1,4 @@
+
 "use client";
 
 import Image from "next/image";
@@ -15,7 +16,6 @@ import {
   CalendarHeart,
   CheckSquare,
   ChevronDown,
-  Settings,
   ChevronRight,
   Clock,
   Database,
@@ -32,6 +32,13 @@ import {
   UserPlus,
   UserRound,
   Users,
+  FolderKanban,
+  ListTodo,
+  LayoutGrid,
+  MessageCircle,
+  GitCompareArrows,
+  ArrowLeft,
+  Settings,
 } from "lucide-react";
 
 import type { UserRole } from "@/lib/types";
@@ -51,6 +58,7 @@ interface SidebarProps {
   avatarUrl?: string | null;
   designation?: string | null;
   restrictedResignedAccess?: boolean;
+  isReportingManager?: boolean;
   mobileOpen?: boolean;
   onMobileClose?: () => void;
 }
@@ -59,6 +67,7 @@ export default function Sidebar({
   role,
   designation,
   restrictedResignedAccess = false,
+  isReportingManager = false,
   mobileOpen = false,
   onMobileClose,
 }: SidebarProps) {
@@ -386,25 +395,86 @@ export default function Sidebar({
   ];
 
   // ==========================================
+  // REPORTING MANAGER MENU
+  // ==========================================
+
+  const reportingManagerNavItems: SidebarNavItem[] = [
+    {
+      name: "Home",
+      href: "/manager",
+      icon: LayoutDashboard,
+      roles: ["employee"],
+    },
+    {
+      name: "Projects",
+      href: "/manager/projects",
+      icon: FolderKanban,
+      roles: ["employee"],
+    },
+    {
+      name: "My Tasks",
+      href: "/manager/tasks",
+      icon: ListTodo,
+      roles: ["employee"],
+    },
+    {
+      name: "Kanban Desk",
+      href: "/manager/kanban",
+      icon: LayoutGrid,
+      roles: ["employee"],
+    },
+    {
+      name: "Message",
+      href: "/manager/messages",
+      icon: MessageCircle,
+      roles: ["employee"],
+    },
+    {
+      name: "Calendar",
+      href: "/manager/calendar",
+      icon: CalendarDays,
+      roles: ["employee"],
+    },
+    {
+      name: "Attendance & Timesheet",
+      href: "/manager/attendance-timesheet",
+      icon: GitCompareArrows,
+      roles: ["employee"],
+    },
+    {
+      name: "Team Members",
+      href: "/manager/team",
+      icon: Users,
+      roles: ["employee"],
+    },
+    {
+      name: "Account Settings",
+      href: "/manager/settings",
+      icon: Settings,
+      roles: ["employee"],
+    },
+    {
+      name: "Switch Workspace",
+      href: "/workspace",
+      icon: ArrowLeft,
+      roles: ["employee"],
+    },
+  ];
+
+  // ==========================================
   // VISIBLE SIDEBAR ITEMS
   // ==========================================
 
-  const visibleItems = (
+  const visibleItems: SidebarNavItem[] =
     role === "employee"
-      ? employeeNavItems
-      : adminNavItems
-  )
-    .filter((item) => item.roles.includes(role))
-    .filter((item) => {
-      if (role === "employee" && restrictedResignedAccess) {
-        return [
-          "My Profile",
-          "Compensations",
-        ].includes(item.name);
-      }
-
-      return true;
-    });
+      ? restrictedResignedAccess
+        ? employeeNavItems.filter((item) =>
+            ["My Profile", "Compensations"].includes(item.name)
+          )
+        : isReportingManager
+          ? reportingManagerNavItems
+          : employeeNavItems
+      : adminNavItems;
 
   // ==========================================
   // ACTIVE ROUTE CHECK
@@ -594,7 +664,9 @@ export default function Sidebar({
 
             <span className="text-[10px] font-medium uppercase tracking-wide text-slate-400">
               {role === "employee"
-                ? "Employee Portal"
+                ? isReportingManager
+                  ? "Reporting Manager Portal"
+                  : "Employee Portal"
                 : `${role?.toUpperCase() || "USER"} Workspace`}
             </span>
           </div>
