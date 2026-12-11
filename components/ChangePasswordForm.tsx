@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useState } from "react";
@@ -22,7 +23,9 @@ export default function ChangePasswordForm() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (
+    event: React.FormEvent<HTMLFormElement>
+  ) => {
     event.preventDefault();
     setError(null);
 
@@ -79,8 +82,10 @@ export default function ChangePasswordForm() {
   };
 
   return (
-    <div className="bg-white border border-slate-200 rounded-2xl shadow-xl shadow-slate-200/50 overflow-hidden">
-      <div className="bg-indigo-600 px-7 py-8 text-center">
+    <div className="w-full overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl shadow-slate-200/50">
+
+      {/* Header */}
+      <div className="rounded-t-2xl bg-indigo-600 px-7 py-8 text-center">
         <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-white/15">
           <ShieldCheck className="h-7 w-7 text-white" />
         </div>
@@ -94,7 +99,10 @@ export default function ChangePasswordForm() {
         </p>
       </div>
 
-      <div className="p-7">
+      {/* Form Content */}
+      <div className="px-7 py-7">
+
+        {/* Password Warning */}
         <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50 p-4">
           <div className="flex gap-3">
             <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
@@ -103,6 +111,7 @@ export default function ChangePasswordForm() {
               <p className="text-sm font-bold text-amber-900">
                 Password change required
               </p>
+
               <p className="mt-1 text-xs leading-5 text-amber-800">
                 Your initial password is temporary. You must create
                 your own password before continuing to HRMS.
@@ -111,6 +120,7 @@ export default function ChangePasswordForm() {
           </div>
         </div>
 
+        {/* Error Message */}
         {error && (
           <div className="mb-5 rounded-xl border border-rose-200 bg-rose-50 p-3.5">
             <p className="text-sm font-medium text-rose-700">
@@ -120,6 +130,8 @@ export default function ChangePasswordForm() {
         )}
 
         <form onSubmit={handleSubmit} className="space-y-5">
+
+          {/* New Password */}
           <div>
             <label
               htmlFor="newPassword"
@@ -139,16 +151,22 @@ export default function ChangePasswordForm() {
                 minLength={8}
                 maxLength={128}
                 value={newPassword}
-                onChange={(event) => setNewPassword(event.target.value)}
+                onChange={(event) =>
+                  setNewPassword(event.target.value)
+                }
                 placeholder="Enter your new password"
                 className="block w-full rounded-xl border border-slate-200 bg-slate-50 py-3 pl-10 pr-12 text-sm text-slate-900 outline-none transition-all focus:border-indigo-600 focus:bg-white focus:ring-2 focus:ring-indigo-100"
               />
 
               <button
                 type="button"
-                onClick={() => setShowPassword((value) => !value)}
+                onClick={() =>
+                  setShowPassword((value) => !value)
+                }
                 className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-                aria-label={showPassword ? "Hide password" : "Show password"}
+                aria-label={
+                  showPassword ? "Hide password" : "Show password"
+                }
               >
                 {showPassword ? (
                   <EyeOff className="h-4 w-4" />
@@ -159,6 +177,7 @@ export default function ChangePasswordForm() {
             </div>
           </div>
 
+          {/* Confirm Password */}
           <div>
             <label
               htmlFor="confirmPassword"
@@ -205,6 +224,7 @@ export default function ChangePasswordForm() {
             </div>
           </div>
 
+          {/* Password Requirements */}
           <div className="rounded-xl bg-slate-50 p-4">
             <p className="mb-2 text-xs font-bold text-slate-700">
               Password requirements
@@ -236,6 +256,7 @@ export default function ChangePasswordForm() {
             </ul>
           </div>
 
+          {/* Submit Button */}
           <button
             type="submit"
             disabled={loading}
@@ -252,7 +273,8 @@ export default function ChangePasswordForm() {
           </button>
         </form>
 
-        <p className="mt-5 text-center text-xs leading-5 text-slate-400">
+        {/* Footer */}
+        <p className="mt-5 pb-3 text-center text-xs leading-5 text-slate-400">
           Your new password is securely managed by your account
           authentication service.
         </p>
