@@ -19,6 +19,9 @@ const SECTION_FIELDS = {
     motherFullName: 150,
     fatherFullName: 150,
     nomineeFullName: 150,
+    nomineeRelationship: 60,
+    mobileCountryCode: 10,
+    mobileNumber: 10,
     dateOfBirth: 10,
     bloodGroup: 10,
     maritalStatus: 30,
@@ -149,6 +152,7 @@ const ALLOWED_SECTIONS: readonly AllowedSection[] = [
 const EMERGENCY_CONTACT_FIELDS = {
   name: 120,
   relation: 60,
+  countryCode: 10,
   phone: 20,
 } as const;
 
@@ -162,6 +166,8 @@ const EMPLOYMENT_HISTORY_FIELDS = {
   referenceContactNumber: 20,
   referenceCountryCode: 10,
   referenceOfficialEmail: 254,
+  reasonForLeaving: 200,
+  lastDrawnAnnualCtc: 10,
 } as const;
 
 function fail(message: string, status = 400) {
@@ -695,6 +701,10 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // "Personal & Emergency" is one HR review section.
+    if (allowedCorrectionSections.has("personal")) {
+      allowedCorrectionSections.add("emergency");
+    }
     // Load the current candidate draft.
     const { data: submission, error: submissionError } =
       await admin
