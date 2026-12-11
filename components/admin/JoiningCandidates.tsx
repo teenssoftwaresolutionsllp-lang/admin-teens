@@ -2321,7 +2321,7 @@ export default function JoiningCandidates() {
             {/* Quick Status Tabs */}
             <div className="flex flex-wrap items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0">
               {[
-                { id: "all", label: "Entire Pipeline", count: pipelineMetrics.total },
+                { id: "all", label: "All", count: pipelineMetrics.total },
                 { id: "selected", label: "Selected", count: pipelineMetrics.selected },
                 { id: "offer_sent", label: "Offer Sent", count: pipelineMetrics.offerSent },
                 { id: "offer_accepted", label: "Offer Accepted", count: pipelineMetrics.offerAccepted },
