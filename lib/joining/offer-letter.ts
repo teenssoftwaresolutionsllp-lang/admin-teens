@@ -1009,3 +1009,436 @@ export async function generateOfferLetterPdf(
 
   return pdfBuffer;
 }
+
+export interface InternshipOfferLetterDetails {
+  firstName: string;
+  lastName: string;
+  gender?: string | null;
+  personalEmail?: string | null;
+  designation: string;
+  candidateId: string;
+  department: string;
+  workLocation: string;
+  joiningDate?: string | null;
+}
+
+export async function generateInternshipOfferLetterPdf(
+  details: InternshipOfferLetterDetails
+): Promise<Buffer> {
+  if (
+    !details.firstName?.trim() ||
+    !details.lastName?.trim() ||
+    !details.designation?.trim() ||
+    !details.candidateId?.trim() ||
+    !details.department?.trim() ||
+    !details.workLocation?.trim()
+  ) {
+    throw new Error("Invalid internship offer letter details.");
+  }
+
+  const document = new PDFDocument({
+    size: "A4",
+    margins: {
+      top: 0,
+      bottom: 0,
+      left: 0,
+      right: 0,
+    },
+    info: {
+      Title: "Internship Offer Letter - Teens Software Solutions LLP",
+      Author: "TEENS SOFTWARE SOLUTIONS LLP",
+      Subject: "Internship Offer Letter",
+    },
+  });
+
+  const chunks: Buffer[] = [];
+
+  const pdfBuffer = new Promise<Buffer>((resolve, reject) => {
+    document.on("data", (chunk: Buffer | Uint8Array) => {
+      chunks.push(Buffer.from(chunk));
+    });
+
+    document.on("end", () => {
+      resolve(Buffer.concat(chunks));
+    });
+
+    document.on("error", reject);
+  });
+
+  const pageWidth = 595.28;
+  const pageHeight = 841.89;
+  const marginX = 42;
+  const contentWidth = pageWidth - marginX * 2;
+
+  // Branded top-right design
+  document
+    .polygon([390, 0], [450, 0], [pageWidth, 145], [pageWidth, 85])
+    .fillColor("#38BDF8")
+    .fill();
+
+  document
+    .polygon([440, 0], [490, 0], [pageWidth, 115], [pageWidth, 65])
+    .fillColor("#0284C7")
+    .fill();
+
+  document
+    .polygon([480, 0], [pageWidth, 0], [pageWidth, 145], [540, 145])
+    .fillColor("#0B3B60")
+    .fill();
+
+  // Branded bottom-right design
+  document
+    .polygon(
+      [380, pageHeight],
+      [pageWidth, pageHeight - 140],
+      [pageWidth, pageHeight]
+    )
+    .fillColor("#38BDF8")
+    .fill();
+
+  document
+    .polygon(
+      [430, pageHeight],
+      [pageWidth, pageHeight - 110],
+      [pageWidth, pageHeight]
+    )
+    .fillColor("#0284C7")
+    .fill();
+
+  document
+    .polygon(
+      [490, pageHeight],
+      [pageWidth, pageHeight - 75],
+      [pageWidth, pageHeight]
+    )
+    .fillColor("#0B3B60")
+    .fill();
+
+  // Company logo
+  const logoPath = path.join(process.cwd(), "public", "logo.png");
+
+  if (fs.existsSync(logoPath)) {
+    try {
+      document.image(logoPath, marginX, 22, { width: 145 });
+    } catch {
+      document
+        .font("Helvetica-Bold")
+        .fontSize(16)
+        .fillColor("#0B3B60")
+        .text("TEENS", marginX, 24);
+    }
+  } else {
+    document
+      .font("Helvetica-Bold")
+      .fontSize(16)
+      .fillColor("#0B3B60")
+      .text("TEENS", marginX, 24);
+  }
+
+  document
+    .moveTo(192, 25)
+    .lineTo(192, 57)
+    .strokeColor("#94A3B8")
+    .lineWidth(1)
+    .stroke();
+
+  document
+    .font("Helvetica-Bold")
+    .fontSize(10)
+    .fillColor("#0369A1")
+    .text("Innovate  •  Build  •  Grow", 202, 36);
+
+  // Title badge
+  const pillW = 230;
+  const pillH = 28;
+  const pillX = (pageWidth - pillW) / 2;
+  const pillY = 75;
+
+  document
+    .roundedRect(pillX, pillY, pillW, pillH, 14)
+    .fillColor("#0B3B60")
+    .fill();
+
+  document
+    .font("Helvetica-Bold")
+    .fontSize(12)
+    .fillColor("#FFFFFF")
+    .text("INTERNSHIP OFFER LETTER", pillX, pillY + 8, {
+      width: pillW,
+      align: "center",
+    });
+
+  const formattedDate = formatCurrentDate();
+  const acceptanceDate = formatAcceptanceDate();
+
+  let y = 125;
+
+  document
+    .font("Helvetica")
+    .fontSize(9)
+    .fillColor("#1E293B")
+    .text(`Date: ${formattedDate}`, marginX, y);
+
+  y += 22;
+
+  document
+    .font("Helvetica")
+    .fontSize(9)
+    .fillColor("#1E293B")
+    .text("To,", marginX, y);
+
+  y += 15;
+
+  document
+    .font("Helvetica-Bold")
+    .fontSize(10)
+    .fillColor("#0F172A")
+    .text(
+      `${getSalutation(details.gender)} ${details.firstName} ${details.lastName}`,
+      marginX,
+      y
+    );
+
+  if (details.personalEmail) {
+    y += 15;
+
+    document
+      .font("Helvetica")
+      .fontSize(8.5)
+      .fillColor("#475569")
+      .text(details.personalEmail, marginX, y);
+  }
+
+  y += 22;
+
+  document
+    .font("Helvetica-Bold")
+    .fontSize(9)
+    .fillColor("#0F172A")
+    .text("Subject: Offer of Internship", marginX, y);
+
+  y += 22;
+
+  document
+    .font("Helvetica")
+    .fontSize(9)
+    .fillColor("#1E293B")
+    .text(`Dear ${details.firstName},`, marginX, y);
+
+  y += 20;
+
+  document
+    .font("Helvetica")
+    .fontSize(9)
+    .fillColor("#1E293B")
+    .text(
+      `We are pleased to offer you an internship opportunity as ${details.designation} at Teens Software Solutions LLP. We welcome you to our team and look forward to your learning and contribution during your internship.`,
+      marginX,
+      y,
+      {
+        width: contentWidth,
+        lineGap: 4,
+        align: "justify",
+      }
+    );
+
+  y = document.y + 20;
+
+  // Internship details heading
+  document
+    .roundedRect(marginX, y, contentWidth, 24, 4)
+    .fillColor("#0B3B60")
+    .fill();
+
+  document
+    .font("Helvetica-Bold")
+    .fontSize(10)
+    .fillColor("#FFFFFF")
+    .text("INTERNSHIP DETAILS", marginX + 10, y + 7);
+
+  y += 36;
+
+  const detailsRows = [
+    ["Internship Role", details.designation],
+    ["Department", details.department],
+    ["Work Location", details.workLocation],
+    [
+      "Joining Date",
+      details.joiningDate
+        ? formatCurrentDate(details.joiningDate)
+        : "To be confirmed",
+    ],
+    ["Internship Type", "Unpaid Internship"],
+    ["Stipend", "No stipend (₹0)"],
+  ];
+
+  for (const [label, value] of detailsRows) {
+    document
+      .rect(marginX, y, contentWidth, 29)
+      .fillColor("#F8FAFC")
+      .fill();
+
+    document
+      .rect(marginX, y, contentWidth, 29)
+      .strokeColor("#CBD5E1")
+      .lineWidth(0.6)
+      .stroke();
+
+    document
+      .font("Helvetica-Bold")
+      .fontSize(8.5)
+      .fillColor("#0F172A")
+      .text(label, marginX + 10, y + 10, {
+        width: 145,
+      });
+
+    document
+      .font("Helvetica")
+      .fontSize(8.5)
+      .fillColor("#334155")
+      .text(value, marginX + 165, y + 10, {
+        width: contentWidth - 175,
+      });
+
+    y += 29;
+  }
+
+  y += 22;
+
+  document
+    .font("Helvetica-Bold")
+    .fontSize(9)
+    .fillColor("#0F172A")
+    .text("TERMS AND CONDITIONS", marginX, y);
+
+  y += 17;
+
+  const terms = [
+    "You are expected to maintain the confidentiality of all company information and follow company policies.",
+    "Your working hours and assigned responsibilities will be communicated by your reporting manager.",
+    "You are expected to maintain professional conduct and complete the tasks assigned during the internship.",
+    "Either party may discontinue the internship in accordance with applicable company policy.",
+    "This internship is unpaid. No salary or stipend is payable under this offer.",
+  ];
+
+  for (let i = 0; i < terms.length; i++) {
+    document
+      .font("Helvetica")
+      .fontSize(8)
+      .fillColor("#334155")
+      .text(`${i + 1}. ${terms[i]}`, marginX + 5, y, {
+        width: contentWidth - 10,
+        lineGap: 2,
+      });
+
+    y = document.y + 7;
+  }
+
+  y += 8;
+
+  document
+    .font("Helvetica")
+    .fontSize(8.5)
+    .fillColor("#1E293B")
+    .text(
+      `Please confirm your acceptance of this internship offer by signing and returning a copy of this letter by ${acceptanceDate}.`,
+      marginX,
+      y,
+      {
+        width: contentWidth,
+        lineGap: 3,
+      }
+    );
+
+  y = document.y + 18;
+
+  document
+    .font("Helvetica")
+    .fontSize(8.5)
+    .fillColor("#1E293B")
+    .text("Yours sincerely,", marginX, y);
+
+  y += 17;
+
+  document
+    .font("Helvetica-Bold")
+    .fontSize(9)
+    .fillColor("#0F172A")
+    .text("For Teens Software Solutions LLP", marginX, y);
+
+  y += 20;
+
+  // HR signature
+  document
+    .moveTo(marginX + 5, y + 10)
+    .bezierCurveTo(
+      marginX + 15,
+      y - 8,
+      marginX + 30,
+      y + 15,
+      marginX + 45,
+      y + 3
+    )
+    .bezierCurveTo(
+      marginX + 60,
+      y - 5,
+      marginX + 75,
+      y + 14,
+      marginX + 95,
+      y + 3
+    )
+    .strokeColor("#0284C7")
+    .lineWidth(1.2)
+    .stroke();
+
+  y += 25;
+
+  document
+    .font("Helvetica-Bold")
+    .fontSize(8.5)
+    .fillColor("#0F172A")
+    .text("Rohit Sharma", marginX, y);
+
+  document
+    .font("Helvetica")
+    .fontSize(7.5)
+    .fillColor("#475569")
+    .text("Head – Human Resources", marginX, y + 11);
+
+  // Footer
+  const footerY = pageHeight - 48;
+
+  document
+    .moveTo(marginX, footerY)
+    .lineTo(pageWidth - marginX, footerY)
+    .strokeColor("#CBD5E1")
+    .lineWidth(0.8)
+    .stroke();
+
+  document
+    .font("Helvetica")
+    .fontSize(6.5)
+    .fillColor("#334155")
+    .text(
+      "Plot No. 123, Tech Park, Hyderabad – 500081, India   |   hr@teenssoftwaresolutions.com   |   www.teenssoftwaresolutions.com",
+      marginX,
+      footerY + 7,
+      {
+        width: contentWidth,
+        align: "center",
+      }
+    );
+
+  document
+    .font("Helvetica-Oblique")
+    .fontSize(7.5)
+    .fillColor("#0369A1")
+    .text("Together for a Better Tomorrow", marginX, pageHeight - 24, {
+      width: contentWidth,
+      align: "right",
+    });
+
+  document.end();
+
+  return pdfBuffer;
+}

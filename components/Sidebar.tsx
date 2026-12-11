@@ -4,7 +4,6 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useAppRouter } from "@/components/NavigationLoadingProvider";
 import { useEffect, useState } from "react";
 import type { ElementType } from "react";
 
@@ -17,7 +16,6 @@ import {
   CalendarHeart,
   CheckSquare,
   ChevronDown,
-  Settings,
   ChevronRight,
   Clock,
   Database,
@@ -34,6 +32,13 @@ import {
   UserPlus,
   UserRound,
   Users,
+  FolderKanban,
+  ListTodo,
+  LayoutGrid,
+  MessageCircle,
+  GitCompareArrows,
+  ArrowLeft,
+  Settings,
 } from "lucide-react";
 
 import type { UserRole } from "@/lib/types";
@@ -53,15 +58,20 @@ interface SidebarProps {
   avatarUrl?: string | null;
   designation?: string | null;
   restrictedResignedAccess?: boolean;
+  isReportingManager?: boolean;
+  mobileOpen?: boolean;
+  onMobileClose?: () => void;
 }
 
 export default function Sidebar({
   role,
   designation,
   restrictedResignedAccess = false,
+  isReportingManager = false,
+  mobileOpen = false,
+  onMobileClose,
 }: SidebarProps) {
   const pathname = usePathname();
-  const router = useAppRouter();
   const searchParams = useSearchParams();
 
   const [isCollapsed, setIsCollapsed] = useState(false);
@@ -73,18 +83,31 @@ export default function Sidebar({
     "Attendance & Shifts",
   ]);
 
-  // Restore saved sidebar state after mounting.
+  // Lock page scrolling and support Escape while mobile drawer is open.
   useEffect(() => {
-    try {
-      const savedState =
-        window.localStorage.getItem("sidebar-collapsed");
+    if (!mobileOpen) return;
 
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setIsCollapsed(savedState === "true");
-    } catch (error) {
-      console.error("Unable to read sidebar state:", error);
-    }
-  }, []);
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onMobileClose?.();
+      }
+    };
+
+    window.addEventListener("keydown", handleEscape);
+
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", handleEscape);
+    };
+  }, [mobileOpen, onMobileClose]);
+
+  // Close mobile drawer when browser navigation changes the route.
+  useEffect(() => {
+    onMobileClose?.();
+  }, [pathname, onMobileClose]);
 
   const toggleSidebar = () => {
     setIsCollapsed((previous) => {
@@ -111,8 +134,6 @@ export default function Sidebar({
     );
   };
 
-  // Logout remains available for all employees.
-
   const handleLogout = async () => {
     try {
       const response = await fetch("/api/auth/logout", {
@@ -135,7 +156,6 @@ export default function Sidebar({
       alert("Logout failed. Please try again.");
     }
   };
-
 
   // ==========================================
   // ADMIN / CEO / HR SIDEBAR
@@ -375,26 +395,86 @@ export default function Sidebar({
   ];
 
   // ==========================================
+  // REPORTING MANAGER MENU
+  // ==========================================
+
+  const reportingManagerNavItems: SidebarNavItem[] = [
+    {
+      name: "Home",
+      href: "/manager",
+      icon: LayoutDashboard,
+      roles: ["employee"],
+    },
+    {
+      name: "Projects",
+      href: "/manager/projects",
+      icon: FolderKanban,
+      roles: ["employee"],
+    },
+    {
+      name: "My Tasks",
+      href: "/manager/tasks",
+      icon: ListTodo,
+      roles: ["employee"],
+    },
+    {
+      name: "Kanban Desk",
+      href: "/manager/kanban",
+      icon: LayoutGrid,
+      roles: ["employee"],
+    },
+    {
+      name: "Message",
+      href: "/manager/messages",
+      icon: MessageCircle,
+      roles: ["employee"],
+    },
+    {
+      name: "Calendar",
+      href: "/manager/calendar",
+      icon: CalendarDays,
+      roles: ["employee"],
+    },
+    {
+      name: "Attendance & Timesheet",
+      href: "/manager/attendance-timesheet",
+      icon: GitCompareArrows,
+      roles: ["employee"],
+    },
+    {
+      name: "Team Members",
+      href: "/manager/team",
+      icon: Users,
+      roles: ["employee"],
+    },
+    {
+      name: "Account Settings",
+      href: "/manager/settings",
+      icon: Settings,
+      roles: ["employee"],
+    },
+    {
+      name: "Switch Workspace",
+      href: "/workspace",
+      icon: ArrowLeft,
+      roles: ["employee"],
+    },
+  ];
+
+  // ==========================================
   // VISIBLE SIDEBAR ITEMS
   // ==========================================
 
-  const visibleItems = (
+  const visibleItems: SidebarNavItem[] =
     role === "employee"
-      ? employeeNavItems
-      : adminNavItems
-  )
-    .filter((item) => item.roles.includes(role))
-    .filter((item) => {
-      // Resigned employee: only Profile and Compensations.
-      if (role === "employee" && restrictedResignedAccess) {
-        return [
-          "My Profile",
-          "Compensations",
-        ].includes(item.name);
-      }
-
-      return true;
-    });
+      ? restrictedResignedAccess
+        ? employeeNavItems.filter((item) =>
+            ["My Profile", "Compensations"].includes(item.name)
+          )
+        : isReportingManager
+          ? reportingManagerNavItems
+          : employeeNavItems
+      : adminNavItems;
 
   // ==========================================
   // ACTIVE ROUTE CHECK
@@ -511,6 +591,7 @@ export default function Sidebar({
       <Link
         key={`${level}-${item.name}`}
         href={item.href ?? "#"}
+        onClick={() => onMobileClose?.()}
         title={isCollapsed ? item.name : undefined}
         aria-current={isActive ? "page" : undefined}
         className={`flex w-full items-center rounded-lg py-2.5 transition-all ${
@@ -519,7 +600,7 @@ export default function Sidebar({
             : "gap-3 px-3"
         } ${
           isActive
-            ? "bg-indigo-600 text-white font-medium shadow-sm"
+            ? "bg-indigo-600 font-medium text-white shadow-sm"
             : "text-slate-300 hover:bg-slate-800 hover:text-white"
         }`}
       >
@@ -539,100 +620,117 @@ export default function Sidebar({
   // ==========================================
 
   return (
-    <aside
-      className={`relative z-20 flex h-full w-full flex-shrink-0 flex-col bg-slate-900 text-white shadow-lg transition-[width] duration-200 md:h-screen ${
-        isCollapsed ? "md:w-[72px]" : "md:w-64"
-      }`}
-    >
-      {/* LOGO AND HEADER */}
+    <>
+      {mobileOpen && (
+        <button
+          type="button"
+          aria-label="Close navigation menu"
+          onClick={onMobileClose}
+          className="fixed inset-0 z-40 bg-slate-950/50 md:hidden"
+        />
+      )}
 
-      <div
-        className={`flex items-center border-b border-slate-800 p-4 sm:p-5 ${
-          isCollapsed ? "justify-center" : "gap-3"
+      <aside
+        id="app-sidebar"
+        aria-label="Main navigation"
+        className={`fixed inset-y-0 left-0 z-50 flex h-dvh w-72 flex-shrink-0 flex-col bg-slate-900 text-white shadow-xl transition-transform duration-300 ease-in-out md:relative md:inset-auto md:z-20 md:h-screen md:w-auto md:translate-x-0 md:shadow-lg md:transition-[width] ${
+          mobileOpen ? "translate-x-0" : "-translate-x-full"
+        } ${
+          isCollapsed ? "md:w-[72px]" : "md:w-64"
         }`}
       >
-        <div className="shrink-0 rounded-lg bg-white p-1">
-          <Image
-            src="/logo.png"
-            alt="Teens Software Solutions Logo"
-            width={50}
-            height={32}
-            className="object-contain"
-            style={{ width: "30px", height: "auto" }}
-          />
-        </div>
+        {/* LOGO AND HEADER */}
 
-        <div className={isCollapsed ? "hidden" : ""}>
-          <span className="block text-sm font-semibold leading-tight sm:text-base">
-            Teens Software
-          </span>
-
-          <span className="text-[10px] font-medium uppercase tracking-wide text-slate-400">
-            {role === "employee"
-              ? "Employee Portal"
-              : `${role?.toUpperCase() || "USER"} Workspace`}
-          </span>
-        </div>
-      </div>
-
-      {/* NAVIGATION MENU */}
-
-      <div className="flex-1 overflow-y-auto px-3 py-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        <div className="space-y-1">
-          {visibleItems.map((item) => renderNavItem(item))}
-        </div>
-      </div>
-
-      {/* SIDEBAR FOOTER - ALWAYS VISIBLE */}
-
-      <div className="border-t border-slate-800 p-3">
         <div
-          className={`flex items-center ${
-            isCollapsed ? "flex-col gap-2" : "gap-2"
+          className={`flex items-center border-b border-slate-800 p-4 sm:p-5 ${
+            isCollapsed ? "justify-center" : "gap-3"
           }`}
         >
-          <button
-            type="button"
-            onClick={toggleSidebar}
-            aria-label={
-              isCollapsed ? "Expand sidebar" : "Collapse sidebar"
-            }
-            title={
-              isCollapsed ? "Expand sidebar" : "Collapse sidebar"
-            }
-            className="hidden h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white md:inline-flex"
-          >
-            {isCollapsed ? (
-              <PanelLeftOpen className="h-4 w-4" />
-            ) : (
-              <PanelLeftClose className="h-4 w-4" />
-            )}
-          </button>
+          <div className="shrink-0 rounded-lg bg-white p-1">
+            <Image
+              src="/logo.png"
+              alt="Teens Software Solutions Logo"
+              width={50}
+              height={32}
+              className="object-contain"
+              style={{ width: "30px", height: "auto" }}
+            />
+          </div>
 
-          <button
-            type="button"
-            onClick={handleLogout}
-            title={isCollapsed ? "Sign Out" : undefined}
-            className={`flex items-center rounded-lg py-2 text-left text-slate-300 transition-colors hover:bg-slate-800 hover:text-white ${
-              isCollapsed
-                ? "justify-center px-2"
-                : "flex-1 justify-start gap-3 px-3"
+          <div className={isCollapsed ? "hidden" : ""}>
+            <span className="block text-sm font-semibold leading-tight sm:text-base">
+              Teens Software
+            </span>
+
+            <span className="text-[10px] font-medium uppercase tracking-wide text-slate-400">
+              {role === "employee"
+                ? isReportingManager
+                  ? "Reporting Manager Portal"
+                  : "Employee Portal"
+                : `${role?.toUpperCase() || "USER"} Workspace`}
+            </span>
+          </div>
+        </div>
+
+        {/* NAVIGATION MENU */}
+
+        <div className="flex-1 overflow-y-auto px-3 py-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <div className="space-y-1">
+            {visibleItems.map((item) => renderNavItem(item))}
+          </div>
+        </div>
+
+        {/* SIDEBAR FOOTER */}
+
+        <div className="border-t border-slate-800 p-3">
+          <div
+            className={`flex items-center ${
+              isCollapsed ? "flex-col gap-2" : "gap-2"
             }`}
           >
-            <LogOut className="h-4 w-4 shrink-0 text-slate-400" />
-
-            <span
-              className={
-                isCollapsed
-                  ? "sr-only"
-                  : "text-sm font-medium leading-none"
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              aria-label={
+                isCollapsed ? "Expand sidebar" : "Collapse sidebar"
               }
+              title={
+                isCollapsed ? "Expand sidebar" : "Collapse sidebar"
+              }
+              className="hidden h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white md:inline-flex"
             >
-              Sign Out
-            </span>
-          </button>
+              {isCollapsed ? (
+                <PanelLeftOpen className="h-4 w-4" />
+              ) : (
+                <PanelLeftClose className="h-4 w-4" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              title={isCollapsed ? "Sign Out" : undefined}
+              className={`flex items-center rounded-lg py-2 text-left text-slate-300 transition-colors hover:bg-slate-800 hover:text-white ${
+                isCollapsed
+                  ? "justify-center px-2"
+                  : "flex-1 justify-start gap-3 px-3"
+              }`}
+            >
+              <LogOut className="h-4 w-4 shrink-0 text-slate-400" />
+
+              <span
+                className={
+                  isCollapsed
+                    ? "sr-only"
+                    : "text-sm font-medium leading-none"
+                }
+              >
+                Sign Out
+              </span>
+            </button>
+          </div>
         </div>
-      </div>
-    </aside>
+      </aside>
+    </>
   );
 }

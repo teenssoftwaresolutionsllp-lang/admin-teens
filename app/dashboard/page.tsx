@@ -298,16 +298,6 @@ export default async function DashboardPage({
     (request) => request.status === 'pending'
   ).length;
 
-  console.log(
-    "PENDING LEAVE TYPES:",
-    leaveRequests
-      .filter((request) => request.status === "pending")
-      .map((request) => ({
-        id: request.id,
-        leaveType: request.leave_type?.name,
-        leaveTypeData: request.leave_type,
-      }))
-  );
 
   // Pending leave requests grouped by leave category.
   const pendingLeaveBreakdown = {

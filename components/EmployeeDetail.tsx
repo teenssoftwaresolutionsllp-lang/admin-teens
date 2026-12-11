@@ -9,6 +9,7 @@ import { User, MapPin, Briefcase, CreditCard, FileText, Gift, KeyRound, Edit, Us
 import Link from "next/link";
 import { useEffect,useState } from "react";
 import DocumentUpload from "./DocumentUpload";
+import countryPhoneCodesData from "@/data/phone-code.json";
 
 interface EmployeeDetailProps {
   employee: Employee;
@@ -104,6 +105,17 @@ function formatEmploymentDuration(
 
 export default function EmployeeDetail({ employee, documents, educationRecords,previousEmploymentRecords,resignationRequests,resignationRevertRequests,role }: EmployeeDetailProps) {
   const router = useRouter();
+  const employeePhoneCountryCode =
+    (employee as Employee & { phone_country_code?: string | null })
+      .phone_country_code || "+91";
+  const matchingPhoneCountries = countryPhoneCodesData.countries.filter(
+    (country) => country.callingCode === employeePhoneCountryCode
+  );
+  // A calling code can belong to multiple territories (for example, +1).
+  // Show a flag only when the saved calling code identifies one country unambiguously.
+  const employeePhoneCountryFlag =
+    matchingPhoneCountries.length === 1 ? matchingPhoneCountries[0].flag : "🌐";
+
   const [isLoading, setIsLoading] = useState(false);
   const [activeTab, setActiveTab] = useState(0);
   const [revealedFields, setRevealedFields] = useState<Record<string, boolean>>({});
@@ -949,7 +961,22 @@ const getEmployeeStatusLabel = () => {
                   <DetailTile label="First Name" value={employee.first_name} />
                   <DetailTile label="Last Name" value={employee.last_name} />
                   <DetailTile label="Email Address" value={employee.email} />
-                  <DetailTile label="Phone Number" value={employee.phone} />
+                  <DetailTile
+                    label="Phone Number"
+                    value={
+                      employee.phone ? (
+                        <span className="inline-flex items-center gap-2">
+                          <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 py-1 font-semibold text-slate-700">
+                            <span aria-hidden="true">{employeePhoneCountryFlag}</span>
+                            <span>{employeePhoneCountryCode}</span>
+                          </span>
+                          <span>{employee.phone}</span>
+                        </span>
+                      ) : (
+                        "N/A"
+                      )
+                    }
+                  />
                   <DetailTile
                     label="Date of Birth"
                     value={formatDate(employee.date_of_birth)}

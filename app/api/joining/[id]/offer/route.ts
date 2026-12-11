@@ -1,11 +1,7 @@
 import { NextResponse } from "next/server";
-import type {
-  UploadApiErrorResponse,
-  UploadApiResponse,
-} from "cloudinary";
-
+import type { UploadApiErrorResponse, UploadApiResponse} from "cloudinary";
 import { createClient, createAdminClient } from "@/lib/supabase-server";
-import { generateOfferLetterPdf } from "@/lib/joining/offer-letter";
+import { generateOfferLetterPdf,generateInternshipOfferLetterPdf } from "@/lib/joining/offer-letter";
 import { cloudinary } from "@/lib/cloudinary-client";
 import {
   calculateMasterPayrollRow,
@@ -278,6 +274,8 @@ export async function PATCH(
         { status: 404 }
       );
     }
+    
+    
 
     if (!["selected", "offer_sent"].includes(candidate.status)) {
       return NextResponse.json(
@@ -407,7 +405,7 @@ export async function PATCH(
       annual_ctc === undefined ||
       annual_ctc === "" ||
       !Number.isFinite(ctc) ||
-      ctc <= 0
+      ctc < 0
     ) {
       return NextResponse.json(
         { error: "Please enter a valid annual CTC." },
@@ -570,8 +568,21 @@ function buildOfferSalaryBreakdown(
 ): OfferSalaryBreakdown {
   const annualCtc = Number(candidate.annual_ctc);
 
-  if (!Number.isFinite(annualCtc) || annualCtc <= 0) {
+  if (!Number.isFinite(annualCtc) || annualCtc < 0) {
     throw new Error("Candidate annual CTC is invalid.");
+  }
+
+  if (annualCtc === 0) {
+    return {
+      annualCtc: 0,
+      monthlyCtc: 0,
+      monthlyGross: 0,
+      earnings: [],
+      employerContributions: [],
+      employeeDeductions: [],
+      estimatedMonthlyTakeHome: 0,
+      takeHomeNote: "Unpaid internship. No salary or deductions applicable.",
+    };
   }
 
   // The Master Payroll Engine accepts monthly rupees in this range.
@@ -884,6 +895,15 @@ export async function POST(
       );
     }
 
+    const annualCtc = Number(candidate.annual_ctc);
+    if ( candidate.annual_ctc === null || !Number.isFinite(annualCtc) || annualCtc < 0) 
+    {
+      return NextResponse.json(
+        { error: "Please enter a valid annual CTC." },
+        { status: 400 }
+      );
+    }
+
     if (
       !candidate.gender ||
       !allowedGenders.includes(candidate.gender) ||
@@ -993,7 +1013,8 @@ export async function POST(
     const version =
       (previousDocuments?.[0]?.version ?? 0) + 1;
 
-    // Preserve Master Payroll Engine calculations.
+    // Build salary breakdown for the immutable offer snapshot.
+    // For unpaid internships, this will contain zero salary components.
     const salaryBreakdown = buildOfferSalaryBreakdown(
       {
         id: candidate.id,
@@ -1006,25 +1027,35 @@ export async function POST(
       statutory.data
     );
 
-    // Generate PDF.
-    const pdf = await generateOfferLetterPdf({
-      firstName: candidate.first_name,
-      lastName: candidate.last_name,
-      gender: candidate.gender,
-      personalEmail: candidate.personal_email,
-      designation: candidate.designation,
-      annualCtc: Number(candidate.annual_ctc),
-      candidateId: candidate.id,
-      department: candidate.department,
-      employmentType: candidate.employment_type,
-      workLocation: candidate.work_location,
-      joiningDate: candidate.joining_date,
-      pfEligible: statutory.data.pf_eligible,
-      esiEligible: statutory.data.esi_eligible,
-      ptEligible: statutory.data.pt_eligible,
-      tdsEligible: statutory.data.tds_eligible,
-      salaryBreakdown,
-    });
+    // Generate the appropriate PDF template.
+    const pdf = annualCtc === 0 ? await generateInternshipOfferLetterPdf({
+            firstName: candidate.first_name,
+            lastName: candidate.last_name,
+            gender: candidate.gender,
+            personalEmail: candidate.personal_email,
+            designation: candidate.designation!,
+            candidateId: candidate.id,
+            department: candidate.department!,
+            workLocation: candidate.work_location!,
+            joiningDate: candidate.joining_date,
+          }) : await generateOfferLetterPdf({
+            firstName: candidate.first_name,
+            lastName: candidate.last_name,
+            gender: candidate.gender,
+            personalEmail: candidate.personal_email,
+            designation: candidate.designation!,
+            annualCtc,
+            candidateId: candidate.id,
+            department: candidate.department!,
+            employmentType: candidate.employment_type!,
+            workLocation: candidate.work_location!,
+            joiningDate: candidate.joining_date,
+            pfEligible: statutory.data.pf_eligible,
+            esiEligible: statutory.data.esi_eligible,
+            ptEligible: statutory.data.pt_eligible,
+            tdsEligible: statutory.data.tds_eligible,
+            salaryBreakdown,
+          });
 
     // Upload privately.
     const publicId =
