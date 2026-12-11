@@ -59,6 +59,7 @@ export default function PortalShell({
         <Header
           profile={headerProfile}
           onMenuClick={handleMenuClick}
+          // title="Reporting Manager Dashboard"
         />
 
         {/* Page content */}

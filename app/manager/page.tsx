@@ -500,6 +500,14 @@ export default async function ManagerPage() {
               <FolderKanban className="h-4 w-4" />
               View Projects
             </Link>
+
+            <Link
+              href="/manager/team/add"
+              className="flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-medium text-white shadow-sm transition hover:bg-blue-700"
+            >
+              <Users className="h-4 w-4" />
+              Add Employee
+            </Link>
           </div>
         </div>
 

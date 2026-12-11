@@ -1,5 +1,5 @@
-import {createAdminClient,createClient} from "@/lib/supabase-server";
 
+import { createAdminClient, createClient } from "@/lib/supabase-server";
 import { redirect } from "next/navigation";
 import type { Profile, UserRole } from "@/lib/types";
 import PortalShell from "@/components/PortalShell";
@@ -19,9 +19,7 @@ function getIndiaToday(): string {
 // Add calendar days to a date.
 function addDays(dateString: string, days: number): string {
   const date = new Date(`${dateString.slice(0, 10)}T00:00:00.000Z`);
-
   date.setUTCDate(date.getUTCDate() + days);
-
   return date.toISOString().slice(0, 10);
 }
 
@@ -118,7 +116,8 @@ export default async function PortalLayout({
         status,
         notice_status,
         exit_date,
-        early_release_date
+        early_release_date,
+        is_reporting_manager
       `)
       .eq("user_id", user.id)
       .maybeSingle();
@@ -142,7 +141,8 @@ export default async function PortalLayout({
           status,
           notice_status,
           exit_date,
-          early_release_date
+          early_release_date,
+          is_reporting_manager
         `)
         .eq("email", user.email)
         .maybeSingle();
@@ -162,12 +162,17 @@ export default async function PortalLayout({
   const restrictedResignedAccess =
     hasRestrictedResignedAccess(employee);
 
+  // Get actual reporting manager status from database.
+  const isReportingManager =
+    employee?.is_reporting_manager === true;
+
   return (
     <PortalShell
       profile={profile}
       employeePhotoUrl={employeePhotoUrl}
       employeeDesignation={employeeDesignation}
       restrictedResignedAccess={restrictedResignedAccess}
+      isReportingManager={isReportingManager}
     >
       {children}
     </PortalShell>

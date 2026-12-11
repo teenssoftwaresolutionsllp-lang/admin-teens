@@ -1,4 +1,3 @@
-
 "use client";
 
 import Image from "next/image";
@@ -392,6 +391,16 @@ export default function Sidebar({
       icon: FileText,
       roles: ["employee"],
     },
+    ...(isReportingManager
+      ? [
+          {
+            name: "Switch Workspace",
+            href: "/manager",
+            icon: ArrowLeft,
+            roles: ["employee"] as UserRole[],
+          },
+        ]
+      : []),
   ];
 
   // ==========================================
@@ -455,7 +464,7 @@ export default function Sidebar({
     },
     {
       name: "Switch Workspace",
-      href: "/workspace",
+      href: "/portal",
       icon: ArrowLeft,
       roles: ["employee"],
     },
@@ -465,16 +474,18 @@ export default function Sidebar({
   // VISIBLE SIDEBAR ITEMS
   // ==========================================
 
+  const isManagerRoute = pathname === "/manager" || pathname.startsWith("/manager/");
+
   const visibleItems: SidebarNavItem[] =
-    role === "employee"
-      ? restrictedResignedAccess
-        ? employeeNavItems.filter((item) =>
-            ["My Profile", "Compensations"].includes(item.name)
-          )
-        : isReportingManager
-          ? reportingManagerNavItems
-          : employeeNavItems
-      : adminNavItems;
+  role === "employee"
+    ? restrictedResignedAccess
+      ? employeeNavItems.filter((item) =>
+          ["My Profile", "Compensations"].includes(item.name)
+        )
+      : isManagerRoute
+        ? reportingManagerNavItems
+        : employeeNavItems
+    : adminNavItems;
 
   // ==========================================
   // ACTIVE ROUTE CHECK
