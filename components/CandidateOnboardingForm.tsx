@@ -7,8 +7,10 @@ import {
   useEffect,
   useRef,
   useState,
+  useId,
 } from "react";
 import Image from "next/image";
+import indianStates from "@/data/state-drop-down.json";
 import countryPhoneCodesData from "@/data/phone-code.json";
 
 /* ============================================================================
@@ -241,14 +243,18 @@ type EduPrefix =
 
 const MAX_EMPLOYERS = 20;
 
+const RELATIONSHIPS = ["Father", "Mother", "Spouse", "Brother", "Sister", "Son", "Daughter", "Guardian", "Friend", "Other"];
+
 const PHONE_COUNTRY_CODES = countryPhoneCodesData.countries;
+
+const STATES: string[] = indianStates.states;
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const ALL_STEPS: Array<{ key: StepKey; title: string }> = [
   { key: "personal", title: "Personal & Emergency" },
-  { key: "emergency", title: "Emergency Contacts" },
+  // { key: "emergency", title: "Emergency Contacts" },
   { key: "address", title: "Address" },
   { key: "bank", title: "Bank" },
   { key: "identity", title: "Identity" },
@@ -945,7 +951,10 @@ function validateAddress(form: FormValues): string | null {
   for (const [name, address, city, state, pin] of groups) {
     if (address.trim().length < 5) return `Please enter your ${name} Address.`;
     if (!city.trim()) return `Please enter ${name} City.`;
-    if (!state.trim()) return `Please enter ${name} State.`;
+    if (!state.trim()) {
+      if (!STATES.includes(state.trim())) return `Please select a valid ${name} State.`;
+      return `Please enter ${name} State.`;
+    }
     if (!/^[1-9]\d{5}$/.test(pin.trim())) {
       return `Please enter a valid 6-digit ${name} Address Pincode.`;
     }
@@ -1645,6 +1654,45 @@ function PhoneField({
   );
 }
 
+function StateField({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const editable = useContext(EditableContext);
+  const listId = useId();
+
+  return (
+    <label className="block">
+      <span className="mb-1 block text-sm font-medium text-slate-700">
+        State<span className="text-red-600"> *</span>
+      </span>
+
+      <input
+        list={listId}
+        value={value}
+        maxLength={100}
+        disabled={!editable}
+        placeholder="Type or select a state"
+        onChange={(event) => {
+          const typed = event.target.value;
+          const match = STATES.find((s) => s.toLowerCase() === typed.trim().toLowerCase());
+          onChange(match ?? typed);
+        }}
+        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-100 disabled:text-slate-500"
+      />
+
+      <datalist id={listId}>
+        {STATES.map((state) => (
+          <option key={state} value={state} />
+        ))}
+      </datalist>
+    </label>
+  );
+}
+
 function SelectField({
   label,
   value,
@@ -1729,8 +1777,11 @@ function EducationResultFields({
         <Field
           label="Percentage (%)"
           value={result}
-          maxLength={6}
-          onChange={(v) => onResultChange(sanitizeDecimal(v))}
+          maxLength={3}
+          onChange={(v) => {
+            const digits = v.replace(/\D/g, "").slice(0, 3);
+            if (Number(digits) <= 100) onResultChange(digits);
+          }}
           required={required}
         />
       )}
@@ -2265,6 +2316,12 @@ export default function CandidateOnboardingForm({ token }: { token: string }) {
             referencePersonName: toTitleCase(h.referencePersonName),
             referenceOfficialEmail: h.referenceOfficialEmail.toLowerCase().trim(),
           }));
+
+          if (!result.isCorrection) {
+            const match = (v: string) => RELATIONSHIPS.find((r) => r.toLowerCase() === v.trim().toLowerCase()) ?? "";
+            loaded.personalDetails.nomineeRelationship = match(loaded.personalDetails.nomineeRelationship);
+            loaded.emergencyContacts = loaded.emergencyContacts.map((c) => ({ ...c, relation: match(c.relation) }));
+          }
 
         setForm(loaded);
         lastSavedRef.current = JSON.stringify(loaded);
@@ -3108,10 +3165,10 @@ export default function CandidateOnboardingForm({ token }: { token: string }) {
                       required
                     />
 
-                    <Field
+                    <SelectField
                       label="Nominee Relationship"
                       value={form.personalDetails.nomineeRelationship}
-                      maxLength={60}
+                      options={RELATIONSHIPS}
                       onChange={(value) => updateSection("personalDetails", "nomineeRelationship", value)}
                       required
                     />
@@ -3204,10 +3261,10 @@ export default function CandidateOnboardingForm({ token }: { token: string }) {
                           required={index === 0}
                         />
 
-                        <Field
+                        <SelectField
                           label="Relationship"
                           value={contact.relation}
-                          maxLength={60}
+                          options={RELATIONSHIPS}
                           onChange={(value) => updateContact(index, "relation", value)}
                           required={index === 0}
                         />
@@ -3271,12 +3328,9 @@ export default function CandidateOnboardingForm({ token }: { token: string }) {
                         required
                       />
 
-                      <Field
-                        label="State"
+                      <StateField
                         value={form.addressDetails.temporaryState}
-                        maxLength={100}
                         onChange={(value) => updateSection("addressDetails", "temporaryState", value)}
-                        required
                       />
 
                       <Field
@@ -3332,12 +3386,9 @@ export default function CandidateOnboardingForm({ token }: { token: string }) {
                         required
                       />
 
-                      <Field
-                        label="State"
+                      <StateField
                         value={form.addressDetails.permanentState}
-                        maxLength={100}
                         onChange={(value) => updateSection("addressDetails", "permanentState", value)}
-                        required
                       />
 
                       <Field

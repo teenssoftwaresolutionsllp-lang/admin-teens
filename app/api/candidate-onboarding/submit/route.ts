@@ -194,7 +194,7 @@ function getRequiredEducationDocuments(
       "otherResult",
     ]);
 
-    if (has12th || hasGraduation || hasPostGraduation) {
+    if (has12th || (!hasDiploma && (hasGraduation || hasPostGraduation))) {
       required.push("education_12th");
     }
 
@@ -480,6 +480,7 @@ function validateRequiredOnboardingFields(
   ] as const;
 
   for (const [label, key] of tenthFields) {
+    if (key === "tenthResultTotal" && getText(education, "tenthResultType") === "Grade") continue;
     if (!getText(education, key)) {
       return `Please complete ${label}.`;
     }
@@ -563,6 +564,10 @@ function validateRequiredOnboardingFields(
     if (!started) continue;
 
     for (const [fieldLabel, key] of group.fields) {
+      if (
+        fieldLabel === "Total Marks / Scale" &&
+        getText(education, key.replace("ResultTotal", "ResultType")) === "Grade"
+      ) continue;
       if (!getText(education, key)) {
         return `Please complete ${fieldLabel} in ${group.label}.`;
       }
@@ -624,10 +629,6 @@ function validateEmploymentHistory(
     {
       key: "referencePersonDesignation",
       label: "Reference person designation",
-    },
-    {
-      key: "referenceContactNumber",
-      label: "Reference contact number",
     },
   ];
 
@@ -1023,7 +1024,6 @@ export async function POST() {
     const requiredDocuments = [
       "aadhaar_card",
       "pan_card",
-      "driving_license",
       "passport_photo",
       "bank_account_proof",
       ...educationDocuments,
