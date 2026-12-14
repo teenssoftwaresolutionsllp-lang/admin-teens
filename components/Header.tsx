@@ -1,9 +1,9 @@
-
 "use client";
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import Image from "next/image";
+import { createClient as createSupabaseBrowserClient } from "@/lib/supabase-browser";
 import {
   Bell,
   Menu,
@@ -317,30 +317,46 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
   }, []);
 
   // Refresh periodically and whenever the user returns to this tab.
+  // Realtime notification updates.
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+  const supabase = createSupabaseBrowserClient();
+
+  const initialFetch = window.setTimeout(() => {
     void fetchNotifications();
+  }, 0);
 
-    const refreshWhenVisible = () => {
-      if (document.visibilityState === "visible") {
+  const channel = supabase
+    .channel("header-notifications-realtime")
+    .on(
+      "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "notifications",
+      },
+      () => {
         void fetchNotifications();
       }
-    };
+    )
+    .subscribe();
 
-    const intervalId = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
-        void fetchNotifications();
-      }
-    }, 60_000);
+  const refreshWhenVisible = () => {
+    if (document.visibilityState === "visible") {
+      void fetchNotifications();
+    }
+  };
 
-    window.addEventListener("focus", refreshWhenVisible);
-    document.addEventListener("visibilitychange", refreshWhenVisible);
+  window.addEventListener("focus", refreshWhenVisible);
+  document.addEventListener("visibilitychange", refreshWhenVisible);
 
-    return () => {
-      window.clearInterval(intervalId);
-      window.removeEventListener("focus", refreshWhenVisible);
-      document.removeEventListener("visibilitychange", refreshWhenVisible);
-    };
+  return () => {
+    window.clearTimeout(initialFetch);
+
+    window.removeEventListener("focus", refreshWhenVisible);
+    document.removeEventListener("visibilitychange", refreshWhenVisible);
+
+    void supabase.removeChannel(channel);
+  };
   }, [fetchNotifications]);
 
   // Close notifications when clicking outside the popup.

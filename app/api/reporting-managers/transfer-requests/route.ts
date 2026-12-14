@@ -1,4 +1,3 @@
-// Save as: src/app/api/reporting-managers/transfer-requests/route.ts
 import { NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase-server";
 import {
