@@ -1,19 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
-import {
-  createHash,
-  randomUUID,
-} from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { cloudinary } from "@/lib/cloudinary-client";
 import { createAdminClient } from "@/lib/supabase-server";
 import {
   ONBOARDING_SESSION_COOKIE,
   verifyOnboardingSession,
 } from "@/lib/joining-onboarding-session";
+import { checkDocument } from "@/lib/onboarding-ocr-check";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
+// OCR can take 10-30 seconds on scanned PDFs and phone photos.
+export const maxDuration = 60;
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
+
+// Uploads allowed per candidate per hour. Each upload can trigger OCR.
+const MAX_UPLOADS_PER_HOUR = 40;
 
 const DOCUMENT_TYPES = [
   "aadhaar_card",
@@ -62,8 +65,7 @@ const EMPLOYMENT_DOCUMENT_TYPES = [
   "appraisal_letter",
 ] as const;
 
-type EmploymentDocumentType =
-  (typeof EMPLOYMENT_DOCUMENT_TYPES)[number];
+type EmploymentDocumentType = (typeof EMPLOYMENT_DOCUMENT_TYPES)[number];
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -89,10 +91,7 @@ function safeFileName(name: string) {
 }
 
 function detectMimeType(buffer: Buffer): string | null {
-  if (
-    buffer.length >= 5 &&
-    buffer.subarray(0, 5).toString("ascii") === "%PDF-"
-  ) {
+  if (buffer.length >= 5 && buffer.subarray(0, 5).toString("ascii") === "%PDF-") {
     return "application/pdf";
   }
 
@@ -107,12 +106,9 @@ function detectMimeType(buffer: Buffer): string | null {
 
   if (
     buffer.length >= 8 &&
-    buffer.subarray(0, 8).equals(
-      Buffer.from([
-        0x89, 0x50, 0x4e, 0x47,
-        0x0d, 0x0a, 0x1a, 0x0a,
-      ])
-    )
+    buffer
+      .subarray(0, 8)
+      .equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
   ) {
     return "image/png";
   }
@@ -162,19 +158,14 @@ async function deleteCloudinaryAsset(publicId: string) {
       invalidate: true,
     });
   } catch (error) {
-    console.error(
-      "[Candidate Onboarding] Cloudinary cleanup failed:",
-      error
-    );
+    console.error("[Candidate Onboarding] Cloudinary cleanup failed:", error);
   }
 }
 
 export async function GET(request: NextRequest) {
   try {
     // 1. Verify the signed candidate session.
-    const cookieValue = request.cookies.get(
-      ONBOARDING_SESSION_COOKIE
-    )?.value;
+    const cookieValue = request.cookies.get(ONBOARDING_SESSION_COOKIE)?.value;
 
     const session = verifyOnboardingSession(cookieValue);
 
@@ -209,11 +200,11 @@ export async function GET(request: NextRequest) {
     }
 
     if (
-        !token ||
-        token.submission_id !== session.submissionId ||
-        token.expires_at !== session.expiresAt
+      !token ||
+      token.submission_id !== session.submissionId ||
+      token.expires_at !== session.expiresAt
     ) {
-        return fail("Your onboarding link is no longer valid.", 401);
+      return fail("Your onboarding link is no longer valid.", 401);
     }
 
     // 3. Confirm that this is still the candidate's active submission.
@@ -240,22 +231,13 @@ export async function GET(request: NextRequest) {
       return fail("Unable to verify your onboarding details.", 500);
     }
 
-    console.log("[Onboarding Documents] GET authorization diagnostic:", {
-      candidateFound: Boolean(candidate),
-      candidateIdMatches: candidate?.id === session.candidateId,
-      status: candidate?.status,
-      reopened: Boolean(candidate?.onboarding_verification_reopened_at),
-      onboardingStatus: candidate?.onboarding_status,
-      activeSubmissionMatches:
-        candidate?.onboarding_submission_id === session.submissionId,
-      conversionStatus: candidate?.conversion_status,
-      hasEmployeeRecord: Boolean(candidate?.employee_record_id),
-      sessionSubmissionId: session.submissionId,
-    });
-
-    if (!candidate ||!(
+    if (
+      !candidate ||
+      !(
         candidate.status === "offer_accepted" ||
-        (candidate.status === "joining_letter_sent" && Boolean(candidate.onboarding_verification_reopened_at))) ||
+        (candidate.status === "joining_letter_sent" &&
+          Boolean(candidate.onboarding_verification_reopened_at))
+      ) ||
       !["in_progress", "submitted"].includes(candidate.onboarding_status) ||
       candidate.onboarding_submission_id !== session.submissionId ||
       candidate.conversion_status === "processing" ||
@@ -265,7 +247,7 @@ export async function GET(request: NextRequest) {
       return fail("Your onboarding form is no longer editable.", 403);
     }
 
-        // 4. Find the active submission and its previous submission history.
+    // 4. Find the active submission and its previous submission history.
     const { data: submissions, error: submissionsError } = await admin
       .from("joining_onboarding_submissions")
       .select("id, supersedes_submission_id")
@@ -292,7 +274,6 @@ export async function GET(request: NextRequest) {
     }
 
     // Follow only the active submission's ancestry.
-    // This prevents unrelated or future submissions from being included.
     const submissionIds: string[] = [];
     const visited = new Set<string>();
 
@@ -306,12 +287,12 @@ export async function GET(request: NextRequest) {
       visited.add(currentSubmissionId);
       submissionIds.push(currentSubmissionId);
 
-      currentSubmissionId =
-        submissionMap.get(currentSubmissionId) ?? null;
+      currentSubmissionId = submissionMap.get(currentSubmissionId) ?? null;
     }
 
-    // 5. Return safe document metadata from the active and previous
-    // submissions. New uploads remain attached to the active submission.
+    // 5. Return safe document metadata.
+    // ocr_status is included so the form can show "HR will verify manually".
+    // If you have not run the migration yet, remove ocr_status below.
     const { data: documents, error: documentsError } = await admin
       .from("joining_onboarding_documents")
       .select(`
@@ -323,6 +304,7 @@ export async function GET(request: NextRequest) {
         mime_type,
         file_size_bytes,
         verification_status,
+        ocr_status,
         uploaded_at,
         reviewed_at
       `)
@@ -353,10 +335,7 @@ export async function GET(request: NextRequest) {
       }
     );
   } catch (error) {
-    console.error(
-      "[Candidate Onboarding] Document-list request failed:",
-      error
-    );
+    console.error("[Candidate Onboarding] Document-list request failed:", error);
 
     return fail("Unable to load your uploaded documents.", 500);
   }
@@ -367,9 +346,7 @@ export async function POST(request: NextRequest) {
 
   try {
     // 1. Verify the signed candidate session.
-    const cookieValue = request.cookies.get(
-      ONBOARDING_SESSION_COOKIE
-    )?.value;
+    const cookieValue = request.cookies.get(ONBOARDING_SESSION_COOKIE)?.value;
 
     const session = verifyOnboardingSession(cookieValue);
 
@@ -386,6 +363,7 @@ export async function POST(request: NextRequest) {
     const file = formData.get("file");
     const documentTypeValue = formData.get("documentType");
     const employmentRecordIdValue = formData.get("employmentRecordId");
+    const enteredNumberValue = formData.get("enteredNumber");
 
     if (!(file instanceof File)) {
       return fail("Please select a document to upload.");
@@ -400,58 +378,53 @@ export async function POST(request: NextRequest) {
 
     const documentType = documentTypeValue as DocumentType;
 
+    // Optional number the candidate typed (Aadhaar, PAN, passport, bank account).
+    // Advisory only: it is compared with the number read from the document.
+    const enteredNumber =
+      typeof enteredNumberValue === "string" && enteredNumberValue.trim()
+        ? enteredNumberValue.trim().slice(0, 30)
+        : undefined;
+
     // 3. Validate employer association for experience documents.
-    const isEmploymentDocument =
-      EMPLOYMENT_DOCUMENT_TYPES.includes(
-        documentType as EmploymentDocumentType
-      );
+    const isEmploymentDocument = EMPLOYMENT_DOCUMENT_TYPES.includes(
+      documentType as EmploymentDocumentType
+    );
 
     const employmentRecordId =
       typeof employmentRecordIdValue === "string"
         ? employmentRecordIdValue.trim()
         : "";
 
-    if (
-      isEmploymentDocument &&
-      !UUID_REGEX.test(employmentRecordId)
-    ) {
-      return fail(
-        "Please select a valid previous employment record."
-      );
+    if (isEmploymentDocument && !UUID_REGEX.test(employmentRecordId)) {
+      return fail("Please select a valid previous employment record.");
     }
 
     if (!isEmploymentDocument && employmentRecordId) {
-      return fail(
-        "An employment record is not allowed for this document."
-      );
+      return fail("An employment record is not allowed for this document.");
     }
 
     if (file.size < 1 || file.size > MAX_FILE_SIZE) {
-      return fail(
-        "Each document must be between 1 byte and 10 MB."
-      );
+      return fail("Each document must be between 1 byte and 10 MB.");
     }
 
     // 4. Validate the file using its actual signature.
     const buffer = Buffer.from(await file.arrayBuffer());
 
     if (buffer.length !== file.size) {
-      return fail(
-        "The uploaded file could not be read correctly."
-      );
+      return fail("The uploaded file could not be read correctly.");
     }
 
     const mimeType = detectMimeType(buffer);
 
     if (!mimeType) {
-      return fail(
-        "Only valid PDF, JPEG and PNG documents are allowed."
-      );
+      return fail("Only valid PDF, JPEG and PNG documents are allowed.");
     }
 
-    const hash = createHash("sha256")
-      .update(buffer)
-      .digest("hex");
+    if (documentType === "passport_photo" && mimeType === "application/pdf") {
+      return fail("The passport-size photograph must be a JPG or PNG image.");
+    }
+
+    const hash = createHash("sha256").update(buffer).digest("hex");
 
     // 5. Revalidate the token and candidate using the database.
     const admin = await createAdminClient();
@@ -468,26 +441,17 @@ export async function POST(request: NextRequest) {
       .maybeSingle();
 
     if (tokenError) {
-      console.error(
-        "Onboarding token lookup failed:",
-        tokenError
-      );
+      console.error("Onboarding token lookup failed:", tokenError);
 
-      return fail(
-        "Unable to verify your onboarding session.",
-        500
-      );
+      return fail("Unable to verify your onboarding session.", 500);
     }
 
     if (
-        !token ||
-        token.submission_id !== session.submissionId ||
-        token.expires_at !== session.expiresAt
+      !token ||
+      token.submission_id !== session.submissionId ||
+      token.expires_at !== session.expiresAt
     ) {
-        return fail(
-            "Your onboarding link is no longer valid.",
-            401
-        );
+      return fail("Your onboarding link is no longer valid.", 401);
     }
 
     const { data: candidate, error: candidateError } = await admin
@@ -505,25 +469,17 @@ export async function POST(request: NextRequest) {
       .maybeSingle();
 
     if (candidateError) {
-      console.error(
-        "Candidate lookup failed:",
-        candidateError
-      );
+      console.error("Candidate lookup failed:", candidateError);
 
-      return fail(
-        "Unable to verify your onboarding details.",
-        500
-      );
+      return fail("Unable to verify your onboarding details.", 500);
     }
 
     if (
       !candidate ||
       !(
         candidate.status === "offer_accepted" ||
-        (
-          candidate.status === "joining_letter_sent" &&
-          Boolean(candidate.onboarding_verification_reopened_at)
-        )
+        (candidate.status === "joining_letter_sent" &&
+          Boolean(candidate.onboarding_verification_reopened_at))
       ) ||
       candidate.onboarding_status !== "in_progress" ||
       candidate.onboarding_submission_id !== session.submissionId ||
@@ -531,10 +487,53 @@ export async function POST(request: NextRequest) {
       candidate.conversion_status === "completed" ||
       candidate.employee_record_id
     ) {
+      return fail("Your onboarding form is no longer editable.", 403);
+    }
+
+    // 5a. Rate limit: every upload may trigger CPU-heavy OCR.
+    const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+
+    const { count: recentUploads, error: rateError } = await admin
+      .from("joining_onboarding_documents")
+      .select("id", { count: "exact", head: true })
+      .eq("candidate_id", session.candidateId)
+      .gt("uploaded_at", oneHourAgo);
+
+    if (rateError) {
+      console.error("[Candidate Onboarding] Rate-limit lookup failed:", rateError);
+    } else if ((recentUploads ?? 0) >= MAX_UPLOADS_PER_HOUR) {
       return fail(
-        "Your onboarding form is no longer editable.",
-        403
+        "You have uploaded too many documents in the last hour. Please try again later.",
+        429
       );
+    }
+
+    // 5b. The same file cannot be reused as a different document type.
+    // Uses the sha256 column written by the registration RPC.
+    // Adjust the column name below if yours differs.
+    const { data: duplicates, error: duplicateError } = await admin
+      .from("joining_onboarding_documents")
+      .select("id")
+      .eq("candidate_id", session.candidateId)
+      .eq("sha256_hash", hash)
+      .neq("document_type", documentType)
+      .limit(1);
+
+    if (duplicateError) {
+      console.error("[Candidate Onboarding] Duplicate check failed:", duplicateError);
+    } else if (duplicates && duplicates.length > 0) {
+      return fail(
+        "This same file was already uploaded as a different document. Please upload the correct document.",
+        422
+      );
+    }
+
+    // 5c. OCR check. Runs before the Cloudinary upload so a rejected
+    // wrong document is never stored.
+    const ocr = await checkDocument(documentType, buffer, mimeType, enteredNumber);
+
+    if (ocr.status === "rejected") {
+      return fail(ocr.reason ?? "This document could not be verified.", 422);
     }
 
     // 6. Generate a private Cloudinary storage path.
@@ -544,38 +543,30 @@ export async function POST(request: NextRequest) {
     const storagePath =
       `teens-hr/candidate-onboarding/` +
       `${session.candidateId}/${session.submissionId}/` +
-      `${
-        employmentRecordId
-          ? `${employmentRecordId}/`
-          : ""
-      }${documentType}-${uniqueId}-${safeName}`;
+      `${employmentRecordId ? `${employmentRecordId}/` : ""}` +
+      `${documentType}-${uniqueId}-${safeName}`;
 
     // 7. Upload as an authenticated private raw asset.
-    const uploadResult = await uploadToCloudinary(
-      buffer,
-      storagePath,
-      mimeType
-    );
+    const uploadResult = await uploadToCloudinary(buffer, storagePath, mimeType);
 
     uploadedPublicId = uploadResult.public_id;
 
     // 8. Atomically register metadata and assign version number.
-    const { data: registered, error: registerError } =
-      await admin.rpc(
-        "register_candidate_onboarding_document",
-        {
-          p_candidate_id: session.candidateId,
-          p_submission_id: session.submissionId,
-          p_token_id: session.tokenId,
-          p_document_type: documentType,
-          p_original_file_name: safeName,
-          p_storage_path: storagePath,
-          p_mime_type: mimeType,
-          p_file_size_bytes: file.size,
-          p_sha256_hash: hash,
-          p_employment_record_id: employmentRecordId || null,
-        }
-      );
+    const { data: registered, error: registerError } = await admin.rpc(
+      "register_candidate_onboarding_document",
+      {
+        p_candidate_id: session.candidateId,
+        p_submission_id: session.submissionId,
+        p_token_id: session.tokenId,
+        p_document_type: documentType,
+        p_original_file_name: safeName,
+        p_storage_path: storagePath,
+        p_mime_type: mimeType,
+        p_file_size_bytes: file.size,
+        p_sha256_hash: hash,
+        p_employment_record_id: employmentRecordId || null,
+      }
+    );
 
     if (registerError || !registered) {
       console.error(
@@ -592,8 +583,24 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // 8a. Save the OCR outcome. A failure here must not fail the upload:
+    // a document with no ocr_status is treated as "needs_review" by HR.
+    const { error: ocrSaveError } = await admin
+      .from("joining_onboarding_documents")
+      .update({
+        ocr_status: ocr.status,
+        ocr_number_hash: ocr.numberHash ?? null,
+        ocr_number_match: ocr.numberMatch,
+        ocr_checked_at: new Date().toISOString(),
+      })
+      .eq("id", registered.id);
+
+    if (ocrSaveError) {
+      console.error("[Candidate Onboarding] OCR result save failed:", ocrSaveError);
+    }
+
     // 9. Return metadata only.
-    // Never return Cloudinary URLs or private storage paths.
+    // Never return Cloudinary URLs, private storage paths or extracted numbers.
     return NextResponse.json(
       {
         success: true,
@@ -606,6 +613,11 @@ export async function POST(request: NextRequest) {
           verificationStatus: registered.verification_status,
           uploadedAt: registered.uploaded_at,
         },
+        checks: {
+          status: ocr.status,
+          numberMatch: ocr.numberMatch,
+          warning: ocr.reason ?? null,
+        },
       },
       {
         status: 201,
@@ -616,18 +628,12 @@ export async function POST(request: NextRequest) {
       }
     );
   } catch (error) {
-    console.error(
-      "[Candidate Onboarding] Document upload failed:",
-      error
-    );
+    console.error("[Candidate Onboarding] Document upload failed:", error);
 
     if (uploadedPublicId) {
       await deleteCloudinaryAsset(uploadedPublicId);
     }
 
-    return fail(
-      "Unable to upload the document. Please try again.",
-      500
-    );
+    return fail("Unable to upload the document. Please try again.", 500);
   }
 }
