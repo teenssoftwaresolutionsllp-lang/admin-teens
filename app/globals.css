@@ -10,25 +10,54 @@
   --font-mono: var(--font-geist-mono);
 }
 
+/* ===================================
+   ROOT & GLOBAL LAYOUT
+=================================== */
+
 :root {
   --background: var(--color-background);
   --foreground: var(--color-foreground);
+  --sidebar-width: 240px;
 }
 
-html,
-body {
-  width: 100%;
-  min-height: 100%;
-  margin: 0;
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
 }
 
 html {
+  width: 100%;
+  min-height: 100%;
+  margin: 0;
   scroll-behavior: smooth;
 }
 
 body {
+  width: 100%;
+  min-width: 320px;
+  min-height: 100vh;
+  min-height: 100dvh;
+  margin: 0;
   background-color: var(--background);
   color: var(--foreground);
+  overflow-x: hidden;
+}
+
+/* Prevent flex and grid children from expanding outside the viewport */
+
+main,
+section,
+article,
+aside {
+  min-width: 0;
+}
+
+img,
+svg,
+video,
+canvas {
+  max-width: 100%;
 }
 
 /* ===================================
@@ -39,6 +68,7 @@ body {
   0% {
     transform: translateX(-120%);
   }
+
   100% {
     transform: translateX(280%);
   }
@@ -52,6 +82,7 @@ body {
   from {
     opacity: 0;
   }
+
   to {
     opacity: 1;
   }
@@ -62,6 +93,7 @@ body {
     transform: translateY(10px);
     opacity: 0;
   }
+
   to {
     transform: translateY(0);
     opacity: 1;
@@ -72,9 +104,11 @@ body {
   0% {
     transform: translateX(-100%);
   }
+
   50% {
     transform: translateX(60%);
   }
+
   100% {
     transform: translateX(220%);
   }
@@ -91,6 +125,11 @@ body {
 /* ===================================
    DEFAULT SCROLLBAR
 =================================== */
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #94a3b8 #e2e8f0;
+}
 
 ::-webkit-scrollbar {
   width: 8px;
@@ -111,42 +150,39 @@ body {
 }
 
 /* ===================================
-   CHANGE PASSWORD PAGE SCROLLBAR
+   CHANGE PASSWORD PAGE
 =================================== */
 
 .change-password-page {
   width: 100%;
-  height: 100dvh;
-  overflow-x: hidden !important;
-  overflow-y: scroll !important;
+  min-height: 100dvh;
+  height: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   box-sizing: border-box;
 
-  scrollbar-width: auto !important;
-  scrollbar-color: #4f46e5 #e2e8f0 !important;
+  scrollbar-width: auto;
+  scrollbar-color: #4f46e5 #e2e8f0;
 }
 
 .change-password-page::-webkit-scrollbar {
-  width: 14px !important;
-  display: block !important;
+  width: 14px;
+  display: block;
 }
 
 .change-password-page::-webkit-scrollbar-track {
-  background: #e2e8f0 !important;
+  background: #e2e8f0;
 }
 
 .change-password-page::-webkit-scrollbar-thumb {
-  background: #4f46e5 !important;
-  border: 3px solid #e2e8f0 !important;
-  border-radius: 10px !important;
+  background: #4f46e5;
+  border: 3px solid #e2e8f0;
+  border-radius: 10px;
 }
 
 .change-password-page::-webkit-scrollbar-thumb:hover {
-  background: #3730a3 !important;
+  background: #3730a3;
 }
-
-/* ===================================
-   CHANGE PASSWORD CONTAINER
-=================================== */
 
 .change-password-container {
   width: 100%;
@@ -158,15 +194,578 @@ body {
 }
 
 /* ===================================
-   MOBILE RESPONSIVE
+   MANAGER SCROLLBAR
 =================================== */
 
+.manager-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: #94a3b8 #f1f5f9;
+}
+
+.manager-scrollbar::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.manager-scrollbar::-webkit-scrollbar-track {
+  background: #f1f5f9;
+}
+
+.manager-scrollbar::-webkit-scrollbar-thumb {
+  background: #94a3b8;
+  border-radius: 8px;
+}
+
+.manager-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #64748b;
+}
+
+/* =========================================
+   REPORTING MANAGER MAIN LAYOUT
+========================================= */
+
+/*
+  Main content must occupy only the space
+  remaining after the sidebar.
+*/
+
+.manager-layout,
+.manager-main-content,
+.portal-main-content {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.manager-main-content,
+.portal-main-content {
+  flex: 1 1 0%;
+  width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+}
+
+@media (max-width: 767px) {
+  .portal-main-content {
+    width: 100%;
+  }
+}
+
+/* =========================================
+   MANAGER ATTENDANCE & TIMESHEET
+========================================= */
+
+.manager-attendance-page,
+.attendance-timesheet-page {
+  display: block;
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+  overflow-x: hidden;
+}
+
+.manager-attendance-page *,
+.attendance-timesheet-page * {
+  box-sizing: border-box;
+}
+
+/* Main content spacing */
+
+.manager-attendance-page > *,
+.attendance-timesheet-page > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Heading */
+
+.manager-attendance-page h1,
+.attendance-timesheet-page h1 {
+  overflow-wrap: anywhere;
+}
+
+/* Statistics cards */
+
+.manager-attendance-stats {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.manager-attendance-stats > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* General dashboard grids */
+
+.manager-attendance-page .grid,
+.attendance-timesheet-page .grid {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.manager-attendance-page section,
+.attendance-timesheet-page section {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* =========================================
+   ATTENDANCE FILTERS
+========================================= */
+
+.manager-attendance-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  gap: 12px;
+}
+
+.manager-attendance-filters > * {
+  min-width: 0;
+}
+
+.manager-attendance-filters input {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.manager-attendance-search {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  max-width: 400px;
+}
+
+.manager-attendance-search input {
+  width: 100%;
+  min-width: 0;
+  padding-left: 40px;
+}
+
+.manager-attendance-date {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.manager-daily-attendance-btn {
+  max-width: 100%;
+  white-space: nowrap;
+}
+
+/* =========================================
+   ATTENDANCE TABS
+========================================= */
+
+.manager-attendance-tabs {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+
+.manager-attendance-tabs > div {
+  display: flex;
+  width: max-content;
+  min-width: 100%;
+  gap: 24px;
+}
+
+.manager-attendance-tabs button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* =========================================
+   ATTENDANCE TABLE
+========================================= */
+
+.manager-attendance-table {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+.manager-attendance-table table {
+  width: 100%;
+  min-width: 1100px;
+  border-collapse: collapse;
+}
+
+.manager-attendance-table th,
+.manager-attendance-table td {
+  white-space: nowrap;
+}
+
+.manager-attendance-table thead {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+
+/* =========================================
+   MANAGER ATTENDANCE MODALS
+========================================= */
+
+.manager-attendance-modal {
+  position: relative;
+  width: 100%;
+  max-width: min(96vw, 1280px);
+  max-height: calc(100dvh - 32px);
+  min-width: 0;
+  margin: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.manager-attendance-modal-content {
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Daily Attendance popup */
+
+.manager-attendance-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  overflow-y: auto;
+  background: rgb(0 0 0 / 60%);
+}
+
+.manager-attendance-dialog {
+  width: 100%;
+  max-width: 1280px;
+  max-height: calc(100dvh - 32px);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 16px;
+  background: white;
+}
+
+.manager-attendance-dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* =========================================
+   TABLET RESPONSIVE
+========================================= */
+
+@media (min-width: 641px) and (max-width: 1024px) {
+
+  .manager-attendance-page,
+  .attendance-timesheet-page {
+    padding: 14px;
+  }
+
+  .manager-attendance-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .manager-attendance-modal {
+    max-width: 96vw;
+    max-height: calc(100dvh - 24px);
+  }
+
+  .manager-attendance-dialog {
+    max-width: 96vw;
+  }
+}
+
+/* =========================================
+   MOBILE RESPONSIVE
+========================================= */
+
 @media (max-width: 640px) {
+
+  /* General page */
+
   .change-password-container {
     padding: 16px 12px;
   }
 
   .change-password-page::-webkit-scrollbar {
-    width: 12px !important;
+    width: 12px;
+  }
+
+  /* Attendance main page */
+
+  .manager-attendance-page,
+  .attendance-timesheet-page {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    padding: 10px !important;
+    overflow-x: hidden;
+  }
+
+  .manager-attendance-page h1,
+  .attendance-timesheet-page h1 {
+    font-size: 19px !important;
+    line-height: 1.4;
+  }
+
+  .manager-attendance-page p,
+  .attendance-timesheet-page p {
+    font-size: 11px;
+  }
+
+  /* Statistics */
+
+  .manager-attendance-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+  }
+
+  .manager-attendance-stats > * {
+    min-width: 0;
+    padding: 8px !important;
+    border-radius: 9px !important;
+  }
+
+  .manager-attendance-stats h3,
+  .manager-attendance-stats p {
+    overflow-wrap: anywhere;
+    font-size: 10px !important;
+  }
+
+  .manager-attendance-stats .stat-value {
+    font-size: 19px !important;
+  }
+
+  /* Filters */
+
+  .manager-attendance-filters {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+    min-width: 0;
+    padding: 10px !important;
+    gap: 8px !important;
+  }
+
+  .manager-attendance-filters > * {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .manager-attendance-filters input {
+    width: 100%;
+    min-width: 0;
+    font-size: 12px !important;
+  }
+
+  .manager-attendance-filters button {
+    max-width: 100%;
+    font-size: 11px !important;
+    padding: 8px 10px !important;
+  }
+
+  /* Search */
+
+  .manager-attendance-search {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .manager-attendance-search input {
+    width: 100%;
+    min-width: 0;
+    font-size: 11px !important;
+  }
+
+  .manager-attendance-search input::placeholder {
+    font-size: 10px !important;
+  }
+
+  /* Date */
+
+  .manager-attendance-date {
+    width: 100%;
+    min-width: 0;
+    font-size: 10px !important;
+  }
+
+  /* Daily Attendance button */
+
+  .manager-daily-attendance-btn {
+    width: fit-content;
+    max-width: 100%;
+    font-size: 10px !important;
+    font-weight: 500 !important;
+    white-space: nowrap;
+  }
+
+  /* Tabs */
+
+  .manager-attendance-tabs {
+    width: 100%;
+    overflow-x: auto !important;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .manager-attendance-tabs > div {
+    width: max-content;
+    min-width: max-content;
+    gap: 16px !important;
+  }
+
+  .manager-attendance-tabs button {
+    flex-shrink: 0;
+    white-space: nowrap;
+    font-size: 11px !important;
+  }
+
+  /* Table */
+
+  .manager-attendance-table {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto !important;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .manager-attendance-table table {
+    min-width: 1000px;
+  }
+
+  .manager-attendance-table th,
+  .manager-attendance-table td {
+    padding: 9px 10px !important;
+    font-size: 11px !important;
+    white-space: nowrap;
+  }
+
+  /* Sections */
+
+  .manager-attendance-page section,
+  .attendance-timesheet-page section {
+    border-radius: 10px !important;
+  }
+
+  /* Modal */
+
+  .manager-attendance-modal {
+    width: calc(100vw - 16px) !important;
+    max-width: calc(100vw - 16px) !important;
+    max-height: calc(100dvh - 16px) !important;
+    min-width: 0;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    padding: 12px !important;
+  }
+
+  .manager-attendance-modal-content {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: auto;
+  }
+
+  .manager-attendance-overlay {
+    align-items: flex-start;
+    padding: 8px;
+  }
+
+  .manager-attendance-dialog {
+    width: 100%;
+    max-width: 100%;
+    max-height: calc(100dvh - 16px);
+    border-radius: 10px;
+  }
+
+  .manager-attendance-dialog-body {
+    overflow-x: auto;
+    overflow-y: auto;
+  }
+}
+
+/* =========================================
+   VERY SMALL MOBILE SCREENS
+========================================= */
+
+@media (max-width: 380px) {
+
+  .manager-attendance-stats {
+    gap: 5px !important;
+  }
+
+  .manager-attendance-stats > * {
+    padding: 6px !important;
+  }
+
+  .manager-attendance-stats .stat-value {
+    font-size: 16px !important;
+  }
+
+  .manager-attendance-search input,
+  .manager-attendance-search input::placeholder {
+    font-size: 9px !important;
+  }
+
+  .manager-attendance-date {
+    font-size: 9px !important;
+  }
+
+  .manager-daily-attendance-btn {
+    font-size: 9px !important;
+  }
+}
+
+/* =========================================
+   REDUCE MOTION
+========================================= */
+
+@media (prefers-reduced-motion: reduce) {
+
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }

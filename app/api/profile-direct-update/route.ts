@@ -239,6 +239,24 @@ export async function PATCH(request: NextRequest) {
           : null;
     }
 
+    for (const field of ["first_name", "last_name"]) {
+      if (
+        Object.prototype.hasOwnProperty.call(
+          cleanedChanges,
+          field
+        ) &&
+        !cleanedChanges[field]
+      ) {
+        return jsonResponse(
+          {
+            success: false,
+            error: `${field.replaceAll("_", " ")} cannot be empty.`,
+          },
+          400
+        );
+      }
+    }
+
     // --------------------------------------------------
     // VALIDATE DATE OF BIRTH
     // --------------------------------------------------
@@ -320,12 +338,19 @@ export async function PATCH(request: NextRequest) {
     // UPDATE EMPLOYEE TABLE
     // --------------------------------------------------
 
+    const databaseChanges = Object.fromEntries(
+      Object.entries(cleanedChanges).map(([field, value]) => [
+        DB_FIELD_ALIASES[field] ?? field,
+        value,
+      ]),
+    );
+
     const {
       data: updatedEmployee,
       error: updateError,
     } = await admin
       .from("employees")
-      .update(cleanedChanges)
+      .update(databaseChanges)
       .eq("id", employeeId)
       .eq("user_id", user.id)
       .select(`
@@ -341,19 +366,19 @@ export async function PATCH(request: NextRequest) {
         permanent_city,
         permanent_state,
         permanent_pincode,
-        communication_address,
-        communication_city,
-        communication_state,
-        communication_pincode,
+        temporary_address,
+        temporary_city,
+        temporary_state,
+        temporary_pincode,
         emergency_contact_name,
         emergency_contact_phone,
         emergency_contact_relation,
-        emergency_contact_2_name,
-        emergency_contact_2_phone,
-        emergency_contact_2_relation,
-        emergency_contact_3_name,
-        emergency_contact_3_phone,
-        emergency_contact_3_relation
+        emergency_contact_name_2,
+        emergency_contact_phone_2,
+        emergency_contact_relation_2,
+        emergency_contact_name_3,
+        emergency_contact_phone_3,
+        emergency_contact_relation_3
       `)
       .maybeSingle();
 
@@ -406,6 +431,19 @@ export async function PATCH(request: NextRequest) {
       "emergency_contact_3_relation",
     ];
 
+    const DB_FIELD_ALIASES: Record<string, string> = {
+      communication_address: "temporary_address",
+      communication_city: "temporary_city",
+      communication_state: "temporary_state",
+      communication_pincode: "temporary_pincode",
+      emergency_contact_2_name: "emergency_contact_name_2",
+      emergency_contact_2_phone: "emergency_contact_phone_2",
+      emergency_contact_2_relation: "emergency_contact_relation_2",
+      emergency_contact_3_name: "emergency_contact_name_3",
+      emergency_contact_3_phone: "emergency_contact_phone_3",
+      emergency_contact_3_relation: "emergency_contact_relation_3",
+    };
+
     const updatedSections: string[] = [];
 
     if (
@@ -429,68 +467,6 @@ export async function PATCH(request: NextRequest) {
     ) {
       updatedSections.push(
         "Address and Emergency Details"
-      );
-    }
-
-    // --------------------------------------------------
-    // SEND HR NOTIFICATIONS
-    // --------------------------------------------------
-
-    try {
-      const {
-        data: hrProfiles,
-        error: hrError,
-      } = await admin
-        .from("profiles")
-        .select("id")
-        .eq("role", "hr");
-
-      if (hrError) {
-        throw hrError;
-      }
-
-      if (hrProfiles && hrProfiles.length > 0) {
-        const employeeName = [
-          updatedEmployee.first_name,
-          updatedEmployee.last_name,
-        ]
-          .filter(Boolean)
-          .join(" ") || "An employee";
-
-        const notificationMessage =
-          `${employeeName} updated ${updatedSections.join(" and ")}. ` +
-          "The changes were saved directly to the employee profile. No HR approval is required.";
-
-        const notificationRows = hrProfiles.map(
-          (hrProfile) => ({
-            recipient_user_id: hrProfile.id,
-            employee_id: employeeId,
-            title: "Employee Profile Details Updated",
-            message: notificationMessage,
-            type: "profile_request",
-            is_read: false,
-          })
-        );
-
-        const {
-          error: notificationError,
-        } = await admin
-          .from("notifications")
-          .insert(notificationRows);
-
-        if (notificationError) {
-          throw notificationError;
-        }
-      } else {
-        console.warn(
-          "No HR profiles found. HR notification was not created."
-        );
-      }
-    } catch (notificationError: unknown) {
-      // Notification failure must not undo the profile update.
-      console.error(
-        "HR PROFILE NOTIFICATION ERROR:",
-        notificationError
       );
     }
 

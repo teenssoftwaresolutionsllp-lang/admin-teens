@@ -2,9 +2,12 @@
 import type { ReactNode } from "react";
 import { redirect } from "next/navigation";
 
-import { createClient, createAdminClient } from "@/lib/supabase-server";
-import type { Profile } from "@/lib/types";
+import {
+  createClient,
+  createAdminClient,
+} from "@/lib/supabase-server";
 
+import type { Profile } from "@/lib/types";
 import PortalShell from "@/components/PortalShell";
 
 export const dynamic = "force-dynamic";
@@ -105,16 +108,13 @@ export default async function ManagerLayout({
     redirect("/portal");
   }
 
-  const employeePhotoUrl = employee.profile_photo_url ?? null;
-  const employeeDesignation = employee.designation ?? null;
-
   return (
     <PortalShell
       profile={profile}
-      employeePhotoUrl={employeePhotoUrl}
-      employeeDesignation={employeeDesignation}
+      employeePhotoUrl={employee.profile_photo_url ?? null}
+      employeeDesignation={employee.designation ?? null}
       restrictedResignedAccess={false}
-      isReportingManager={true}
+      isReportingManager
     >
       {children}
     </PortalShell>

@@ -10,6 +10,7 @@ import Image from "next/image";
 
 import ManagerLeaveActions from "@/components/manager/ApprovalManagerLeave";
 import TeamWFHRequests from "@/components/manager/TeamWFHRequest";
+import AddEmployeeButton from "@/components/manager/AddEmployeeButton";
 
 import {
   FolderKanban,
@@ -213,11 +214,7 @@ export default async function ManagerPage() {
     const status = normalizeStatus(member.status);
 
     if (
-      [
-        "terminated",
-        "inactive",
-        "laid_off",
-      ].includes(status)
+      ["terminated", "inactive", "laid_off"].includes(status)
     ) {
       return false;
     }
@@ -475,69 +472,62 @@ export default async function ManagerPage() {
   ];
 
   return (
-    <div className="min-h-full min-w-0 overflow-x-hidden bg-[#f5f6f8] text-slate-900">
-      <section className="min-w-0 p-4 pb-8 sm:p-6 lg:p-7">
+    <div className="min-h-full w-full min-w-0 overflow-x-hidden bg-[#f5f6f8] text-slate-900">
+      <section className="w-full min-w-0 p-2.5 pb-5 sm:p-4 lg:p-6">
 
-        {/* DASHBOARD CONTENT - COMMON HEADER IS IN MANAGER LAYOUT */}
-
-        <div className="mb-7 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight">
+        {/* DASHBOARD HEADING */}
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="text-base font-bold tracking-tight sm:text-lg">
               Overview
             </h1>
 
-            <p className="mt-1 text-sm text-slate-500">
-              Welcome back,{" "}
-              {employee.first_name || "Manager"}
+            <p className="mt-1 text-[10px] text-slate-500 sm:text-xs">
+              Welcome back, {employee.first_name || "Manager"}
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
             <Link
               href="/manager/projects"
-              className="flex items-center gap-2 rounded-xl bg-purple-700 px-4 py-2.5 text-sm font-medium text-white shadow-sm transition hover:bg-purple-800"
+              className="flex items-center gap-1.5 rounded-lg bg-purple-700 px-2.5 py-2 text-[10px] font-medium text-white shadow-sm transition hover:bg-purple-800 sm:px-3 sm:text-xs"
             >
-              <FolderKanban className="h-4 w-4" />
-              View Projects
+              <FolderKanban className="h-3.5 w-3.5" />
+              Projects
             </Link>
 
-            <Link
-              href="/manager/team/add"
-              className="flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-medium text-white shadow-sm transition hover:bg-blue-700"
-            >
-              <Users className="h-4 w-4" />
-              Add Employee
-            </Link>
+            {/* ADD EMPLOYEE POPUP */}
+            <AddEmployeeButton />
           </div>
         </div>
 
         {/* STATISTICS */}
-        <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="mb-5 grid grid-cols-4 gap-1.5 sm:gap-3">
           {stats.map((stat) => {
             const Icon = stat.icon;
 
             return (
               <div
                 key={stat.title}
-                className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+                className="min-w-0 rounded-lg border border-slate-200 bg-white p-1.5 shadow-sm sm:rounded-xl sm:p-3"
               >
-                <div className="flex items-center gap-3">
+                <div className="flex min-w-0 flex-col items-start gap-1 sm:flex-row sm:items-center sm:gap-2">
                   <div
-                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${stat.iconBg} ${stat.iconColor}`}
+                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full sm:h-8 sm:w-8 ${stat.iconBg} ${stat.iconColor}`}
                   >
-                    <Icon className="h-5 w-5" />
+                    <Icon className="h-3 w-3 sm:h-4 sm:w-4" />
                   </div>
 
                   <div className="min-w-0">
-                    <p className="text-xs text-slate-500">
+                    <p className="break-words text-[8px] font-medium leading-tight text-slate-500 sm:text-[11px]">
                       {stat.title}
                     </p>
 
-                    <p className="mt-1 text-2xl font-bold">
+                    <p className="mt-1 text-base font-bold leading-tight sm:text-xl">
                       {stat.value}
                     </p>
 
-                    <p className="mt-1 text-[10px] text-slate-400">
+                    <p className="mt-1 hidden text-[9px] leading-tight text-slate-400 lg:block">
                       {stat.subtitle}
                     </p>
                   </div>
@@ -548,59 +538,59 @@ export default async function ManagerPage() {
         </div>
 
         {/* PROJECTS AND ATTENDANCE */}
-        <div className="mb-6 grid grid-cols-1 gap-4 xl:grid-cols-5">
+        <div className="mb-5 grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-5">
 
           {/* PROJECT OVERVIEW */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm xl:col-span-3">
-            <div className="mb-5 flex items-center justify-between">
-              <h2 className="text-sm font-bold">
+          <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm lg:col-span-3 sm:p-4">
+            <div className="mb-4 flex items-center justify-between gap-2">
+              <h2 className="text-[11px] font-bold sm:text-xs">
                 Project Overview
               </h2>
 
               <Link
                 href="/manager/projects"
-                className="text-xs font-medium text-purple-700 hover:underline"
+                className="shrink-0 text-[9px] font-medium text-purple-700 hover:underline sm:text-[10px]"
               >
                 View All
               </Link>
             </div>
 
             {projects.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-200 py-10 text-center">
-                <FolderKanban className="mx-auto mb-2 h-8 w-8 text-slate-300" />
+              <div className="rounded-lg border border-dashed border-slate-200 py-8 text-center">
+                <FolderKanban className="mx-auto mb-2 h-7 w-7 text-slate-300" />
 
-                <p className="text-sm font-medium text-slate-600">
+                <p className="text-xs font-medium text-slate-600">
                   No projects found
                 </p>
 
-                <p className="mt-1 text-xs text-slate-400">
+                <p className="mt-1 text-[10px] text-slate-400">
                   Projects assigned to your team will appear here.
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div className="grid grid-cols-2 gap-2 sm:gap-3">
                 {projects.slice(0, 4).map((project) => (
                   <div
                     key={project.id}
-                    className="rounded-xl border border-slate-100 p-4 transition hover:border-purple-200 hover:shadow-sm"
+                    className="min-w-0 rounded-lg border border-slate-100 p-2.5 transition hover:border-purple-200 hover:shadow-sm sm:p-4"
                   >
-                    <div className="mb-3">
-                      <span className="rounded-full bg-purple-50 px-2 py-1 text-[10px] font-bold text-purple-700">
+                    <div className="mb-2">
+                      <span className="inline-block rounded-full bg-purple-50 px-2 py-1 text-[8px] font-bold text-purple-700 sm:text-[9px]">
                         Team Project
                       </span>
                     </div>
 
-                    <h3 className="text-sm font-bold text-slate-900">
+                    <h3 className="break-words text-[10px] font-bold text-slate-900 sm:text-xs">
                       {project.name}
                     </h3>
 
-                    <p className="mt-2 text-[11px] font-semibold text-slate-500">
+                    <p className="mt-2 text-[8px] font-semibold text-slate-500 sm:text-[10px]">
                       Project configuration
                     </p>
 
-                    <div className="mt-4 space-y-2 border-t border-slate-100 pt-3">
-                      <div className="flex items-center justify-between text-[10px]">
-                        <span className="font-bold text-slate-600">
+                    <div className="mt-3 space-y-2 border-t border-slate-100 pt-2">
+                      <div className="flex items-center justify-between gap-1 text-[8px] sm:text-[9px]">
+                        <span className="text-slate-600">
                           Team members
                         </span>
 
@@ -615,12 +605,12 @@ export default async function ManagerPage() {
                       </div>
 
                       {project.timezone && (
-                        <div className="flex items-center justify-between gap-2 text-[10px]">
-                          <span className="font-bold text-slate-600">
+                        <div className="flex flex-col gap-0.5 text-[8px] sm:flex-row sm:items-center sm:justify-between sm:text-[9px]">
+                          <span className="text-slate-600">
                             Timezone
                           </span>
 
-                          <span className="truncate font-bold text-slate-900">
+                          <span className="break-all font-bold text-slate-900">
                             {project.timezone}
                           </span>
                         </div>
@@ -628,12 +618,12 @@ export default async function ManagerPage() {
 
                       {project.shift_start_time &&
                         project.shift_end_time && (
-                          <div className="flex items-center justify-between text-[10px]">
-                            <span className="font-bold text-slate-600">
+                          <div className="flex flex-col gap-0.5 text-[8px] sm:flex-row sm:items-center sm:justify-between sm:text-[9px]">
+                            <span className="text-slate-600">
                               Shift
                             </span>
 
-                            <span className="font-bold text-slate-900">
+                            <span className="break-words font-bold text-slate-900">
                               {project.shift_start_time} -{" "}
                               {project.shift_end_time}
                             </span>
@@ -647,64 +637,64 @@ export default async function ManagerPage() {
           </div>
 
           {/* TODAY'S ATTENDANCE */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm xl:col-span-2">
-            <div className="mb-5 flex items-center justify-between">
-              <h2 className="text-sm font-bold">
+          <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm lg:col-span-2 sm:p-4">
+            <div className="mb-4 flex items-center justify-between gap-2">
+              <h2 className="text-[11px] font-bold sm:text-xs">
                 Today&apos;s Attendance
               </h2>
 
-              <span className="text-[10px] text-slate-400">
+              <span className="shrink-0 text-[9px] text-slate-400">
                 {formatDate(today)}
               </span>
             </div>
 
-            <div className="mb-4 grid grid-cols-2 gap-3">
-              <div className="rounded-xl bg-emerald-50 p-3">
-                <p className="text-[10px] text-emerald-700">
+            <div className="mb-3 grid grid-cols-2 gap-2">
+              <div className="rounded-lg bg-emerald-50 p-2.5">
+                <p className="text-[9px] text-emerald-700">
                   Present
                 </p>
 
-                <p className="mt-1 text-2xl font-bold text-emerald-700">
+                <p className="mt-1 text-lg font-bold text-emerald-700 sm:text-xl">
                   {presentCount}
                 </p>
               </div>
 
-              <div className="rounded-xl bg-amber-50 p-3">
-                <p className="text-[10px] text-amber-700">
+              <div className="rounded-lg bg-amber-50 p-2.5">
+                <p className="text-[9px] text-amber-700">
                   Late Arrivals
                 </p>
 
-                <p className="mt-1 text-2xl font-bold text-amber-700">
+                <p className="mt-1 text-lg font-bold text-amber-700 sm:text-xl">
                   {lateCount}
                 </p>
               </div>
 
-              <div className="rounded-xl bg-purple-50 p-3">
-                <p className="text-[10px] text-purple-700">
+              <div className="rounded-lg bg-purple-50 p-2.5">
+                <p className="text-[9px] text-purple-700">
                   WFH
                 </p>
 
-                <p className="mt-1 text-2xl font-bold text-purple-700">
+                <p className="mt-1 text-lg font-bold text-purple-700 sm:text-xl">
                   {wfhCount}
                 </p>
               </div>
 
-              <div className="rounded-xl bg-blue-50 p-3">
-                <p className="text-[10px] text-blue-700">
+              <div className="rounded-lg bg-blue-50 p-2.5">
+                <p className="text-[9px] text-blue-700">
                   WFO
                 </p>
 
-                <p className="mt-1 text-2xl font-bold text-blue-700">
+                <p className="mt-1 text-lg font-bold text-blue-700 sm:text-xl">
                   {wfoCount}
                 </p>
               </div>
             </div>
 
             {attendanceDisplayRows.length === 0 ? (
-              <div className="py-8 text-center">
-                <CalendarCheck className="mx-auto mb-2 h-8 w-8 text-slate-300" />
+              <div className="py-7 text-center">
+                <CalendarCheck className="mx-auto mb-2 h-7 w-7 text-slate-300" />
 
-                <p className="text-xs text-slate-500">
+                <p className="text-[10px] text-slate-500 sm:text-xs">
                   No attendance records found for today.
                 </p>
               </div>
@@ -719,31 +709,30 @@ export default async function ManagerPage() {
                     return (
                       <div
                         key={member.id}
-                        className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3 last:border-0"
+                        className="flex min-w-0 items-center justify-between gap-2 border-b border-slate-100 pb-3 last:border-0"
                       >
                         <div className="flex min-w-0 items-center gap-2">
                           <EmployeeAvatar
                             photoUrl={member.profile_photo_url}
                             firstName={member.first_name}
                             lastName={member.last_name}
-                            size={32}
+                            size={30}
                           />
 
                           <div className="min-w-0">
-                            <p className="truncate text-[11px] font-semibold">
+                            <p className="truncate text-[10px] font-semibold sm:text-[11px]">
                               {getEmployeeName(member.id)}
                             </p>
 
                             <p className="text-[9px] text-slate-400">
-                              Check in:{" "}
-                              {formatTime(record?.check_in_time)}
+                              In: {formatTime(record?.check_in_time)}
                             </p>
                           </div>
                         </div>
 
-                        <div className="text-right">
+                        <div className="shrink-0 text-right">
                           <span
-                            className={`rounded-full px-2 py-1 text-[9px] font-semibold ${
+                            className={`rounded-full px-2 py-1 text-[8px] font-semibold sm:text-[9px] ${
                               isApprovedWfh
                                 ? "bg-purple-50 text-purple-700"
                                 : statusStyle(
@@ -774,40 +763,40 @@ export default async function ManagerPage() {
         </div>
 
         {/* LEAVE REQUESTS AND TEAM MEMBERS */}
-        <div className="mb-6 grid grid-cols-1 gap-4 xl:grid-cols-5">
+        <div className="mb-5 grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-5">
 
           {/* TEAM LEAVE REQUESTS */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm xl:col-span-3">
-            <div className="mb-5 flex items-center justify-between">
+          <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm lg:col-span-3 sm:p-4">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-bold">
+                <h2 className="text-[11px] font-bold sm:text-xs">
                   Team Leave Requests
                 </h2>
 
-                <p className="mt-1 text-[10px] text-slate-400">
+                <p className="mt-1 text-[9px] text-slate-400">
                   Review leave requests submitted by your team
                 </p>
               </div>
 
-              <span className="rounded-full bg-orange-50 px-2.5 py-1 text-[10px] font-semibold text-orange-700">
-                {pendingLeaves.length} Awaiting Your Review
+              <span className="rounded-full bg-orange-50 px-2 py-1 text-[8px] font-semibold text-orange-700 sm:text-[9px]">
+                {pendingLeaves.length} Awaiting Review
               </span>
             </div>
 
             {leaveRequests.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-200 py-10 text-center">
-                <Plane className="mx-auto mb-2 h-8 w-8 text-slate-300" />
+              <div className="rounded-lg border border-dashed border-slate-200 py-8 text-center">
+                <Plane className="mx-auto mb-2 h-7 w-7 text-slate-300" />
 
-                <p className="text-sm font-medium text-slate-600">
+                <p className="text-xs font-medium text-slate-600">
                   No leave requests
                 </p>
 
-                <p className="mt-1 text-xs text-slate-400">
+                <p className="mt-1 text-[10px] text-slate-400">
                   Your team&apos;s leave requests will appear here.
                 </p>
               </div>
             ) : (
-              <div className="space-y-3">
+              <div className="space-y-2.5">
                 {leaveRequests.map((leave) => {
                   const isManagerPending =
                     normalizeStatus(leave.status) === "pending_manager";
@@ -815,40 +804,40 @@ export default async function ManagerPage() {
                   return (
                     <div
                       key={leave.id}
-                      className="rounded-xl border border-slate-100 p-3"
+                      className="min-w-0 rounded-lg border border-slate-100 p-2.5 sm:p-3"
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex min-w-0 items-center gap-3">
-                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-orange-50 text-orange-600">
-                            <Plane className="h-4 w-4" />
+                      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-orange-50 text-orange-600">
+                            <Plane className="h-3.5 w-3.5" />
                           </div>
 
                           <div className="min-w-0">
-                            <p className="truncate text-xs font-bold">
+                            <p className="truncate text-[10px] font-bold sm:text-xs">
                               {getEmployeeName(leave.employee_id)}
                             </p>
 
-                            <p className="mt-1 text-[10px] text-slate-500">
+                            <p className="mt-1 text-[9px] text-slate-500">
                               {formatDate(leave.start_date)} -{" "}
                               {formatDate(leave.end_date)}
                             </p>
 
-                            <p className="mt-1 line-clamp-1 text-[10px] text-slate-400">
+                            <p className="mt-1 line-clamp-1 text-[9px] text-slate-400">
                               {leave.reason || "No reason provided"}
                             </p>
                           </div>
                         </div>
 
-                        <div className="text-right">
+                        <div className="shrink-0 text-right">
                           <span
-                            className={`rounded-full px-2.5 py-1 text-[9px] font-semibold ${statusStyle(
+                            className={`rounded-full px-2 py-1 text-[8px] font-semibold sm:text-[9px] ${statusStyle(
                               leave.status
                             )}`}
                           >
                             {leave.status || "Unknown"}
                           </span>
 
-                          <p className="mt-2 text-[10px] text-slate-400">
+                          <p className="mt-1 text-[9px] text-slate-400">
                             {leave.total_days ?? 0} day(s)
                           </p>
                         </div>
@@ -856,7 +845,7 @@ export default async function ManagerPage() {
 
                       {isManagerPending && (
                         <div className="mt-3 border-t border-slate-100 pt-3">
-                          <p className="mb-2 text-[10px] font-medium text-orange-700">
+                          <p className="mb-2 text-[9px] font-medium text-orange-700 sm:text-[10px]">
                             This request is waiting for your approval.
                           </p>
 
@@ -871,50 +860,50 @@ export default async function ManagerPage() {
           </div>
 
           {/* TEAM MEMBERS */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm xl:col-span-2">
-            <div className="mb-5 flex items-center justify-between">
-              <h2 className="text-sm font-bold">
+          <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm lg:col-span-2 sm:p-4">
+            <div className="mb-4 flex items-center justify-between gap-2">
+              <h2 className="text-[11px] font-bold sm:text-xs">
                 Team Members
               </h2>
 
               <Link
                 href="/manager/team"
-                className="text-xs font-medium text-purple-700 hover:underline"
+                className="shrink-0 text-[9px] font-medium text-purple-700 hover:underline sm:text-[10px]"
               >
                 View All
               </Link>
             </div>
 
-            <div className="mb-3 grid grid-cols-[1.4fr_1fr] gap-2 text-[10px] font-medium text-slate-400">
+            <div className="mb-3 grid grid-cols-[1.4fr_1fr] gap-2 text-[9px] font-medium text-slate-400">
               <span>Name</span>
               <span>Designation</span>
             </div>
 
             {teamMembers.length === 0 ? (
-              <div className="py-8 text-center">
-                <Users className="mx-auto mb-2 h-8 w-8 text-slate-300" />
+              <div className="py-7 text-center">
+                <Users className="mx-auto mb-2 h-7 w-7 text-slate-300" />
 
-                <p className="text-xs text-slate-500">
+                <p className="text-[10px] text-slate-500 sm:text-xs">
                   No employees assigned to you.
                 </p>
               </div>
             ) : (
-              <div className="max-h-[310px] space-y-4 overflow-y-auto">
+              <div className="max-h-[310px] space-y-3 overflow-y-auto">
                 {teamMembers.slice(0, 8).map((member) => (
                   <div
                     key={member.id}
-                    className="grid grid-cols-[1.4fr_1fr] items-center gap-2"
+                    className="grid min-w-0 grid-cols-[1.4fr_1fr] items-center gap-2"
                   >
                     <div className="flex min-w-0 items-center gap-2">
                       <EmployeeAvatar
                         photoUrl={member.profile_photo_url}
                         firstName={member.first_name}
                         lastName={member.last_name}
-                        size={32}
+                        size={29}
                       />
 
                       <div className="min-w-0">
-                        <p className="truncate text-[10px] font-bold">
+                        <p className="truncate text-[9px] font-bold sm:text-[10px]">
                           {member.first_name} {member.last_name}
                         </p>
 
@@ -935,24 +924,24 @@ export default async function ManagerPage() {
         </div>
 
         {/* TEAM WFH REQUESTS */}
-        <div className="mb-6 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="mb-5 min-w-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="flex items-center gap-2">
-                <House className="h-5 w-5 text-purple-600" />
+                <House className="h-4 w-4 text-purple-600" />
 
-                <h2 className="text-sm font-bold">
+                <h2 className="text-[11px] font-bold sm:text-xs">
                   Team WFH Requests
                 </h2>
               </div>
 
-              <p className="mt-1 text-[10px] text-slate-400">
+              <p className="mt-1 text-[9px] text-slate-400">
                 Review work from home requests submitted by your team
               </p>
             </div>
 
-            <span className="rounded-full bg-purple-50 px-2.5 py-1 text-[10px] font-semibold text-purple-700">
-              {pendingWFHRequests.length} Awaiting Your Review
+            <span className="rounded-full bg-purple-50 px-2 py-1 text-[8px] font-semibold text-purple-700 sm:text-[9px]">
+              {pendingWFHRequests.length} Awaiting Review
             </span>
           </div>
 
@@ -960,14 +949,14 @@ export default async function ManagerPage() {
         </div>
 
         {/* FOOTER */}
-        <footer className="mt-7 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-5 text-xs text-slate-400">
+        <footer className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-4 text-[10px] text-slate-400 sm:text-xs">
           <span>© 2026 Teens Software Solutions LLP</span>
 
           <Link
             href="/workspace"
-            className="flex items-center gap-2 hover:text-purple-700"
+            className="flex items-center gap-1.5 hover:text-purple-700"
           >
-            <ShieldCheck className="h-4 w-4" />
+            <ShieldCheck className="h-3.5 w-3.5" />
             Reporting Manager Workspace
           </Link>
         </footer>
