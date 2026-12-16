@@ -206,10 +206,15 @@ export interface Employee {
   total_experience_years?: number | null;
   total_experience_months?: number | null;
 
-  // Reporting Manager
-  reporting_manager?: string | null; 
-  reporting_manager_id?: string | null; // UUID referencing employees.id
-  is_reporting_manager?: boolean | null; // Manager permission flag
+  // Workspace Permission Flags
+  reporting_manager?: string | null;
+  reporting_manager_id?: string | null;
+  is_reporting_manager?: boolean | null;
+  is_hr?: boolean | null;
+  is_payroll_hr?: boolean | null;
+  is_onboarding_hr?: boolean | null;
+  is_recruitment_hr?: boolean | null;
+  is_attendance_hr?: boolean | null;
 
   // ==============================
   // Client / Work Assignment

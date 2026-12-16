@@ -11,9 +11,36 @@ export async function GET() {
       .from('profiles')
       .select('role')
       .eq('id', user.id)
-      .single();
-    if (profileError || !profile || (profile.role !== 'hr' && profile.role !== 'ceo')) {
-      return NextResponse.json({ error: 'Only HR and CEO can view master salary components.' }, { status: 403 });
+      .maybeSingle();
+
+    if (profileError) {
+      throw new Error(`Failed to load profile: ${profileError.message}`);
+    }
+
+    let hasPayrollAccess =
+      profile?.role === 'hr' || profile?.role === 'ceo';
+
+    if (!hasPayrollAccess) {
+      const admin = await createAdminClient();
+
+      const { data: employee, error: employeeError } = await admin
+        .from('employees')
+        .select('is_payroll_hr')
+        .eq('user_id', user.id)
+        .maybeSingle();
+
+      if (employeeError) {
+        throw new Error(`Failed to load payroll permissions: ${employeeError.message}`);
+      }
+
+      hasPayrollAccess = employee?.is_payroll_hr === true;
+    }
+
+    if (!hasPayrollAccess) {
+      return NextResponse.json(
+        { error: 'Payroll HR or CEO access required.' },
+        { status: 403 }
+      );
     }
 
     const components = await DataStore.getSalaryComponents();

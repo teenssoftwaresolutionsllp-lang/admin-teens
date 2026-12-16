@@ -512,8 +512,25 @@ export default async function EmployeePortalPage() {
           )}
         </div>
 
-        <div className="ml-3 shrink-0 rounded-xl bg-white p-3 text-indigo-500 shadow-sm">
-          <Sun className="h-6 w-6" />
+        <div className="ml-3 flex shrink-0 items-center gap-3">
+          {(
+            employee?.is_payroll_hr === true ||
+            employee?.is_onboarding_hr === true ||
+            employee?.is_recruitment_hr === true ||
+            employee?.is_attendance_hr === true
+          ) && (
+            <Link
+              href="/hr-workspace"
+              className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 sm:px-4 sm:text-sm"
+            >
+              HR Workspace
+              <ArrowRight className="h-4 w-4" />
+            </Link>
+          )}
+
+          <div className="rounded-xl bg-white p-3 text-indigo-500 shadow-sm">
+            <Sun className="h-6 w-6" />
+          </div>
         </div>
       </div>
 

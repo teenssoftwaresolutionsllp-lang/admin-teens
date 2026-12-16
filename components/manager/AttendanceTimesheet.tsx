@@ -13,12 +13,9 @@ import {
   Users,
   X,
   Laptop,
-  Eye,
   Clock3,
   UserRound,
   BriefcaseBusiness,
-  GraduationCap,
-  Award,
   Clock,
 } from "lucide-react";
 
@@ -427,8 +424,13 @@ function formatShiftTime(value?: string) {
 
   return formatTime(value);
 }
+type AttendanceTimesheetProps = {
+  apiBase?: string;
+};
 
-export default function AttendanceTimesheet() {
+export default function AttendanceTimesheet({
+  apiBase = "/api/manager",
+}: AttendanceTimesheetProps) {
   const [activeTab, setActiveTab] = useState<Tab>("attendance");
   const [selectedDate, setSelectedDate] = useState(localDate());
   const [searchTerm, setSearchTerm] = useState("");
@@ -504,7 +506,7 @@ export default function AttendanceTimesheet() {
 
       try {
         const response = await fetch(
-          `/api/manager/attendance?date=${encodeURIComponent(selectedDate)}`,
+          `${apiBase}/attendance?date=${encodeURIComponent(selectedDate)}`,
           {
             cache: "no-store",
             signal: controller.signal,
@@ -552,7 +554,7 @@ export default function AttendanceTimesheet() {
 
       try {
         const response = await fetch(
-          `/api/manager/timesheets?date=${encodeURIComponent(selectedDate)}`,
+          `${apiBase}/timesheets?date=${encodeURIComponent(selectedDate)}`,
           {
             cache: "no-store",
             signal: controller.signal,
@@ -608,7 +610,7 @@ export default function AttendanceTimesheet() {
 
       try {
         const response = await fetch(
-          `/api/manager/regularization-tickets?date=${encodeURIComponent(selectedDate)}`,
+          `${apiBase}/regularization-tickets?date=${encodeURIComponent(selectedDate)}`,
           {
             cache: "no-store",
             signal: controller.signal,
@@ -1018,7 +1020,7 @@ async function raiseAttendanceTimesheetTicket(
 
   try {
     const response = await fetch(
-      "/api/manager/attendance-timesheet-tickets",
+      `${apiBase}/attendance-timesheet-tickets`,
       {
         method: "POST",
         headers: {
@@ -1151,7 +1153,7 @@ async function submitDailyAttendanceToHR() {
 });
 
     const response = await fetch(
-      "/api/manager/daily-attendance",
+      `${apiBase}/daily-attendance`,
       {
         method: "POST",
         headers: {
@@ -1295,7 +1297,7 @@ async function submitDailyAttendanceToHR() {
 
     try {
       const response = await fetch(
-        "/api/manager/regularization-tickets",
+        `${apiBase}/regularization-tickets`,
         {
           method: "POST",
           headers: {

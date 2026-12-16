@@ -13,7 +13,6 @@ export default async function ManagerLayout({
 }: {
   children: ReactNode;
 }) {
-  // Authenticate user
   const supabase = await createClient();
 
   const {
@@ -25,7 +24,6 @@ export default async function ManagerLayout({
     redirect("/login");
   }
 
-  // Fetch profile
   const { data: profileData, error: profileError } = await supabase
     .from("profiles")
     .select("*")
@@ -48,64 +46,64 @@ export default async function ManagerLayout({
     full_name:
       profileData?.full_name ||
       user.user_metadata?.full_name ||
-      "Reporting Manager",
+      "Manager",
     role: "employee",
     avatar_url: profileData?.avatar_url ?? null,
     created_at: profileData?.created_at ?? user.created_at,
     updated_at: profileData?.updated_at ?? user.created_at,
   };
 
-  // Fetch employee details
   const adminClient = await createAdminClient();
+
+  const employeeSelect = `
+    profile_photo_url,
+    designation,
+    is_reporting_manager,
+    is_bench_manager
+  `;
 
   const { data: employeeByUserId, error: employeeError } =
     await adminClient
       .from("employees")
-      .select(`
-        profile_photo_url,
-        designation,
-        is_reporting_manager
-      `)
+      .select(employeeSelect)
       .eq("user_id", user.id)
       .maybeSingle();
 
   if (employeeError) {
     throw new Error(
-      `Unable to load reporting manager details: ${employeeError.message}`
+      `Unable to load manager workspace details: ${employeeError.message}`
     );
   }
 
   let employee = employeeByUserId;
 
-  // Fallback to email lookup
   if (!employee && user.email) {
     const { data: employeeByEmail, error: emailError } =
       await adminClient
         .from("employees")
-        .select(`
-          profile_photo_url,
-          designation,
-          is_reporting_manager
-        `)
+        .select(employeeSelect)
         .eq("email", user.email)
         .maybeSingle();
 
     if (emailError) {
       throw new Error(
-        `Unable to load reporting manager details: ${emailError.message}`
+        `Unable to load manager workspace details: ${emailError.message}`
       );
     }
 
     employee = employeeByEmail;
   }
 
-  // Allow only reporting managers
-  if (!employee?.is_reporting_manager) {
+  const hasManagerAccess =
+    employee?.is_reporting_manager === true ||
+    employee?.is_bench_manager === true;
+
+  if (!hasManagerAccess) {
     redirect("/portal");
   }
 
-  const employeePhotoUrl = employee.profile_photo_url ?? null;
-  const employeeDesignation = employee.designation ?? null;
+  const employeePhotoUrl = employee?.profile_photo_url ?? null;
+  const employeeDesignation = employee?.designation ?? null;
 
   return (
     <PortalShell

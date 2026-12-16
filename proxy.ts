@@ -168,7 +168,7 @@ export async function proxy(request: NextRequest) {
       const destination = mustChangePassword
         ? "/change-password"
         : role === "employee"
-          ? "/portal/profile"
+          ? "/workspace"
           : "/dashboard";
 
       const url = request.nextUrl.clone();
