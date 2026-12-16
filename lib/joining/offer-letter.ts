@@ -1,4 +1,5 @@
 import PDFDocument from "pdfkit";
+import { getProfessionalTaxAmount } from "../professional-tax";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -543,7 +544,11 @@ export async function generateOfferLetterPdf(
     : { label: "Employee State Insurance (ESI)", monthlyAmount: null, annualAmount: null, note: "Not Applicable" };
 
   const ptItem = details.ptEligible
-    ? (getDeduction("pt") || getDeduction("professional") || { label: "Professional Tax (PT)*", monthlyAmount: 200, annualAmount: 2400 })
+    ? (getDeduction("pt") || getDeduction("professional") || {
+        label: "Professional Tax (PT)*",
+        monthlyAmount: getProfessionalTaxAmount(breakdown.monthlyGross),
+        annualAmount: getProfessionalTaxAmount(breakdown.monthlyGross) * 12,
+      })
     : { label: "Professional Tax (PT)*", monthlyAmount: null, annualAmount: null, note: "Not Applicable" };
 
   const tdsItem = {

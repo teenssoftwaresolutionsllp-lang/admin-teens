@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import Image from "next/image";
+import { useAppRouter } from "@/components/NavigationLoadingProvider";
 import {
   Bell,
   Menu,
@@ -32,6 +33,7 @@ interface NotificationItem {
 }
 
 export default function Header({ profile, onMenuClick }: HeaderProps) {
+  const router = useAppRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
 
@@ -236,6 +238,13 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
   },
 });
 
+      if (response.status === 401) {
+        setNotifications([]);
+        setNotificationsOpen(false);
+        router.replace("/login");
+        return;
+      }
+
       const contentType = response.headers.get("content-type") || "";
 
       if (!contentType.toLowerCase().includes("application/json")) {
@@ -290,7 +299,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     } finally {
       setLoadingNotifications(false);
     }
-  }, []);
+  }, [router]);
 
   // Refresh periodically and whenever the user returns to this tab.
   useEffect(() => {
