@@ -7,6 +7,7 @@ import {
   calculateMasterPayrollRow,
   type MasterPayrollEmployee,
 } from "@/lib/payroll/master-payroll-engine";
+import { isAlphabeticName } from "@/lib/name-validation";
 
 import type {
   OfferSalaryBreakdown,
@@ -319,6 +320,19 @@ export async function PATCH(
     ) {
       return NextResponse.json(
         { error: "Last name is required." },
+        { status: 400 }
+      );
+    }
+
+    if (
+      (first_name !== undefined &&
+        (typeof first_name !== "string" ||
+          !isAlphabeticName(first_name))) ||
+      (last_name !== undefined &&
+        (typeof last_name !== "string" || !isAlphabeticName(last_name)))
+    ) {
+      return NextResponse.json(
+        { error: "Names can contain letters and spaces only." },
         { status: 400 }
       );
     }

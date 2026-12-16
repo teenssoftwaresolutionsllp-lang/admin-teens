@@ -4,6 +4,7 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import Image from "next/image";
+import { useAppRouter } from "@/components/NavigationLoadingProvider";
 import {
   Bell,
   Menu,
@@ -33,7 +34,12 @@ interface NotificationItem {
   read?: boolean;
 }
 
+type NotificationFetchResult =
+  | { unauthorized: true }
+  | { unauthorized: false; notifications: NotificationItem[] };
+
 export default function Header({ profile, onMenuClick }: HeaderProps) {
+  const router = useAppRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
 
@@ -228,9 +234,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
 
   // FETCH NOTIFICATIONS
 
-  const fetchNotifications = useCallback(async (): Promise<
-    NotificationItem[]
-  > => {
+  const fetchNotifications = useCallback(async (): Promise<NotificationFetchResult> => {
     const response = await fetch("/api/notifications", {
       method: "GET",
       cache: "no-store",
@@ -239,6 +243,10 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
         Accept: "application/json",
       },
     });
+
+    if (response.status === 401) {
+      return { unauthorized: true };
+    }
 
     const contentType = response.headers.get("content-type") || "";
 
@@ -270,22 +278,34 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
       ? data.notifications
       : [];
 
-    return items.map((item) => ({
-      id: item.id,
-      title: item.title || "Notification",
-      message: item.message || "",
-      type: item.type || "general",
-      time: item.time,
-      created_at: item.created_at,
-      read: Boolean(item.read),
-    }));
+    return {
+      unauthorized: false,
+      notifications: items.map((item) => ({
+        id: item.id,
+        title: item.title || "Notification",
+        message: item.message || "",
+        type: item.type || "general",
+        time: item.time,
+        created_at: item.created_at,
+        read: Boolean(item.read),
+      })),
+    };
   }, []);
 
   const refreshNotifications = useCallback(async () => {
     setLoadingNotifications(true);
 
     try {
-      setNotifications(await fetchNotifications());
+      const result = await fetchNotifications();
+
+      if (result.unauthorized) {
+        setNotifications([]);
+        setNotificationsOpen(false);
+        router.replace("/login");
+        return;
+      }
+
+      setNotifications(result.notifications);
       setNotificationError("");
     } catch (error) {
       console.error("Failed to fetch notifications:", error);
@@ -298,7 +318,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     } finally {
       setLoadingNotifications(false);
     }
-  }, [fetchNotifications]);
+  }, [fetchNotifications, router]);
 
   // AUTOMATIC NOTIFICATION REFRESH
 
@@ -307,11 +327,17 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
 
     const loadInitialNotifications = async () => {
       try {
-        const items = await fetchNotifications();
+        const result = await fetchNotifications();
 
         if (!cancelled) {
-          setNotifications(items);
-          setNotificationError("");
+          if (result.unauthorized) {
+            setNotifications([]);
+            setNotificationsOpen(false);
+            router.replace("/login");
+          } else {
+            setNotifications(result.notifications);
+            setNotificationError("");
+          }
         }
       } catch (error) {
         if (!cancelled) {
@@ -352,7 +378,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
       window.removeEventListener("focus", refreshWhenVisible);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
-  }, [fetchNotifications, refreshNotifications]);
+  }, [fetchNotifications, refreshNotifications, router]);
 
   // CLOSE NOTIFICATION POPUP
 

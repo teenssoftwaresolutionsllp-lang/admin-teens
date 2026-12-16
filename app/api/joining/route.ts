@@ -1,6 +1,7 @@
 
 import { NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { isAlphabeticName } from "@/lib/name-validation";
 
 export const dynamic = "force-dynamic";
 
@@ -435,6 +436,13 @@ export async function POST(request: Request) {
       );
     }
 
+    if (!isAlphabeticName(first_name) || !isAlphabeticName(last_name)) {
+      return NextResponse.json(
+        { error: "Names can contain letters and spaces only." },
+        { status: 400 }
+      );
+    }
+
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(personal_email)) {
       return NextResponse.json(
         { error: "Enter a valid personal email address." },
@@ -449,13 +457,13 @@ export async function POST(request: Request) {
       );
     }
 
-    // The Add Candidate form sends annual CTC in lakhs.
-    const ctcInLakhs = Number(annual_ctc);
+    // The Add Candidate form sends annual CTC in rupees.
+    const annualCtcRupees = Number(annual_ctc);
 
     if (
-      !Number.isFinite(ctcInLakhs) ||
-      ctcInLakhs < 0 ||
-      ctcInLakhs > 9999999
+      !Number.isFinite(annualCtcRupees) ||
+      annualCtcRupees < 0 ||
+      annualCtcRupees > 999999900000
     ) {
       return NextResponse.json(
         { error: "Annual CTC must be a valid non-negative amount." },
@@ -529,8 +537,7 @@ export async function POST(request: Request) {
         joining_date: null,
         probation_period_months: null,
 
-        // Convert lakhs to rupees before saving.
-        annual_ctc: Math.round(ctcInLakhs * 100000),
+        annual_ctc: Math.round(annualCtcRupees),
 
         gender,
         department: departmentResult.department,
@@ -675,6 +682,13 @@ export async function PATCH(request: Request) {
           error:
             "Please enter all required candidate and offer details.",
         },
+        { status: 400 }
+      );
+    }
+
+    if (!isAlphabeticName(first_name) || !isAlphabeticName(last_name)) {
+      return NextResponse.json(
+        { error: "Names can contain letters and spaces only." },
         { status: 400 }
       );
     }
