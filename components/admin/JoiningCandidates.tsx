@@ -453,6 +453,14 @@ export default function JoiningCandidates() {
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const tableScrollContainerRef = useRef<HTMLDivElement>(null);
+  const stickyTableScrollbarRef = useRef<HTMLDivElement>(null);
+  const [tableScrollbar, setTableScrollbar] = useState({
+    left: 0,
+    width: 0,
+    scrollWidth: 0,
+    visible: false,
+  });
 
   const [offerLoadingId, setOfferLoadingId] = useState<string | null>(null);
   const [offerDocuments, setOfferDocuments] = useState<Record<string, string>>(
@@ -974,6 +982,63 @@ export default function JoiningCandidates() {
     tableViewMode,
   ]);
 
+  useEffect(() => {
+    const container = tableScrollContainerRef.current;
+
+    if (!container || tableViewMode !== "standard") {
+      setTableScrollbar((current) =>
+        current.visible ? { ...current, visible: false } : current
+      );
+      return;
+    }
+
+    const updateScrollbar = () => {
+      const rect = container.getBoundingClientRect();
+      const left = Math.max(0, rect.left);
+      const right = Math.min(window.innerWidth, rect.right);
+      const width = Math.max(0, right - left);
+      const visible =
+        rect.bottom > 0 &&
+        rect.top < window.innerHeight &&
+        rect.right > 0 &&
+        rect.left < window.innerWidth &&
+        container.scrollWidth > container.clientWidth;
+
+      setTableScrollbar((current) => {
+        if (
+          current.left === left &&
+          current.width === width &&
+          current.scrollWidth === container.scrollWidth &&
+          current.visible === visible
+        ) {
+          return current;
+        }
+
+        return {
+          left,
+          width,
+          scrollWidth: container.scrollWidth,
+          visible,
+        };
+      });
+    };
+
+    const resizeObserver = new ResizeObserver(updateScrollbar);
+    resizeObserver.observe(container);
+    const table = container.querySelector("table");
+    if (table) resizeObserver.observe(table);
+
+    window.addEventListener("scroll", updateScrollbar, true);
+    window.addEventListener("resize", updateScrollbar);
+    updateScrollbar();
+
+    return () => {
+      resizeObserver.disconnect();
+      window.removeEventListener("scroll", updateScrollbar, true);
+      window.removeEventListener("resize", updateScrollbar);
+    };
+  }, [filteredPipelineCandidates.length, tableViewMode]);
+
   const activePipelineFiltersCount = [
     pipelineSearch.trim() !== "",
     pipelineStatus !== "all",
@@ -1279,6 +1344,23 @@ export default function JoiningCandidates() {
           result.error || "Unable to send the offer letter."
         );
       }
+
+      const sentAt =
+        result.document?.sent_at ?? new Date().toISOString();
+      setCandidates((current) =>
+        current.map((item) =>
+          item.id !== candidate.id
+            ? item
+            : {
+                ...item,
+                joining_documents: item.joining_documents?.map((document) =>
+                  document.id === documentId
+                    ? { ...document, sent_at: sentAt }
+                    : document
+                ),
+              }
+        )
+      );
 
       showToast(
         "success",
@@ -1657,6 +1739,42 @@ export default function JoiningCandidates() {
           </div>
         </button> */}
 
+                <button
+          type="button"
+          onClick={() =>
+            setPipelineStatus(
+              pipelineStatus === "selected" ? "all" : "selected"
+            )
+          }
+          className={`relative overflow-hidden rounded-2xl border p-4 text-left shadow-xs transition-all hover:-translate-y-0.5 hover:shadow-md cursor-pointer ${
+            pipelineStatus === "selected"
+              ? "border-amber-400 bg-gradient-to-br from-amber-100/90 via-white to-amber-50/60 ring-2 ring-amber-500 shadow-md"
+              : "border-amber-100 bg-gradient-to-br from-amber-50/70 via-white to-amber-50/30 hover:border-amber-300"
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wider text-amber-700">
+               IN PIPELINE
+            </span>
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500 text-white shadow-xs">
+              <Clock className="h-4 w-4" />
+            </div>
+          </div>
+          <p className="mt-2 text-2xl sm:text-3xl font-extrabold text-slate-900">
+            {pipelineMetrics.selected}
+          </p>
+          <div className="mt-1 flex items-center justify-between">
+            <span className="text-xs text-amber-600/80 font-medium truncate">
+              Draft / offer not yet generated
+            </span>
+            {pipelineStatus === "selected" && (
+              <span className="shrink-0 rounded-full bg-amber-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                Active
+              </span>
+            )}
+          </div>
+        </button>
+
         {/* Offers Sent */}
         <button
           type="button"
@@ -1732,7 +1850,7 @@ export default function JoiningCandidates() {
         </button>
 
         {/* Offer Selected / Draft */}
-        <button
+        {/* <button
           type="button"
           onClick={() =>
             setPipelineStatus(
@@ -1766,7 +1884,7 @@ export default function JoiningCandidates() {
               </span>
             )}
           </div>
-        </button>
+        </button> */}
 
         {/* Offers Declined */}
         <button
@@ -1956,7 +2074,7 @@ export default function JoiningCandidates() {
                   <option value="female">Female</option>
                   <option value="non_binary">Non-binary</option>
                   <option value="prefer_not_to_say">
-                    Prefer not to say
+                    Others
                   </option>
                 </select>
               </label>
@@ -2020,8 +2138,10 @@ export default function JoiningCandidates() {
                 >
                   <option value="">Select employment type</option>
                   <option value="full_time">Full-time</option>
+                  <option value="part_time">Part-time</option>
                   <option value="contract">Contract</option>
-                  <option value="intern">Intern</option>
+                  <option value="C2H">C2H</option>
+                  <option value="intern">Internship</option>
                 </select>
               </label>
 
@@ -2687,7 +2807,19 @@ export default function JoiningCandidates() {
             })}
           </div>
         ) : (
-          <div className="w-full overflow-x-auto rounded-xl border border-slate-200/80">
+          <div
+            ref={tableScrollContainerRef}
+            onScroll={(event) => {
+              const stickyScrollbar = stickyTableScrollbarRef.current;
+              if (
+                stickyScrollbar &&
+                stickyScrollbar.scrollLeft !== event.currentTarget.scrollLeft
+              ) {
+                stickyScrollbar.scrollLeft = event.currentTarget.scrollLeft;
+              }
+            }}
+            className="w-full overflow-x-auto rounded-xl border border-slate-200/80"
+          >
             <table className="w-full min-w-[1250px] text-left text-xs sm:text-sm">
               <thead className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                 <tr>
@@ -2720,11 +2852,19 @@ export default function JoiningCandidates() {
               </thead>
 
               <tbody className="divide-y divide-slate-100">
-                {filteredPipelineCandidates.map((candidate) => (
-                  <tr
-                    key={candidate.id}
-                    className="transition-colors hover:bg-slate-50/70"
-                  >
+                {filteredPipelineCandidates.map((candidate) => {
+                  const offerEmailSent =
+                    candidate.joining_documents?.some(
+                      (document) =>
+                        document.id === offerDocuments[candidate.id] &&
+                        Boolean(document.sent_at)
+                    ) ?? false;
+
+                  return (
+                    <tr
+                      key={candidate.id}
+                      className="transition-colors hover:bg-slate-50/70"
+                    >
                     {/* Candidate */}
                     <td className="px-4 py-3.5 align-middle">
                       <div className="flex items-center gap-3">
@@ -2834,84 +2974,108 @@ export default function JoiningCandidates() {
                         </button>
 
                         {/* Offer Action */}
-                        {offerDocuments[candidate.id] ? (
-                          <div className="flex shrink-0 items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handlePreviewOffer(offerDocuments[candidate.id])
-                              }
-                              disabled={offerLoadingId === candidate.id}
-                              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-xs transition hover:bg-slate-50"
-                            >
-                              <Eye className="h-3.5 w-3.5" />
-                              View Offer
-                            </button>
+{offerDocuments[candidate.id] ? (
+  <button
+    type="button"
+    onClick={() =>
+      handlePreviewOffer(offerDocuments[candidate.id])
+    }
+    disabled={offerLoadingId === candidate.id}
+    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-xs transition hover:bg-slate-50"
+  >
+    <Eye className="h-3.5 w-3.5" />
+    View Offer
+  </button>
+) : candidate.status === "selected" ? (
+  <button
+    type="button"
+    onClick={() => void handleGenerateOffer(candidate)}
+    disabled={offerLoadingId === candidate.id}
+    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
+  >
+    <FileText className="h-3.5 w-3.5" />
+    {offerLoadingId === candidate.id ? "Generating..." : "Generate Offer"}
+  </button>
+) : null}
 
-                            {candidate.status !== "offer_declined" && (
-                              <button
-                                type="button"
-                                onClick={() => void handleSendOfferEmail(candidate)}
-                                disabled={offerLoadingId === candidate.id}
-                                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-50"
-                              >
-                                <Mail className="h-3.5 w-3.5" />
-                                {offerLoadingId === candidate.id ? "Sending..." : "Send Email"}
-                              </button>
-                            )}
-                          </div>
-                        ) : candidate.status === "selected" ? (
-                          <button
-                            type="button"
-                            onClick={() => void handleGenerateOffer(candidate)}
-                            disabled={offerLoadingId === candidate.id}
-                            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
-                          >
-                            <FileText className="h-3.5 w-3.5" />
-                            {offerLoadingId === candidate.id
-                              ? "Generating..."
-                              : "Generate Offer"}
-                          </button>
-                        ) : null}
+{/* Edit Offer - above Send Email */}
+{(candidate.status === "selected" ||
+  candidate.status === "offer_sent") && (
+  <button
+    type="button"
+    onClick={() => handleEditOffer(candidate)}
+    disabled={offerLoadingId === candidate.id || offerEditSaving}
+    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 shadow-xs transition hover:bg-indigo-50 disabled:opacity-50"
+  >
+    <FileText className="h-3.5 w-3.5" />
+    Edit Offer
+  </button>
+)}
 
+{/* Send Email - below Edit Offer */}
+{offerDocuments[candidate.id] &&
+  candidate.status !== "offer_declined" &&
+  candidate.status !== "offer_accepted" &&
+  !offerEmailSent && (
+    <button
+      type="button"
+      onClick={() => void handleSendOfferEmail(candidate)}
+      disabled={offerLoadingId === candidate.id}
+      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      <Mail className="h-3.5 w-3.5" />
+      {offerLoadingId === candidate.id ? "Sending..." : "Send Email"}
+    </button>
+  )}
 
-                        {(candidate.status === "selected" ||
-                          candidate.status === "offer_sent") && (
-                            <button
-                              type="button"
-                              onClick={() => handleEditOffer(candidate)}
-                              disabled={
-                                offerLoadingId === candidate.id ||
-                                offerEditSaving
-                              }
-                              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 shadow-xs transition hover:bg-indigo-50 disabled:opacity-50"
-                            >
-                              <FileText className="h-3.5 w-3.5" />
-                              Edit Offer
-                            </button>
-                        )}
-
-                        {candidate.status === "offer_accepted" && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setConfirmMoveCandidate(candidate)
-                            }
-                            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700"
-                          >
-                            <span>Move to Add Employee</span>
-                            <ArrowRight className="h-3.5 w-3.5" />
-                          </button>
-                        )}
+{candidate.status === "offer_accepted" && (
+  <button
+    type="button"
+    onClick={() => setConfirmMoveCandidate(candidate)}
+    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700"
+  >
+    <span>Move to Add Employee</span>
+    <ArrowRight className="h-3.5 w-3.5" />
+  </button>
+)}
                       </div>
                     </td>
-                  </tr>
-                ))}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </section>
+
+      {isMounted &&
+        tableScrollbar.visible &&
+        createPortal(
+          <div
+            ref={stickyTableScrollbarRef}
+            role="region"
+            aria-label="Scroll candidate table horizontally"
+            tabIndex={0}
+            onScroll={(event) => {
+              const tableContainer = tableScrollContainerRef.current;
+              if (
+                tableContainer &&
+                tableContainer.scrollLeft !== event.currentTarget.scrollLeft
+              ) {
+                tableContainer.scrollLeft = event.currentTarget.scrollLeft;
+              }
+            }}
+            style={{
+              left: tableScrollbar.left,
+              width: tableScrollbar.width,
+            }}
+            className="fixed bottom-0 z-[100] h-4 overflow-x-auto border-t border-slate-300 bg-slate-200/95 shadow-[0_-2px_8px_rgba(15,23,42,0.12)]"
+          >
+            <div style={{ width: tableScrollbar.scrollWidth, height: 1 }} />
+          </div>,
+          document.body
+        )}
 
       {/* Edit Offer modal */}
       {isMounted &&

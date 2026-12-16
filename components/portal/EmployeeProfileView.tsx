@@ -134,6 +134,18 @@ type ProfileChangeApiResponse = {
   directUpdate?: Record<string, unknown>;
 } & Partial<ProfileChangeRequest>;
 
+type GratuityInfo = {
+  completedYears: number;
+  completedMonths: number;
+  serviceYearsText: string;
+  gratuityServiceYears: number;
+  monthlyBasic: number;
+  gratuityAmount: number;
+  gratuity5YearTaken: boolean;
+  gratuity5YearTakenDate: string | null;
+  gratuity5YearTakenAmount: number | null;
+  calculationDate: string;
+};
 
 type EditFormData = {
   first_name: string;
@@ -463,7 +475,7 @@ const emptyEditForm: EditFormData = {
   education_10th_year: "",
   education_10th_result_type: "",
   education_10th_result: "",
-
+  
   // 12th / INTERMEDIATE
   education_12th_institution: "",
   education_12th_board: "",
@@ -491,8 +503,6 @@ const emptyEditForm: EditFormData = {
   education_diploma_year: "",
   education_diploma_result_type: "",
   education_diploma_result: "",
-
-  // PROFESSIONAL CERTIFICATION
 // PROFESSIONAL CERTIFICATION
 professional_certification_name: "",
 professional_certification_organization: "",
@@ -533,13 +543,14 @@ type ProfileTabId =
   | "employment"
   | "document"
   | "statutory"
-  | "accessory";
+  | "accessory"
+  | "gratuity";
 
-type ProfileTab = {
+interface ProfileTab {
   id: ProfileTabId;
   label: string;
   icon: typeof User;
-};
+}
 
 export default function EmployeeProfileView({
   employee,
@@ -587,6 +598,7 @@ const [activeTab, setActiveTab] = useState<
   | "document"
   | "statutory"
   | "accessory"
+  | "gratuity"
 >("personal");
   
 
@@ -630,10 +642,66 @@ const [activeTab, setActiveTab] = useState<
   const [errorMessage, setErrorMessage] =
     useState<string | null>(null);
 
+  const [gratuity, setGratuity] = useState<GratuityInfo | null>(null);
+  const [gratuityLoading, setGratuityLoading] = useState(false);
+  const [gratuityError, setGratuityError] = useState<string | null>(null);
+
   const [editFormData, setEditFormData] =
     useState<EditFormData>({
       ...emptyEditForm,
     });
+
+  useEffect(() => {
+    if (activeTab !== "gratuity") {
+      return;
+    }
+
+    let cancelled = false;
+
+    const loadGratuity = async () => {
+      setGratuityLoading(true);
+      setGratuityError(null);
+
+      try {
+        const response = await fetch(
+          `/api/employees/${encodeURIComponent(String(employeeData.id))}/gratuity`,
+          { cache: "no-store" }
+        );
+        const result = (await response.json()) as GratuityInfo & {
+          error?: string;
+        };
+
+        if (!response.ok) {
+          throw new Error(
+            result.error || "Failed to load gratuity details."
+          );
+        }
+
+        if (!cancelled) {
+          setGratuity(result);
+        }
+      } catch (error: unknown) {
+        if (!cancelled) {
+          setGratuityError(
+            error instanceof Error
+              ? error.message
+              : "Failed to load gratuity details."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setGratuityLoading(false);
+        }
+      }
+    };
+
+    void loadGratuity();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, employeeData.id]);
+
 const [skillSearch, setSkillSearch] = useState("");
 const [selectedSkillCategory, setSelectedSkillCategory] =
   useState("All");
@@ -2452,6 +2520,7 @@ const tabs: ProfileTab[] = [
     label: "Accessory Management",
     icon: LaptopMinimal,
   },
+  { id: "gratuity", label: "Gratuity", icon: Landmark },
 ];;
 
   return (
@@ -2640,17 +2709,17 @@ const tabs: ProfileTab[] = [
     const active = activeTab === tab.id;
 
     return (
-      <button
-        key={tab.id}
-        type="button"
-        onClick={() => setActiveTab(tab.id)}
-        aria-current={active ? "page" : undefined}
-        className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors ${
-          active
-            ? "bg-indigo-50 text-indigo-700"
-            : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-        }`}
-      >
+<button
+  key={tab.id}
+  type="button"
+  onClick={() => setActiveTab(tab.id)}
+  aria-current={active ? "page" : undefined}
+  className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors ${
+    active
+      ? "bg-indigo-50 text-indigo-700"
+      : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+  }`}
+>
         <Icon className="h-4 w-4 shrink-0" />
         <span>{tab.label}</span>
       </button>
@@ -3523,6 +3592,8 @@ const tabs: ProfileTab[] = [
 
                 </div>
 
+                
+
                 {/* <button
                   type="button"
                   onClick={() =>
@@ -4073,6 +4144,7 @@ const tabs: ProfileTab[] = [
                   </p>
 
                 </div>
+                
 
                 {/* <button
                   type="button"
@@ -4205,6 +4277,177 @@ const tabs: ProfileTab[] = [
                 )}
 
               </div>
+            </div>
+          )}
+
+          {activeTab === "gratuity" && (
+            <div className="space-y-6">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">
+                  Gratuity
+                </h3>
+                <p className="mt-1 text-sm text-slate-500">
+                  View-only estimate calculated using your service period and
+                  current basic salary.
+                </p>
+              </div>
+
+              {gratuityLoading ? (
+                <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+                  Loading gratuity details...
+                </div>
+              ) : gratuityError ? (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700"
+                >
+                  {gratuityError}
+                </div>
+              ) : gratuity ? (
+                <>
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+                    {[
+                      ["Joining Date", formatDate(employeeData.joining_date)],
+                      ["Service Period", gratuity.serviceYearsText],
+                      [
+                        "Gratuity Service Years",
+                        `${gratuity.gratuityServiceYears} ${
+                          gratuity.gratuityServiceYears === 1 ? "Year" : "Years"
+                        }`,
+                      ],
+                      [
+                        "Monthly Basic",
+                        `₹${Number(gratuity.monthlyBasic).toLocaleString("en-IN", {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}`,
+                      ],
+                    ].map(([label, value]) => (
+                      <div
+                        key={label}
+                        className="rounded-xl border border-slate-100 bg-slate-50/70 p-4"
+                      >
+                        <p className="mb-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                          {label}
+                        </p>
+                        <p className="break-words text-sm font-semibold text-slate-900">
+                          {value}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+
+                  <section className="rounded-xl border border-slate-200 bg-white p-5">
+                    <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <h4 className="text-sm font-bold text-slate-900">
+                          {gratuity.serviceYearsText} Gratuity
+                        </h4>
+                        <p className="mt-1 text-xs text-slate-500">
+                          Current gratuity based on your actual service period.
+                        </p>
+                      </div>
+                      <span
+                        className={`rounded-full border px-3 py-1 text-[10px] font-bold uppercase ${
+                          gratuity.gratuity5YearTaken
+                            ? "border-blue-200 bg-blue-50 text-blue-700"
+                            : gratuity.gratuityServiceYears >= 5
+                              ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                              : "border-slate-200 bg-slate-50 text-slate-500"
+                        }`}
+                      >
+                        {gratuity.gratuity5YearTaken
+                          ? "Taken"
+                          : gratuity.gratuityServiceYears >= 5
+                            ? "Available"
+                            : "Not Eligible"}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                      {[
+                        [
+                          "Current Gratuity Amount",
+                          gratuity.gratuityServiceYears >= 5
+                            ? `₹${Number(gratuity.gratuityAmount).toLocaleString(
+                                "en-IN",
+                                {
+                                  minimumFractionDigits: 2,
+                                  maximumFractionDigits: 2,
+                                }
+                              )}`
+                            : "₹0.00",
+                        ],
+                        [
+                          "Calculation Service",
+                          gratuity.gratuityServiceYears >= 5
+                            ? `${gratuity.gratuityServiceYears} ${
+                                gratuity.gratuityServiceYears === 1
+                                  ? "Year"
+                                  : "Years"
+                              }`
+                            : "Not Eligible",
+                        ],
+                        [
+                          "Status",
+                          gratuity.gratuity5YearTaken
+                            ? "Taken"
+                            : gratuity.gratuityServiceYears >= 5
+                              ? "Available"
+                              : "Not Eligible",
+                        ],
+                      ].map(([label, value]) => (
+                        <div
+                          key={label}
+                          className="rounded-xl border border-slate-100 bg-slate-50/70 p-4"
+                        >
+                          <p className="mb-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                            {label}
+                          </p>
+                          <p className="break-words text-sm font-semibold text-slate-900">
+                            {value}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+
+                    {gratuity.gratuity5YearTaken && (
+                      <p className="mt-4 rounded-lg border border-blue-100 bg-blue-50 p-3 text-xs text-blue-700">
+                        Gratuity already taken on{" "}
+                        {gratuity.gratuity5YearTakenDate
+                          ? formatDate(gratuity.gratuity5YearTakenDate)
+                          : "N/A"}
+                        .
+                        {gratuity.gratuity5YearTakenAmount
+                          ? ` Amount: ₹${Number(
+                              gratuity.gratuity5YearTakenAmount
+                            ).toLocaleString("en-IN", {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            })}.`
+                          : ""}
+                      </p>
+                    )}
+                  </section>
+
+                  <section className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                    <h4 className="text-xs font-semibold text-slate-700">
+                      Gratuity Calculation
+                    </h4>
+                    <p className="mt-2 text-xs text-slate-500">
+                      Monthly Basic × 15 × Gratuity Service Years ÷ 26
+                    </p>
+                    <p className="mt-2 text-xs text-slate-500">
+                      Six months or more after a completed year is rounded up
+                      to the next year for gratuity calculation.
+                    </p>
+                  </section>
+                </>
+              ) : (
+                <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+                  Gratuity information is unavailable.
+                </div>
+              )}
             </div>
           )}
 

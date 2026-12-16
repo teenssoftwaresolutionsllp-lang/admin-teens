@@ -776,9 +776,10 @@ const getEmployeeStatusLabel = () => {
     { name: "Personal", icon: User },                         
     { name: "Current Employment", icon: Briefcase },          
     { name: "Previous Employment", icon: Briefcase },          
-    { name: "Education", icon: FileText },                    
+    { name: "Education", icon: FileText },  
+    { name: "Skills & Certification", icon: KeyRound },                  
     { name: "Statutory", icon: File },                         
-    { name: "Skills & Certification", icon: KeyRound },        
+            
     { name: "Bank & Identity", icon: CreditCard },             
     { name: "Address", icon: MapPin },                         
     { name: "Documentation", icon: FileText },                 
@@ -1148,7 +1149,7 @@ const getEmployeeStatusLabel = () => {
                 label="Annual CTC"
                 value={
                   employee.salary
-                    ? `₹${employee.salary.toLocaleString("en-IN")}`
+                    ? `₹${employee.salary.toLocaleString("en-IN")} LPA`
                     : "N/A"
                 }
               />
@@ -1210,155 +1211,168 @@ const getEmployeeStatusLabel = () => {
           )}
 
           {/* Previous Employment - Read Only */}
-          {activeTab === 2 && (
-            <div className="space-y-6">
-              <div>
-                <h2 className="text-lg font-bold text-slate-800">
-                  Previous Employment
-                </h2>
-                <p className="text-sm text-slate-500 mt-1">
-                  Previous company details and employment history.
-                </p>
+
+{/* Previous Employment - Read Only */}
+{activeTab === 2 && (
+  <div className="space-y-6">
+    <div>
+      <h2 className="text-lg font-bold text-slate-800">
+        Previous Employment
+      </h2>
+      <p className="text-sm text-slate-500 mt-1">
+        Previous company details and employment history.
+      </p>
+    </div>
+
+    {employee.experience_level?.toLowerCase() === "fresher" ? (
+      <div className="rounded-xl border border-slate-200 bg-slate-50 p-6 text-center">
+        <h3 className="text-base font-semibold text-slate-700">
+          Not Applicable
+        </h3>
+        <p className="mt-1 text-sm text-slate-500">
+          Previous employment is not applicable for Fresher employees.
+        </p>
+      </div>
+    ) : previousEmploymentRecords &&
+      previousEmploymentRecords.length > 0 ? (
+      <div className="space-y-4">
+        {previousEmploymentRecords.map((employment, index) => {
+          const companyName =
+            typeof employment.company_name === "string"
+              ? employment.company_name
+              : "";
+
+          const designation =
+            typeof employment.designation === "string"
+              ? employment.designation
+              : "";
+
+          const joiningDate =
+            typeof employment.employment_start_date === "string"
+              ? employment.employment_start_date
+              : null;
+
+          const lastWorkingDate =
+            typeof employment.employment_end_date === "string"
+              ? employment.employment_end_date
+              : null;
+
+          const totalExperience = formatEmploymentDuration(
+            joiningDate,
+            lastWorkingDate
+          );
+
+          const experienceLetter =
+            typeof employment.experience_letter_url === "string"
+              ? employment.experience_letter_url
+              : "";
+
+          const relievingLetter =
+            typeof employment.relieving_letter_url === "string"
+              ? employment.relieving_letter_url
+              : typeof employment.reliving_letter_url === "string"
+                ? employment.reliving_letter_url
+                : "";
+
+          return (
+            <div
+              key={String(employment.id || index)}
+              className="rounded-xl border border-slate-200 bg-white p-5"
+            >
+              <div className="flex items-center justify-between gap-3 mb-5">
+                <h3 className="font-semibold text-slate-800">
+                  Previous Employment {index + 1}
+                </h3>
+
+                <span className="text-xs font-medium px-3 py-1 rounded-full bg-slate-100 text-slate-600">
+                  Previous Company
+                </span>
               </div>
 
-              {previousEmploymentRecords &&
-              previousEmploymentRecords.length > 0 ? (
-                <div className="space-y-4">
-                  {previousEmploymentRecords.map((employment, index) => {
-                    const companyName =
-                      typeof employment.company_name === "string"
-                        ? employment.company_name
-                        : "";
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                <DetailTile
+                  label="Company Name"
+                  value={companyName || "N/A"}
+                />
 
-                    const designation =
-                      typeof employment.designation === "string"
-                        ? employment.designation
-                        : "";
+                <DetailTile
+                  label="Designation"
+                  value={designation || "N/A"}
+                />
 
-                    const joiningDate =
-                      typeof employment.employment_start_date === "string"
-                        ? employment.employment_start_date
-                        : null;
+                <DetailTile
+                  label="Date of Joining"
+                  value={joiningDate ? formatDate(joiningDate) : "N/A"}
+                />
 
-                    const lastWorkingDate =
-                      typeof employment.employment_end_date === "string"
-                        ? employment.employment_end_date
-                        : null;
+                <DetailTile
+                  label="Last Working Date"
+                  value={
+                    lastWorkingDate
+                      ? formatDate(lastWorkingDate)
+                      : "N/A"
+                  }
+                />
 
-                    const totalExperience = formatEmploymentDuration(
-                      joiningDate,
-                      lastWorkingDate
-                    );
+                <DetailTile
+                  label="Total Experience"
+                  value={totalExperience}
+                />
+              </div>
 
-                    const experienceLetter =
-                      typeof employment.experience_letter_url === "string"
-                        ? employment.experience_letter_url
-                        : "";
+              {(experienceLetter || relievingLetter) && (
+                <div className="mt-5 pt-4 border-t border-slate-100">
+                  <h4 className="text-sm font-semibold text-slate-700 mb-3">
+                    Employment Documents
+                  </h4>
 
-                    const relievingLetter =
-                      typeof employment.relieving_letter_url === "string"
-                        ? employment.relieving_letter_url
-                        : typeof employment.reliving_letter_url === "string"
-                          ? employment.reliving_letter_url
-                          : "";
-
-                    return (
-                      <div
-                        key={String(employment.id || index)}
-                        className="rounded-xl border border-slate-200 bg-white p-5"
+                  <div className="flex flex-wrap gap-3">
+                    {experienceLetter && (
+                      <a
+                        href={experienceLetter}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 text-sm font-medium text-blue-600 hover:bg-blue-50"
                       >
-                        <div className="flex items-center justify-between gap-3 mb-5">
-                          <h3 className="font-semibold text-slate-800">
-                            Previous Employment {index + 1}
-                          </h3>
+                        <FileText className="w-4 h-4" />
+                        Experience Letter
+                      </a>
+                    )}
 
-                          <span className="text-xs font-medium px-3 py-1 rounded-full bg-slate-100 text-slate-600">
-                            Previous Company
-                          </span>
-                        </div>
-
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-                          <DetailTile
-                            label="Company Name"
-                            value={companyName || "N/A"}
-                          />
-
-                          <DetailTile
-                            label="Designation"
-                            value={designation || "N/A"}
-                          />
-
-                          <DetailTile
-                            label="Date of Joining"
-                            value={joiningDate ? formatDate(joiningDate) : "N/A"}
-                          />
-
-                          <DetailTile
-                            label="Last Working Date"
-                            value={
-                              lastWorkingDate
-                                ? formatDate(lastWorkingDate)
-                                : "N/A"
-                            }
-                          />
-                          <DetailTile
-                            label="Total Experience"
-                            value={totalExperience}
-                          />
-                        </div>
-
-                        {(experienceLetter || relievingLetter) && (
-                          <div className="mt-5 pt-4 border-t border-slate-100">
-                            <h4 className="text-sm font-semibold text-slate-700 mb-3">
-                              Employment Documents
-                            </h4>
-
-                            <div className="flex flex-wrap gap-3">
-                              {experienceLetter && (
-                                <a
-                                  href={experienceLetter}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 text-sm font-medium text-blue-600 hover:bg-blue-50"
-                                >
-                                  <FileText className="w-4 h-4" />
-                                  Experience Letter
-                                </a>
-                              )}
-
-                              {relievingLetter && (
-                                <a
-                                  href={relievingLetter}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 text-sm font-medium text-blue-600 hover:bg-blue-50"
-                                >
-                                  <FileText className="w-4 h-4" />
-                                  Relieving Letter
-                                </a>
-                              )}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-10 text-center">
-                  <Briefcase className="w-10 h-10 mx-auto text-slate-400 mb-3" />
-
-                  <h3 className="font-semibold text-slate-700">
-                    No Previous Employment Records
-                  </h3>
-
-                  <p className="text-sm text-slate-500 mt-1">
-                    No previous company details have been added for this employee.
-                  </p>
+                    {relievingLetter && (
+                      <a
+                        href={relievingLetter}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 text-sm font-medium text-blue-600 hover:bg-blue-50"
+                      >
+                        <FileText className="w-4 h-4" />
+                        Relieving Letter
+                      </a>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
-          )}
+          );
+        })}
+      </div>
+    ) : (
+      <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-10 text-center">
+        <Briefcase className="w-10 h-10 mx-auto text-slate-400 mb-3" />
+
+        <h3 className="font-semibold text-slate-700">
+          No Previous Employment Records
+        </h3>
+
+        <p className="text-sm text-slate-500 mt-1">
+          No previous company details have been added for this employee.
+        </p>
+      </div>
+    )}
+  </div>
+)}
+
 
           {/* Education Details - Read Only */}
           {activeTab === 3 && (
@@ -1402,20 +1416,20 @@ const getEmployeeStatusLabel = () => {
 
                     const fields = [
                       { label: "Course", value: getValue(record.course) },
+                      // {
+                      //   label: "Specialization",
+                      //   value: getValue(record.specialization),
+                      // },
+                      { label: "Course", value: getValue(record.stream) },
                       {
-                        label: "Specialization",
-                        value: getValue(record.specialization),
-                      },
-                      { label: "Stream", value: getValue(record.stream) },
-                      {
-                        label: "Institution / College",
+                        label: "School/Board",
                         value: getValue(record.institution_name),
                       },
-                      { label: "Board", value: getValue(record.board) },
-                      {
-                        label: "University",
-                        value: getValue(record.university),
-                      },
+                      // { label: "Board", value: getValue(record.board) },
+                      // {
+                      //   label: "University",
+                      //   value: getValue(record.university),
+                      // },
                     ].filter((field) => field.value !== "");
 
                     return (
@@ -1514,7 +1528,7 @@ const getEmployeeStatusLabel = () => {
           )}
 
           {/* Statutory Eligibility */}
-          {activeTab === 4 && (
+          {/* {activeTab === 5 && (
             <div className="space-y-6">
               <div>
                 <h3 className="text-sm font-bold text-slate-900 mb-3 uppercase tracking-wider text-slate-400">
@@ -1565,10 +1579,10 @@ const getEmployeeStatusLabel = () => {
                 </div>
               </div>
             </div>
-          )}
+          )} */}
 
           {/* Skills & Certification */}
-          {activeTab === 5 && (
+          {activeTab === 4 && (
             <div className="space-y-6">
               <section className="rounded-xl border border-slate-200 bg-white p-5">
                 <h3 className="mb-4 text-sm font-bold uppercase tracking-wider text-slate-900">
@@ -1678,12 +1692,66 @@ const getEmployeeStatusLabel = () => {
             </div>
           )}
 
+          {activeTab === 5 && (
+            <div className="space-y-6">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 mb-3 uppercase tracking-wider text-slate-400">
+                  Statutory Eligibility
+                </h3>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <DetailTile
+                    label="ESI / Health Care Eligible"
+                    value={employee.esi_healthcare_eligible ? "Yes" : "No"}
+                  />
+
+                  {employee.esi_healthcare_eligible && (
+                    <DetailTile
+                      label="ESI Number"
+                      value={employee.esi_number}
+                    />
+                  )}
+
+                  <DetailTile
+                    label="P.F Eligible"
+                    value={employee.pf_eligible ? "Yes" : "No"}
+                  />
+
+                  {employee.pf_eligible && (
+                    <DetailTile
+                      label="UAN Number"
+                      value={employee.uan_number}
+                    />
+                  )}
+
+                  <DetailTile
+                    label="P.T Eligible"
+                    value={employee.pt_eligible ? "Yes" : "No"}
+                  />
+
+                  {employee.pt_eligible && (
+                    <DetailTile
+                      label="P.T Number"
+                      value={employee.pt_number}
+                    />
+                  )}
+
+                  <DetailTile
+                    label="T.D.S Eligible"
+                    value={employee.tds_eligible ? "Yes" : "No"}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+
           {/* Bank & Identity */}
           {activeTab === 6 && (
             <div className="space-y-6">
               <div>
                 <h3 className="text-sm font-bold text-slate-900 mb-3 uppercase tracking-wider text-slate-400">
-                  Financial Details
+                  Bank Details
                 </h3>
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                   <DetailTile
