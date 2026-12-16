@@ -42,7 +42,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
 
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [loadingNotifications, setLoadingNotifications] = useState(false);
+  const [loadingNotifications, setLoadingNotifications] = useState(true);
   const [notificationError, setNotificationError] = useState("");
   const [avatarUrl, setAvatarUrl] = useState(profile.avatar_url || "");
 
@@ -59,9 +59,11 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     if (pathname === "/manager/kanban") return "Kanban Desk";
     if (pathname === "/manager/messages") return "Messages";
     if (pathname === "/manager/calendar") return "Team Calendar";
+
     if (pathname === "/manager/attendance-timesheet") {
       return "Attendance & Timesheet";
     }
+
     if (pathname === "/manager/team") return "Team Members";
     if (pathname === "/manager/settings") return "Account Settings";
 
@@ -89,7 +91,6 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     }
 
     if (pathname === "/dashboard/approvals") return "Approvals Hub";
-
     if (pathname === "/dashboard/attendance") {
       return "Organization Attendance & Shifts";
     }
@@ -164,14 +165,8 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
           .substring(0, 2)
       : "U";
 
-  const getNotificationTitleColor = (
-    title: string,
-    type?: string
-  ) => {
-    if (type?.toLowerCase() === "announcement") {
-      return "text-red-700";
-    }
-
+  const getNotificationTitleColor = (title: string, type?: string) => {
+    if (type?.toLowerCase() === "announcement") return "text-red-700";
     if (/reject/i.test(title)) return "text-red-600";
     if (/approv/i.test(title)) return "text-green-600";
     if (/pending|submitted/i.test(title)) return "text-amber-600";
@@ -179,9 +174,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     return "text-slate-800";
   };
 
-  // ==========================================
   // PROFILE PHOTO SYNCHRONIZATION
-  // ==========================================
 
   useEffect(() => {
     const syncAvatar = () => {
@@ -233,67 +226,67 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     };
   }, [profile.avatar_url]);
 
-  // ==========================================
   // FETCH NOTIFICATIONS
-  // ==========================================
 
-  const fetchNotifications = useCallback(async () => {
-    setLoadingNotifications(true);
-    setNotificationError("");
+  const fetchNotifications = useCallback(async (): Promise<
+    NotificationItem[]
+  > => {
+    const response = await fetch("/api/notifications", {
+      method: "GET",
+      cache: "no-store",
+      credentials: "same-origin",
+      headers: {
+        Accept: "application/json",
+      },
+    });
 
-    try {
-      const response = await fetch("/api/notifications", {
-        method: "GET",
-        cache: "no-store",
-        credentials: "same-origin",
-        headers: {
-          Accept: "application/json",
-        },
+    const contentType = response.headers.get("content-type") || "";
+
+    if (!contentType.toLowerCase().includes("application/json")) {
+      const responseText = await response.text();
+
+      console.error("Notifications API returned unexpected content:", {
+        status: response.status,
+        url: response.url,
+        redirected: response.redirected,
+        contentType,
+        response: responseText.substring(0, 1000),
       });
 
-      const contentType = response.headers.get("content-type") || "";
+      throw new Error(`Notifications API error: HTTP ${response.status}.`);
+    }
 
-      if (!contentType.toLowerCase().includes("application/json")) {
-        const responseText = await response.text();
+    const data = await response.json();
 
-        console.error("Notifications API returned unexpected content:", {
-          status: response.status,
-          url: response.url,
-          redirected: response.redirected,
-          contentType,
-          response: responseText.substring(0, 1000),
-        });
-
-        throw new Error(
-          `Notifications API error: HTTP ${response.status}.`
-        );
-      }
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(
-          data.error ||
-            data.message ||
-            `Failed to load notifications. Status: ${response.status}`
-        );
-      }
-
-      const items = Array.isArray(data.notifications)
-        ? data.notifications
-        : [];
-
-      setNotifications(
-        items.map((item: NotificationItem) => ({
-          id: item.id,
-          title: item.title || "Notification",
-          message: item.message || "",
-          type: item.type || "general",
-          time: item.time,
-          created_at: item.created_at,
-          read: Boolean(item.read),
-        }))
+    if (!response.ok) {
+      throw new Error(
+        data.error ||
+          data.message ||
+          `Failed to load notifications. Status: ${response.status}`
       );
+    }
+
+    const items: NotificationItem[] = Array.isArray(data.notifications)
+      ? data.notifications
+      : [];
+
+    return items.map((item) => ({
+      id: item.id,
+      title: item.title || "Notification",
+      message: item.message || "",
+      type: item.type || "general",
+      time: item.time,
+      created_at: item.created_at,
+      read: Boolean(item.read),
+    }));
+  }, []);
+
+  const refreshNotifications = useCallback(async () => {
+    setLoadingNotifications(true);
+
+    try {
+      setNotifications(await fetchNotifications());
+      setNotificationError("");
     } catch (error) {
       console.error("Failed to fetch notifications:", error);
 
@@ -305,24 +298,48 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     } finally {
       setLoadingNotifications(false);
     }
-  }, []);
+  }, [fetchNotifications]);
 
-  // ==========================================
   // AUTOMATIC NOTIFICATION REFRESH
-  // ==========================================
 
   useEffect(() => {
-    void fetchNotifications();
+    let cancelled = false;
+
+    const loadInitialNotifications = async () => {
+      try {
+        const items = await fetchNotifications();
+
+        if (!cancelled) {
+          setNotifications(items);
+          setNotificationError("");
+        }
+      } catch (error) {
+        if (!cancelled) {
+          console.error("Failed to fetch notifications:", error);
+          setNotificationError(
+            error instanceof Error
+              ? error.message
+              : "Unable to load notifications."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingNotifications(false);
+        }
+      }
+    };
+
+    void loadInitialNotifications();
 
     const refreshWhenVisible = () => {
       if (document.visibilityState === "visible") {
-        void fetchNotifications();
+        void refreshNotifications();
       }
     };
 
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === "visible") {
-        void fetchNotifications();
+        void refreshNotifications();
       }
     }, 60_000);
 
@@ -330,15 +347,14 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     document.addEventListener("visibilitychange", refreshWhenVisible);
 
     return () => {
+      cancelled = true;
       window.clearInterval(intervalId);
       window.removeEventListener("focus", refreshWhenVisible);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
-  }, [fetchNotifications]);
+  }, [fetchNotifications, refreshNotifications]);
 
-  // ==========================================
   // CLOSE NOTIFICATION POPUP
-  // ==========================================
 
   useEffect(() => {
     const handleOutsideClick = (event: MouseEvent) => {
@@ -371,13 +387,11 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     setNotificationsOpen(nextOpen);
 
     if (nextOpen) {
-      void fetchNotifications();
+      void refreshNotifications();
     }
   };
 
-  // ==========================================
   // MARK SINGLE NOTIFICATION AS READ
-  // ==========================================
 
   const markNotificationAsRead = async (
     notificationId: number | string
@@ -416,9 +430,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     }
   };
 
-  // ==========================================
   // NOTIFICATION CATEGORY COLORS
-  // ==========================================
 
   const getNotificationCategoryStyle = (type?: string) => {
     const category = (type || "").toLowerCase();
@@ -439,9 +451,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     return "bg-indigo-100 text-indigo-600";
   };
 
-  // ==========================================
   // MARK ALL NOTIFICATIONS AS READ
-  // ==========================================
 
   const markAllAsRead = async () => {
     try {
@@ -469,9 +479,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     }
   };
 
-  // ==========================================
   // NOTIFICATION TIME
-  // ==========================================
 
   const formatNotificationTime = (notification: NotificationItem) => {
     const value = notification.time || notification.created_at;
@@ -492,15 +500,10 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
 
   const badge = getRoleBadge(profile.role);
 
-  // ==========================================
   // HEADER UI
-  // ==========================================
 
   return (
     <header className="sticky top-0 z-30 flex h-16 w-full min-w-0 flex-shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 sm:px-5 lg:px-6">
-
-      {/* PAGE TITLE AND MOBILE MENU */}
-
       <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
         <button
           type="button"
@@ -518,12 +521,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
         </h1>
       </div>
 
-      {/* NOTIFICATIONS AND PROFILE */}
-
       <div className="flex flex-shrink-0 items-center gap-2 sm:gap-4">
-
-        {/* NOTIFICATIONS */}
-
         <div className="relative" ref={notificationRef}>
           <button
             type="button"
@@ -541,19 +539,13 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
             )}
           </button>
 
-          {/* NOTIFICATION POPUP */}
-
           {notificationsOpen && (
             <div className="fixed left-3 right-3 top-[72px] z-[100] flex max-h-[min(75dvh,600px)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl sm:absolute sm:left-auto sm:right-0 sm:top-12 sm:w-[380px]">
-
-              {/* POPUP HEADER */}
-
               <div className="flex flex-shrink-0 items-center justify-between border-b border-slate-100 px-3 py-3 sm:px-4">
                 <div className="min-w-0">
                   <h2 className="text-sm font-bold text-slate-900">
                     Notifications
                   </h2>
-
                   <p className="mt-0.5 text-xs text-slate-500">
                     {unreadCount} unread
                   </p>
@@ -564,7 +556,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                     type="button"
                     title="Refresh notifications"
                     aria-label="Refresh notifications"
-                    onClick={() => void fetchNotifications()}
+                    onClick={() => void refreshNotifications()}
                     disabled={loadingNotifications}
                     className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-indigo-600 disabled:opacity-50"
                   >
@@ -598,10 +590,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                 </div>
               </div>
 
-              {/* NOTIFICATION LIST */}
-
               <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-
                 {loadingNotifications && notifications.length === 0 ? (
                   <div className="flex items-center justify-center gap-2 px-4 py-8 text-sm text-slate-500">
                     <RefreshCw className="h-4 w-4 animate-spin" />
@@ -610,18 +599,15 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                 ) : notificationError && notifications.length === 0 ? (
                   <div className="px-4 py-6 text-center">
                     <AlertCircle className="mx-auto mb-2 h-7 w-7 text-amber-500" />
-
                     <p className="text-sm font-medium text-slate-700">
                       Unable to load notifications
                     </p>
-
                     <p className="mt-1 break-words text-xs text-slate-500">
                       {notificationError}
                     </p>
-
                     <button
                       type="button"
-                      onClick={() => void fetchNotifications()}
+                      onClick={() => void refreshNotifications()}
                       className="mt-3 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
                     >
                       Try again
@@ -630,15 +616,12 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                 ) : notifications.length === 0 ? (
                   <div className="px-4 py-10 text-center">
                     <BellRing className="mx-auto mb-2 h-8 w-8 text-slate-300" />
-
                     <p className="text-sm font-semibold text-slate-700">
                       No notifications yet
                     </p>
-
                     <p className="mt-1 text-xs text-slate-500">
                       HR leave and attendance request updates will appear here.
                     </p>
-
                     {notificationError && (
                       <p className="mt-2 break-words text-xs text-amber-600">
                         {notificationError}
@@ -654,7 +637,6 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                       }`}
                     >
                       <div className="flex items-start gap-2 sm:gap-3">
-
                         <div
                           className={`mt-0.5 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full ${getNotificationCategoryStyle(
                             notification.type
@@ -708,7 +690,6 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                               className="mt-1.5 h-2 w-2 rounded-full bg-indigo-600"
                               title="Unread"
                             />
-
                             <button
                               type="button"
                               title="Mark as read"
@@ -728,8 +709,6 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                 )}
               </div>
 
-              {/* POPUP FOOTER */}
-
               <div className="flex-shrink-0 border-t border-slate-100 bg-slate-50 px-4 py-2">
                 <p className="text-center text-[11px] text-slate-500">
                   Teens Software Portal
@@ -739,12 +718,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
           )}
         </div>
 
-        {/* USER PROFILE */}
-
         <div className="flex min-w-0 items-center gap-2 border-l border-slate-200 pl-2 sm:gap-3 sm:pl-4 lg:pl-5">
-
-          {/* USERNAME AND ROLE */}
-
           <div className="hidden min-w-0 text-right sm:block">
             <p className="mb-1 max-w-[150px] truncate text-xs font-semibold leading-none text-slate-900 lg:text-sm">
               {profile.full_name || profile.email}
@@ -756,8 +730,6 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
               {badge.label}
             </span>
           </div>
-
-          {/* PROFILE PHOTO */}
 
           <Link
             href={
