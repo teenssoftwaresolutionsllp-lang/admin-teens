@@ -69,70 +69,6 @@ const ID_DOCUMENT_TYPES = [
 ];
 
 // ======================================================
-// HR INFORMATIONAL NOTIFICATION
-// ======================================================
-
-async function notifyHRAboutCertification(
-  employeeId: string,
-  documentName: string
-) {
-  try {
-    const admin = await createAdminClient();
-
-    const { data: hrProfiles, error: hrError } = await admin
-      .from('profiles')
-      .select('id')
-      .eq('role', 'hr');
-
-    if (hrError) {
-      console.error(
-        'Failed to fetch HR profiles for certification notification:',
-        hrError
-      );
-      return;
-    }
-
-    if (!hrProfiles?.length) {
-      console.log(
-        'No HR profiles found for certification notification.'
-      );
-      return;
-    }
-
-    const notifications = hrProfiles.map((hr) => ({
-      recipient_user_id: hr.id,
-      employee_id: employeeId,
-      title: 'Professional Certification Uploaded',
-      message: `An employee uploaded a Professional Certification: ${documentName}.`,
-      type: 'document_upload',
-      is_read: false,
-    }));
-
-    const { error: notificationError } = await admin
-      .from('notifications')
-      .insert(notifications);
-
-    if (notificationError) {
-      console.error(
-        'Professional Certification notification failed:',
-        notificationError
-      );
-      return;
-    }
-
-    console.log(
-      'Professional Certification notifications sent to HR.'
-    );
-  } catch (error) {
-    // Notification failure must not undo a successful upload.
-    console.error(
-      'Professional Certification notification error:',
-      error
-    );
-  }
-}
-
-// ======================================================
 // EXTRACT AADHAAR NUMBER
 // ======================================================
 
@@ -1854,17 +1790,6 @@ export async function POST(request: Request) {
       }
 
       // ==================================================
-      // HR INFORMATIONAL NOTIFICATION
-      // ==================================================
-
-      if (isProfessionalCertification) {
-        await notifyHRAboutCertification(
-          employee_id,
-          document_name.trim()
-        );
-      }
-
-      // ==================================================
       // REVALIDATE
       // ==================================================
 
@@ -1983,17 +1908,6 @@ export async function POST(request: Request) {
             `File uploaded but document record could not be saved: ${insertError.message}`,
         },
         { status: 500 }
-      );
-    }
-
-    // ==================================================
-    // HR INFORMATIONAL NOTIFICATION
-    // ==================================================
-
-    if (isProfessionalCertification) {
-      await notifyHRAboutCertification(
-        employee_id,
-        document_name.trim()
       );
     }
 

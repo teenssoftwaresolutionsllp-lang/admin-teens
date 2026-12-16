@@ -13,9 +13,10 @@ import {
   AlertCircle,
   Megaphone,
   UserRound,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Profile } from "@/lib/types";
+import type { Profile } from "@/lib/types";
 
 interface HeaderProps {
   profile: Profile;
@@ -52,7 +53,6 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
   ).length;
 
   const getPageTitle = () => {
-    // Reporting Manager pages
     if (pathname === "/manager") return "Reporting Manager Dashboard";
     if (pathname === "/manager/projects") return "My Projects";
     if (pathname === "/manager/tasks") return "My Tasks";
@@ -65,7 +65,6 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     if (pathname === "/manager/team") return "Team Members";
     if (pathname === "/manager/settings") return "Account Settings";
 
-    // CEO / HR pages
     if (pathname === "/dashboard") {
       return profile.role === "ceo"
         ? "Executive CEO Overview"
@@ -111,15 +110,9 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
       return "Company Events & Announcements - Holiday Calendars";
     }
 
-    // Employee pages
     if (pathname === "/portal/profile") return "My Employee Profile";
-
-    if (pathname === "/portal/attendance") {
-      return "Attendance";
-    }
-
+    if (pathname === "/portal/attendance") return "Attendance";
     if (pathname === "/portal/timesheet") return "My Timesheet";
-
     if (pathname === "/portal/team-report") return "My Team Report";
 
     if (pathname === "/portal/leaves") {
@@ -179,22 +172,17 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
       return "text-red-700";
     }
 
-    if (/reject/i.test(title)) {
-      return "text-red-600";
-    }
-
-    if (/approv/i.test(title)) {
-      return "text-green-600";
-    }
-
-    if (/pending|submitted/i.test(title)) {
-      return "text-amber-600";
-    }
+    if (/reject/i.test(title)) return "text-red-600";
+    if (/approv/i.test(title)) return "text-green-600";
+    if (/pending|submitted/i.test(title)) return "text-amber-600";
 
     return "text-slate-800";
   };
 
-  // Synchronize the profile photo.
+  // ==========================================
+  // PROFILE PHOTO SYNCHRONIZATION
+  // ==========================================
+
   useEffect(() => {
     const syncAvatar = () => {
       try {
@@ -245,7 +233,10 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     };
   }, [profile.avatar_url]);
 
-  // Fetch notifications from the API.
+  // ==========================================
+  // FETCH NOTIFICATIONS
+  // ==========================================
+
   const fetchNotifications = useCallback(async () => {
     setLoadingNotifications(true);
     setNotificationError("");
@@ -265,7 +256,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
       if (!contentType.toLowerCase().includes("application/json")) {
         const responseText = await response.text();
 
-        console.error("Notifications API returned HTML or another format:", {
+        console.error("Notifications API returned unexpected content:", {
           status: response.status,
           url: response.url,
           redirected: response.redirected,
@@ -274,7 +265,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
         });
 
         throw new Error(
-          `Notifications API error: HTTP ${response.status}. URL: ${response.url}. Check the browser console for the response.`
+          `Notifications API error: HTTP ${response.status}.`
         );
       }
 
@@ -316,10 +307,12 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     }
   }, []);
 
-  // Refresh periodically and whenever the user returns to this tab.
-  // Realtime notification updates.
+  // ==========================================
+  // AUTOMATIC NOTIFICATION REFRESH
+  // ==========================================
+
   useEffect(() => {
-  const supabase = createSupabaseBrowserClient();
+    void fetchNotifications();
 
   const initialFetch = window.setTimeout(() => {
     void fetchNotifications();
@@ -359,7 +352,10 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
   };
   }, [fetchNotifications]);
 
-  // Close notifications when clicking outside the popup.
+  // ==========================================
+  // CLOSE NOTIFICATION POPUP
+  // ==========================================
+
   useEffect(() => {
     const handleOutsideClick = (event: MouseEvent) => {
       if (
@@ -370,21 +366,34 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
       }
     };
 
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setNotificationsOpen(false);
+      }
+    };
+
     document.addEventListener("mousedown", handleOutsideClick);
+    document.addEventListener("keydown", handleEscape);
 
     return () => {
       document.removeEventListener("mousedown", handleOutsideClick);
+      document.removeEventListener("keydown", handleEscape);
     };
   }, []);
 
   const toggleNotifications = () => {
     const nextOpen = !notificationsOpen;
+
     setNotificationsOpen(nextOpen);
 
     if (nextOpen) {
       void fetchNotifications();
     }
   };
+
+  // ==========================================
+  // MARK SINGLE NOTIFICATION AS READ
+  // ==========================================
 
   const markNotificationAsRead = async (
     notificationId: number | string
@@ -414,6 +423,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
       );
     } catch (error) {
       console.error("Mark notification as read failed:", error);
+
       setNotificationError(
         error instanceof Error
           ? error.message
@@ -421,6 +431,10 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
       );
     }
   };
+
+  // ==========================================
+  // NOTIFICATION CATEGORY COLORS
+  // ==========================================
 
   const getNotificationCategoryStyle = (type?: string) => {
     const category = (type || "").toLowerCase();
@@ -440,6 +454,10 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
 
     return "bg-indigo-100 text-indigo-600";
   };
+
+  // ==========================================
+  // MARK ALL NOTIFICATIONS AS READ
+  // ==========================================
 
   const markAllAsRead = async () => {
     try {
@@ -467,6 +485,10 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     }
   };
 
+  // ==========================================
+  // NOTIFICATION TIME
+  // ==========================================
+
   const formatNotificationTime = (notification: NotificationItem) => {
     const value = notification.time || notification.created_at;
 
@@ -486,34 +508,45 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
 
   const badge = getRoleBadge(profile.role);
 
+  // ==========================================
+  // HEADER UI
+  // ==========================================
+
   return (
-    <header className="relative sticky top-0 z-30 flex h-auto flex-shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:h-16 sm:px-6 sm:py-0">
-      {/* Page title and mobile menu */}
-      <div className="flex min-w-0 items-center gap-3">
+    <header className="sticky top-0 z-30 flex h-16 w-full min-w-0 flex-shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 sm:px-5 lg:px-6">
+
+      {/* PAGE TITLE AND MOBILE MENU */}
+
+      <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
         <button
           type="button"
-          aria-label="Toggle navigation menu"
-          onClick={onMenuClick}
+          aria-label="Open navigation menu"
           aria-controls="app-sidebar"
-          className="inline-flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-slate-700 transition hover:bg-slate-100 md:hidden"
+          aria-expanded={false}
+          onClick={onMenuClick}
+          className="inline-flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 transition hover:bg-slate-100 md:hidden"
         >
-          <Menu className="h-4 w-4" />
+          <Menu className="h-5 w-5" />
         </button>
 
-        <h1 className="truncate text-base font-bold leading-tight tracking-tight text-slate-900 sm:text-xl">
+        <h1 className="min-w-0 truncate text-sm font-bold leading-tight tracking-tight text-slate-900 sm:text-lg lg:text-xl">
           {getPageTitle()}
         </h1>
       </div>
 
-      {/* Notifications and profile */}
-      <div className="flex flex-shrink-0 items-center gap-3 sm:gap-5">
+      {/* NOTIFICATIONS AND PROFILE */}
+
+      <div className="flex flex-shrink-0 items-center gap-2 sm:gap-4">
+
+        {/* NOTIFICATIONS */}
+
         <div className="relative" ref={notificationRef}>
           <button
             type="button"
             aria-label="Open notifications"
             aria-expanded={notificationsOpen}
             onClick={toggleNotifications}
-            className="relative flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 hover:text-indigo-600"
+            className="relative flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 hover:text-indigo-600 sm:h-10 sm:w-10"
           >
             <Bell className="h-5 w-5" />
 
@@ -524,22 +557,29 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
             )}
           </button>
 
+          {/* NOTIFICATION POPUP */}
+
           {notificationsOpen && (
-            <div className="absolute right-0 top-12 z-50 w-[min(360px,calc(100vw-24px))] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
-              <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
-                <div>
+            <div className="fixed left-3 right-3 top-[72px] z-[100] flex max-h-[min(75dvh,600px)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl sm:absolute sm:left-auto sm:right-0 sm:top-12 sm:w-[380px]">
+
+              {/* POPUP HEADER */}
+
+              <div className="flex flex-shrink-0 items-center justify-between border-b border-slate-100 px-3 py-3 sm:px-4">
+                <div className="min-w-0">
                   <h2 className="text-sm font-bold text-slate-900">
                     Notifications
                   </h2>
+
                   <p className="mt-0.5 text-xs text-slate-500">
                     {unreadCount} unread
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1">
                   <button
                     type="button"
                     title="Refresh notifications"
+                    aria-label="Refresh notifications"
                     onClick={() => void fetchNotifications()}
                     disabled={loadingNotifications}
                     className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-indigo-600 disabled:opacity-50"
@@ -555,16 +595,29 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                     <button
                       type="button"
                       title="Mark all as read"
+                      aria-label="Mark all notifications as read"
                       onClick={markAllAsRead}
                       className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-indigo-600"
                     >
                       <CheckCheck className="h-4 w-4" />
                     </button>
                   )}
+
+                  <button
+                    type="button"
+                    aria-label="Close notifications"
+                    onClick={() => setNotificationsOpen(false)}
+                    className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-red-600"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
                 </div>
               </div>
 
-              <div className="max-h-[360px] overflow-y-auto">
+              {/* NOTIFICATION LIST */}
+
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+
                 {loadingNotifications && notifications.length === 0 ? (
                   <div className="flex items-center justify-center gap-2 px-4 py-8 text-sm text-slate-500">
                     <RefreshCw className="h-4 w-4 animate-spin" />
@@ -573,12 +626,15 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                 ) : notificationError && notifications.length === 0 ? (
                   <div className="px-4 py-6 text-center">
                     <AlertCircle className="mx-auto mb-2 h-7 w-7 text-amber-500" />
+
                     <p className="text-sm font-medium text-slate-700">
                       Unable to load notifications
                     </p>
+
                     <p className="mt-1 break-words text-xs text-slate-500">
                       {notificationError}
                     </p>
+
                     <button
                       type="button"
                       onClick={() => void fetchNotifications()}
@@ -590,12 +646,15 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                 ) : notifications.length === 0 ? (
                   <div className="px-4 py-10 text-center">
                     <BellRing className="mx-auto mb-2 h-8 w-8 text-slate-300" />
+
                     <p className="text-sm font-semibold text-slate-700">
                       No notifications yet
                     </p>
+
                     <p className="mt-1 text-xs text-slate-500">
                       HR leave and attendance request updates will appear here.
                     </p>
+
                     {notificationError && (
                       <p className="mt-2 break-words text-xs text-amber-600">
                         {notificationError}
@@ -606,11 +665,12 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                   notifications.map((notification) => (
                     <div
                       key={notification.id}
-                      className={`border-b border-slate-100 px-4 py-3 last:border-b-0 ${
+                      className={`border-b border-slate-100 px-3 py-3 last:border-b-0 sm:px-4 ${
                         notification.read ? "bg-white" : "bg-indigo-50/60"
                       }`}
                     >
-                      <div className="flex items-start gap-3">
+                      <div className="flex items-start gap-2 sm:gap-3">
+
                         <div
                           className={`mt-0.5 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full ${getNotificationCategoryStyle(
                             notification.type
@@ -629,7 +689,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                             <Link
                               href="/portal#company-events"
                               onClick={() => setNotificationsOpen(false)}
-                              className={`text-sm font-semibold hover:underline ${getNotificationTitleColor(
+                              className={`break-words text-sm font-semibold hover:underline ${getNotificationTitleColor(
                                 notification.title,
                                 notification.type
                               )}`}
@@ -638,7 +698,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                             </Link>
                           ) : (
                             <p
-                              className={`text-sm font-semibold ${getNotificationTitleColor(
+                              className={`break-words text-sm font-semibold ${getNotificationTitleColor(
                                 notification.title,
                                 notification.type
                               )}`}
@@ -659,11 +719,12 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                         </div>
 
                         {!notification.read && (
-                          <div className="flex flex-shrink-0 items-center gap-2">
+                          <div className="flex flex-shrink-0 items-center gap-1">
                             <span
                               className="mt-1.5 h-2 w-2 rounded-full bg-indigo-600"
                               title="Unread"
                             />
+
                             <button
                               type="button"
                               title="Mark as read"
@@ -683,7 +744,9 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                 )}
               </div>
 
-              <div className="border-t border-slate-100 bg-slate-50 px-4 py-2">
+              {/* POPUP FOOTER */}
+
+              <div className="flex-shrink-0 border-t border-slate-100 bg-slate-50 px-4 py-2">
                 <p className="text-center text-[11px] text-slate-500">
                   Teens Software Portal
                 </p>
@@ -692,19 +755,25 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
           )}
         </div>
 
-        {/* User profile */}
-        <div className="flex items-center gap-3 border-l border-slate-200 pl-3 sm:pl-5">
-          <div className="hidden text-right md:block">
-            <p className="mb-1 text-sm font-semibold leading-none text-slate-900">
+        {/* USER PROFILE */}
+
+        <div className="flex min-w-0 items-center gap-2 border-l border-slate-200 pl-2 sm:gap-3 sm:pl-4 lg:pl-5">
+
+          {/* USERNAME AND ROLE */}
+
+          <div className="hidden min-w-0 text-right sm:block">
+            <p className="mb-1 max-w-[150px] truncate text-xs font-semibold leading-none text-slate-900 lg:text-sm">
               {profile.full_name || profile.email}
             </p>
 
             <span
-              className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-medium ${badge.color}`}
+              className={`inline-block max-w-[150px] truncate rounded-full px-2 py-0.5 text-[10px] font-medium sm:text-[11px] ${badge.color}`}
             >
               {badge.label}
             </span>
           </div>
+
+          {/* PROFILE PHOTO */}
 
           <Link
             href={
@@ -713,6 +782,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                 : "/dashboard"
             }
             title="View profile"
+            aria-label="View profile"
             className="flex-shrink-0 rounded-full outline-none ring-indigo-500 focus-visible:ring-2"
           >
             {avatarUrl ? (
@@ -722,10 +792,10 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                 width={40}
                 height={40}
                 onError={() => setAvatarUrl("")}
-                className="h-9 w-9 rounded-full border border-slate-200 object-cover shadow-sm"
+                className="h-9 w-9 rounded-full border border-slate-200 object-cover shadow-sm sm:h-10 sm:w-10"
               />
             ) : (
-              <div className="flex h-9 w-9 items-center justify-center rounded-full border border-indigo-200 bg-indigo-100 text-xs font-bold text-indigo-700 shadow-sm">
+              <div className="flex h-9 w-9 items-center justify-center rounded-full border border-indigo-200 bg-indigo-100 text-xs font-bold text-indigo-700 shadow-sm sm:h-10 sm:w-10">
                 {profile.full_name || profile.email ? (
                   getInitials(profile.full_name || profile.email)
                 ) : (

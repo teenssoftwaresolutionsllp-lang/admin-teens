@@ -123,6 +123,19 @@ const DIRECT_UPDATE_FIELDS = [
   "educational_details",
 ];
 
+const DB_FIELD_ALIASES: Record<string, string> = {
+  communication_address: "temporary_address",
+  communication_city: "temporary_city",
+  communication_state: "temporary_state",
+  communication_pincode: "temporary_pincode",
+  emergency_contact_2_name: "emergency_contact_name_2",
+  emergency_contact_2_phone: "emergency_contact_phone_2",
+  emergency_contact_2_relation: "emergency_contact_relation_2",
+  emergency_contact_3_name: "emergency_contact_name_3",
+  emergency_contact_3_phone: "emergency_contact_phone_3",
+  emergency_contact_3_relation: "emergency_contact_relation_3",
+};
+
 // ======================================================
 // DATE VALIDATION
 // ======================================================
@@ -251,13 +264,6 @@ export async function POST(request: Request) {
       certificationDocumentId,
     } = body;
 
-    console.log("[PROFILE CHANGE REQUEST]", {
-      employeeId,
-      requestedChanges,
-      sensitiveDocumentIds,
-      certificationDocumentId,
-    });
-
     // --------------------------------------------------
     // VALIDATE REQUEST BODY
     // --------------------------------------------------
@@ -363,6 +369,38 @@ export async function POST(request: Request) {
       }
 
       const value = requestedChanges[field];
+
+      if (
+        ["first_name", "last_name"].includes(field) &&
+        (typeof value !== "string" || !value.trim())
+      ) {
+        return NextResponse.json(
+          {
+            error: `${field.replaceAll("_", " ")} cannot be empty.`,
+          },
+          { status: 400 },
+        );
+      }
+
+      if (field === "date_of_birth") {
+        if (value !== null && value !== "") {
+          if (
+            typeof value !== "string" ||
+            !isValidDateOnly(value.trim())
+          ) {
+            return NextResponse.json(
+              { error: "Date of birth must be a valid date." },
+              { status: 400 },
+            );
+          }
+
+          requestedChanges[field] = value.trim();
+        } else {
+          requestedChanges[field] = null;
+        }
+
+        continue;
+      }
 
       if (
         value !== null &&
@@ -566,9 +604,6 @@ export async function POST(request: Request) {
     const hasApprovalChanges =
       Object.keys(approvalChanges).length > 0;
 
-    console.log("DIRECT CHANGES:", directChanges);
-    console.log("APPROVAL CHANGES:", approvalChanges);
-
     // --------------------------------------------------
     // PREPARE SENSITIVE DOCUMENTS
     // --------------------------------------------------
@@ -584,10 +619,16 @@ export async function POST(request: Request) {
     ) as [string, string][];
 
     const normalizedDocuments = documentEntries.map(
-      ([documentType, documentId]) => ({
-        documentType: documentType.trim().toLowerCase(),
-        documentId: String(documentId ?? "").trim(),
-      }),
+      ([documentType, documentId]) => {
+        const normalizedType = documentType.trim().toLowerCase();
+        return {
+          documentType:
+            normalizedType === "aadhaar card"
+              ? "aadhar card"
+              : normalizedType,
+          documentId: String(documentId ?? "").trim(),
+        };
+      },
     );
 
     if (
@@ -598,6 +639,51 @@ export async function POST(request: Request) {
         {
           error:
             "Upload the supporting identity or bank document before submitting these sensitive profile changes.",
+        },
+        { status: 400 },
+      );
+    }
+
+    const requiredDocumentTypes = new Set<string>();
+
+    for (const field of Object.keys(approvalChanges)) {
+      if (
+        ["bank_name", "bank_account_number", "ifsc_code"].includes(
+          field,
+        )
+      ) {
+        requiredDocumentTypes.add("bank passbook");
+      } else if (field === "pan_number") {
+        requiredDocumentTypes.add("pan card");
+      } else if (
+        field === "aadhar_number" ||
+        field === "aadhaar_number"
+      ) {
+        requiredDocumentTypes.add("aadhar card");
+      } else if (field === "passport_number") {
+        requiredDocumentTypes.add("passport");
+      }
+    }
+
+    const uploadedDocumentTypes = new Set(
+      normalizedDocuments.map(({ documentType }) => documentType),
+    );
+    const missingDocumentType = Array.from(requiredDocumentTypes).find(
+      (documentType) => !uploadedDocumentTypes.has(documentType),
+    );
+
+    if (missingDocumentType) {
+      const labels: Record<string, string> = {
+        "bank passbook": "Bank Passbook",
+        "pan card": "PAN Card",
+        "aadhar card": "Aadhaar/Aadhar Card",
+        passport: "Passport",
+      };
+
+      return NextResponse.json(
+        {
+          error:
+            `Upload the ${labels[missingDocumentType]} supporting document before submitting these sensitive profile changes.`,
         },
         { status: 400 },
       );
@@ -641,7 +727,11 @@ export async function POST(request: Request) {
       .maybeSingle();
 
     if (employeeError) {
-      throw employeeError;
+      throw new Error(
+        typeof employeeError.message === "string"
+          ? employeeError.message
+          : "Unable to verify the employee account.",
+      );
     }
 
     if (!employee) {
@@ -674,9 +764,14 @@ export async function POST(request: Request) {
       if (
         !document ||
         String(document.employee_id) !== String(employeeId) ||
-        String(document.document_type ?? "")
-          .trim()
-          .toLowerCase() !== item.documentType
+        (() => {
+          const savedType = String(document.document_type ?? "")
+            .trim()
+            .toLowerCase();
+          const normalizedSavedType =
+            savedType === "aadhaar card" ? "aadhar card" : savedType;
+          return normalizedSavedType !== item.documentType;
+        })()
       ) {
         return NextResponse.json(
           {
@@ -774,12 +869,19 @@ export async function POST(request: Request) {
     let updatedEmployee: Record<string, unknown> | null = null;
 
     if (hasDirectChanges) {
+      const databaseDirectChanges = Object.fromEntries(
+        Object.entries(directChanges).map(([field, value]) => [
+          DB_FIELD_ALIASES[field] ?? field,
+          value,
+        ]),
+      );
+
       const {
         data,
         error: updateError,
       } = await admin
         .from("employees")
-        .update(directChanges)
+        .update(databaseDirectChanges)
         .eq("id", employeeId)
         .select(`
           id,
@@ -794,19 +896,19 @@ export async function POST(request: Request) {
           permanent_city,
           permanent_state,
           permanent_pincode,
-          communication_address,
-          communication_city,
-          communication_state,
-          communication_pincode,
+          temporary_address,
+          temporary_city,
+          temporary_state,
+          temporary_pincode,
           emergency_contact_name,
           emergency_contact_phone,
           emergency_contact_relation,
-          emergency_contact_2_name,
-          emergency_contact_2_phone,
-          emergency_contact_2_relation,
-          emergency_contact_3_name,
-          emergency_contact_3_phone,
-          emergency_contact_3_relation,
+          emergency_contact_name_2,
+          emergency_contact_phone_2,
+          emergency_contact_relation_2,
+          emergency_contact_name_3,
+          emergency_contact_phone_3,
+          emergency_contact_relation_3,
           educational_details,
           professional_certification_name,
           professional_certification_organization,
@@ -958,100 +1060,63 @@ export async function POST(request: Request) {
     const directUpdateText =
       directUpdateLabels.join(", ");
 
-    // --------------------------------------------------
-    // SEND NOTIFICATION TO HR
-    // --------------------------------------------------
+    // Only changes waiting for HR approval should generate an HR notification.
+    let notificationWarning: string | null = null;
 
-    try {
-      const {
-        data: hrProfiles,
-        error: hrProfilesError,
-      } = await admin
-        .from("profiles")
-        .select("id, role")
-        .eq("role", "hr");
-
-      if (hrProfilesError) {
-        throw new Error(hrProfilesError.message);
-      }
-
-      if (!hrProfiles || hrProfiles.length === 0) {
-        console.warn(
-          "No HR profiles found. Notification was not created.",
-        );
-      } else {
-        const employeeName = [
-          employee.first_name,
-          employee.last_name,
-        ]
-          .filter(Boolean)
-          .join(" ");
-
-        let notificationTitle = "";
-        let notificationMessage = "";
-
-        if (hasDirectChanges && hasApprovalChanges) {
-          notificationTitle =
-            "Employee Profile Details Updated";
-
-          notificationMessage =
-            `${employeeName} updated ${directUpdateText}. ` +
-            `Other profile changes are waiting for HR approval. ` +
-            `Request ID: ${newRequest?.id}`;
-        } else if (hasDirectChanges) {
-          notificationTitle =
-            "Employee Profile Details Updated";
-
-          notificationMessage =
-            `${employeeName} updated ${directUpdateText}. ` +
-            "No HR approval is required.";
-        } else {
-          notificationTitle =
-            "New Profile Change Request";
-
-          notificationMessage =
-            `${employeeName} submitted a profile change request. ` +
-            `Request ID: ${newRequest?.id}`;
-        }
-
-        const notificationRows = hrProfiles.map(
-          (hrProfile) => ({
-            recipient_user_id: hrProfile.id,
-            employee_id: employeeId,
-            title: notificationTitle,
-            message: notificationMessage,
-            type: "profile_request",
-            is_read: false,
-          }),
-        );
-
+    if (hasApprovalChanges && newRequest) {
+      try {
         const {
-          data: insertedNotifications,
-          error: notificationError,
+          data: hrProfiles,
+          error: hrProfilesError,
         } = await admin
-          .from("notifications")
-          .insert(notificationRows)
-          .select(
-            "id, recipient_user_id, title, type",
-          );
+          .from("profiles")
+          .select("id")
+          .eq("role", "hr");
 
-        if (notificationError) {
-          throw new Error(notificationError.message);
+        if (hrProfilesError) {
+          throw new Error(hrProfilesError.message);
         }
 
-        console.log(
-          "HR notifications successfully created:",
-          insertedNotifications,
+        if (!hrProfiles?.length) {
+          notificationWarning =
+            "Your request is pending, but no HR accounts are configured to receive notifications. Please contact HR directly.";
+        } else {
+          const employeeName = [
+            employee.first_name,
+            employee.last_name,
+          ]
+            .filter(Boolean)
+            .join(" ");
+          const notificationRows = hrProfiles.map(
+            (hrProfile) => ({
+              recipient_user_id: hrProfile.id,
+              employee_id: employeeId,
+              title: "New Profile Change Request",
+              message:
+                `${employeeName} submitted profile changes for HR approval. ` +
+                `Request ID: ${newRequest.id}`,
+              type: "profile_request",
+              is_read: false,
+            }),
+          );
+          const { error: notificationError } = await admin
+            .from("notifications")
+            .insert(notificationRows);
+
+          if (notificationError) {
+            throw new Error(notificationError.message);
+          }
+        }
+      } catch (notificationError: unknown) {
+        notificationWarning =
+          "Your request is pending, but HR could not be notified. Please contact HR directly.";
+        console.error(
+          "HR profile-change notification failed:",
+          notificationError instanceof Error
+            ? notificationError.message
+            : notificationError,
         );
       }
-    } catch (notificationError: unknown) {
-      // A notification failure must not undo saved changes.
-      console.error(
-        "HR PROFILE NOTIFICATION ERROR:",
-        notificationError instanceof Error
-          ? notificationError.message
-          : notificationError,
-      );
     }
 
     // --------------------------------------------------
@@ -1063,13 +1128,17 @@ export async function POST(request: Request) {
     if (hasDirectChanges && hasApprovalChanges) {
       successMessage =
         `${directUpdateText} updated successfully. ` +
-        "Other profile changes were submitted for HR approval.";
+        (notificationWarning
+          ? "Other profile changes are pending HR approval."
+          : "Other profile changes were submitted for HR approval, and HR has been notified.");
     } else if (hasDirectChanges) {
       successMessage =
         `${directUpdateText} updated successfully.`;
     } else {
       successMessage =
-        "Profile change request submitted successfully.";
+        (notificationWarning
+          ? "Profile change request submitted for HR approval."
+          : "Profile change request submitted for HR approval, and HR has been notified.");
     }
 
     return NextResponse.json(
@@ -1079,6 +1148,7 @@ export async function POST(request: Request) {
         directUpdate: directChanges,
         updatedEmployee,
         request: newRequest,
+        notificationWarning,
         certificationDocumentReceived:
           Boolean(normalizedCertificationDocumentId),
         certificationDocumentLinkedToApproval: false,
@@ -1091,12 +1161,29 @@ export async function POST(request: Request) {
       error,
     );
 
+    const errorObject =
+      error && typeof error === "object"
+        ? (error as {
+            message?: unknown;
+            details?: unknown;
+            hint?: unknown;
+          })
+        : null;
+    const serverMessage =
+      error instanceof Error
+        ? error.message
+        : typeof errorObject?.message === "string"
+          ? errorObject.message
+          : typeof errorObject?.details === "string"
+            ? errorObject.details
+            : typeof errorObject?.hint === "string"
+              ? errorObject.hint
+              : null;
+
     return NextResponse.json(
       {
         error:
-          error instanceof Error
-            ? error.message
-            : "Unable to submit profile changes.",
+          serverMessage || "Unable to submit profile changes.",
       },
       { status: 500 },
     );

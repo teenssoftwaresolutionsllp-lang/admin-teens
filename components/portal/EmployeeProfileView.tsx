@@ -9,6 +9,7 @@ import Link from "next/link";
 import { toast } from "react-hot-toast";
 import { Award } from "lucide-react";
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 
 import {
   useEffect,
@@ -127,11 +128,16 @@ type UploadApiResponse = {
 
 type ProfileChangeApiResponse = {
   error?: string;
+  message?: string;
+  notificationWarning?: string;
   request?: ProfileChangeRequest;
+  directUpdate?: Record<string, unknown>;
 } & Partial<ProfileChangeRequest>;
 
 
 type EditFormData = {
+  first_name: string;
+  last_name: string;
   phone: string;
   date_of_birth: string;
   gender: string;
@@ -245,8 +251,162 @@ const documentTypes = [
 
 const MAX_DOCUMENT_SIZE = 5 * 1024 * 1024;
 
+const qualificationSections = [
+  {
+    sourceKey: "tenth",
+    prefix: "education_10th",
+    label: "10th Standard",
+  },
+  {
+    sourceKey: "twelfth",
+    prefix: "education_12th",
+    label: "12th / Intermediate",
+  },
+  {
+    sourceKey: "graduation",
+    prefix: "education_graduation",
+    label: "Graduation",
+  },
+  {
+    sourceKey: "post_graduation",
+    prefix: "education_post_graduation",
+    label: "Post-Graduation",
+  },
+  {
+    sourceKey: "diploma",
+    prefix: "education_diploma",
+    label: "Diploma",
+  },
+] as const;
+
+function getEducationDetailsForEdit(
+  details: Record<string, string> | null | undefined,
+  records: Record<string, unknown>[]
+): Record<string, string> {
+  const mergedDetails = { ...(details ?? {}) };
+
+  for (const section of qualificationSections) {
+    const record = records.find(
+      (item) =>
+        String(item.source_qualification_key ?? "")
+          .trim()
+          .toLowerCase() === section.sourceKey
+    );
+
+    if (!record) continue;
+
+    const recordValues: Record<string, unknown> = {
+      institution: record.institution_name,
+      board: record.university || record.board,
+      year: record.year_of_passing,
+      result_type: record.result_type,
+      result: record.result_value,
+    };
+
+    for (const [field, value] of Object.entries(recordValues)) {
+      const key = `${section.prefix}_${field}`;
+
+      if (!String(mergedDetails[key] ?? "").trim()) {
+        mergedDetails[key] = String(value ?? "").trim();
+      }
+    }
+  }
+
+  return mergedDetails;
+}
+
+function getEducationRecordsForDisplay(
+  details: Record<string, string> | null | undefined,
+  records: Record<string, unknown>[]
+): Record<string, unknown>[] {
+  const savedDetails = details ?? {};
+  const educationFields = qualificationSections.flatMap((section) =>
+    ["institution", "board", "year", "result_type", "result"].map(
+      (field) => `${section.prefix}_${field}`
+    )
+  );
+  const hasSavedSnapshot = educationFields.every((field) =>
+    Object.prototype.hasOwnProperty.call(savedDetails, field)
+  );
+  const mappedRecords = qualificationSections.flatMap((section) => {
+    const existing = records.find(
+      (item) =>
+        String(item.source_qualification_key ?? "")
+          .trim()
+          .toLowerCase() === section.sourceKey
+    );
+    const savedValue = (field: string, fallback: unknown) => {
+      const value = String(
+        savedDetails[`${section.prefix}_${field}`] ?? ""
+      ).trim();
+
+      return hasSavedSnapshot ? value : value || String(fallback ?? "").trim();
+    };
+
+    const row: Record<string, unknown> = {
+      ...(existing ?? {}),
+      qualification_name:
+        existing?.qualification_name ||
+        existing?.qualification_type ||
+        section.label,
+      institution_name: savedValue(
+        "institution",
+        existing?.institution_name
+      ),
+      board: savedValue(
+        "board",
+        existing?.university || existing?.board
+      ),
+      university: hasSavedSnapshot ? "" : existing?.university ?? "",
+      year_of_passing: savedValue(
+        "year",
+        existing?.year_of_passing
+      ),
+      result_type: savedValue(
+        "result_type",
+        existing?.result_type
+      ),
+      result_value: savedValue(
+        "result",
+        existing?.result_value
+      ),
+    };
+
+    const hasDetails = [
+      row.institution_name,
+      row.board,
+      row.university,
+      row.course,
+      row.specialization,
+      row.stream,
+      row.year_of_passing,
+      row.result_type,
+      row.result_value,
+      row.result_total,
+    ].some((value) => String(value ?? "").trim());
+
+    return hasDetails ? [row] : [];
+  });
+
+  const mappedSourceKeys = new Set(
+    qualificationSections.map((section) => section.sourceKey)
+  );
+  const additionalRecords = records.filter(
+    (record) =>
+      !mappedSourceKeys.has(
+        String(record.source_qualification_key ?? "")
+          .trim()
+          .toLowerCase() as (typeof qualificationSections)[number]["sourceKey"]
+      )
+  );
+
+  return [...mappedRecords, ...additionalRecords];
+}
+
 
 const emptyEditForm: EditFormData = {
+  first_name: "",
+  last_name: "",
   phone: "",
   date_of_birth: "",
   gender: "",
@@ -387,13 +547,18 @@ export default function EmployeeProfileView({
   departments,
   educationRecords,
 }: EmployeeProfileViewProps) {
+  const router = useRouter();
   const employeeData = employee as EmployeeProfileData;
+  const displayedEducationRecords = getEducationRecordsForDisplay(
+    employeeData.educational_details,
+    educationRecords
+  );
 
   const employeeFullName =
-    employeeData.full_name ||
     [employeeData.first_name, employeeData.last_name]
       .filter(Boolean)
       .join(" ") ||
+    employeeData.full_name ||
     employeeData.name ||
     "Employee";
 
@@ -457,6 +622,9 @@ const [activeTab, setActiveTab] = useState<
     useState(false);
 
   const [successMessage, setSuccessMessage] =
+    useState<string | null>(null);
+
+  const [notificationWarning, setNotificationWarning] =
     useState<string | null>(null);
 
   const [errorMessage, setErrorMessage] =
@@ -584,11 +752,23 @@ const removeTechnicalSkill = (skill: string) => {
   const openEditSection = (section: EditSection) => {
     const data = employeeData;
 
-    const education = data.educational_details || {};
+    const education = getEducationDetailsForEdit(
+      data.educational_details,
+      educationRecords
+    );
+    const dateOfBirth =
+      typeof data.date_of_birth === "string"
+        ? data.date_of_birth.slice(0, 10)
+        : "";
 
     setEditFormData({
+      first_name: data.first_name || "",
+      last_name: data.last_name || "",
       phone: data.phone || "",
-      date_of_birth: data.date_of_birth || "",
+      date_of_birth:
+        /^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)
+          ? dateOfBirth
+          : "",
       gender: data.gender || "",
       blood_group: data.blood_group || "",
       marital_status: data.marital_status || "single",
@@ -708,6 +888,7 @@ technical_skills: Array.isArray(data.technical_skills)
     });
 
     setSuccessMessage(null);
+    setNotificationWarning(null);
     setErrorMessage(null);
     setDocumentError(null);
     setEditSection(section);
@@ -788,6 +969,8 @@ const handleCertificationFileChange = async (
     setEditSection(null);
     setLoading(false);
     setErrorMessage(null);
+    sensitiveDocumentIdsRef.current = {};
+    setSensitiveDocumentIds({});
   };
 
 
@@ -1589,18 +1772,9 @@ if (
   return;
 }
 
-if (!profilePhotoUrl?.trim()) {
-  const message =
-    "Please upload your passport-size profile photo before submitting. Maximum file size is 5 MB.";
-
-  setErrorMessage(message);
-  toast.error(message);
-  return;
-}
-
-
     setLoading(true);
     setSuccessMessage(null);
+    setNotificationWarning(null);
     setErrorMessage(null);
 
     try {
@@ -1618,6 +1792,8 @@ if (!profilePhotoUrl?.trim()) {
         string,
         unknown
       > = {
+        first_name: editFormData.first_name,
+        last_name: editFormData.last_name,
         phone: editFormData.phone,
         date_of_birth: editFormData.date_of_birth,
         gender: editFormData.gender,
@@ -1718,6 +1894,8 @@ technical_skills:
         string,
         keyof EmployeeProfileData
      > = {
+        first_name: "first_name",
+        last_name: "last_name",
         phone: "phone",
         date_of_birth: "date_of_birth",
         gender: "gender",
@@ -1788,6 +1966,8 @@ technical_skills:
       string[]
       > = {
         personal: [
+          "first_name",
+          "last_name",
           "phone",
           "date_of_birth",
           "gender",
@@ -1949,8 +2129,16 @@ if (!allowedFields.includes(field)) {
   isChanged =
     JSON.stringify(oldSkills) !== JSON.stringify(newSkills);
 } else {
-  const oldNormalized = String(oldValue ?? "").trim();
-  const newNormalized = String(newValue ?? "").trim();
+            const oldNormalized =
+              field === "date_of_birth" &&
+              typeof oldValue === "string"
+                ? oldValue.slice(0, 10)
+                : String(oldValue ?? "").trim();
+            const newNormalized =
+              field === "date_of_birth" &&
+              typeof newValue === "string"
+                ? newValue.slice(0, 10)
+                : String(newValue ?? "").trim();
 
   isChanged = oldNormalized !== newNormalized;
 }
@@ -2020,35 +2208,55 @@ if (editSection === "education" || editSection === "all") {
     previousValues.educational_details = oldEducation;
   }
 }
-      console.log("[PROFILE CHANGE] Submit handler started");
+      if (Object.keys(changedFields).length === 0) {
+        setErrorMessage("No changes found.");
+        return;
+      }
 
-// DEBUG: Check certification and technical skills
-console.log("========== CERTIFICATION DEBUG ==========");
+      if (editSection === "bank") {
+        const uploadedDocumentTypes = new Set(
+          Object.keys(sensitiveDocumentIdsRef.current).map((type) =>
+            type.trim().toLowerCase(),
+          ),
+        );
 
-console.log("EDIT FORM DATA:", {
-  certificationName: editFormData.professional_certification_name,
-  organization: editFormData.professional_certification_organization,
-  credentialId: editFormData.professional_certification_credential_id,
-  issueDate: editFormData.professional_certification_issue_date,
-  expiryDate: editFormData.professional_certification_expiry_date,
-  technicalSkills: editFormData.technical_skills,
-});
+        const requiredDocuments: Array<{ fields: string[]; type: string; label: string }> = [
+          {
+            fields: ["bank_name", "bank_account_number", "ifsc_code"],
+            type: "bank passbook",
+            label: "Bank Passbook",
+          },
+          {
+            fields: ["pan_number"],
+            type: "pan card",
+            label: "PAN Card",
+          },
+          {
+            fields: ["aadhar_number"],
+            type: "aadhar card",
+            label: "Aadhaar/Aadhar Card",
+          },
+          {
+            fields: ["passport_number"],
+            type: "passport",
+            label: "Passport",
+          },
+        ];
 
-console.log("CHANGED FIELDS:", changedFields);
-console.log("EMPLOYEE UUID:", employeeData.id);
+        const missingDocument = requiredDocuments.find(
+          ({ fields, type }) =>
+            fields.some((field) =>
+              Object.prototype.hasOwnProperty.call(changedFields, field),
+            ) && !uploadedDocumentTypes.has(type),
+        );
 
-console.log("=========================================");
-
-if (Object.keys(changedFields).length === 0) {
-  setErrorMessage("No changes found.");
-  return;
-}
-
-console.log("Submitting profile change:", {
-  employeeId: employeeData.id,
-  requestedChanges: changedFields,
-  sensitiveDocumentIds: sensitiveDocumentIdsRef.current,
-});
+        if (missingDocument) {
+          setErrorMessage(
+            `Upload the ${missingDocument.label} supporting document before submitting these changes.`,
+          );
+          return;
+        }
+      }
 
 const response = await fetch(
   "/api/profile-change-requests",
@@ -2091,56 +2299,33 @@ const response = await fetch(
       }
 
       if (!response.ok) {
-        console.error("Upload rejected:", {
-          status: response.status,
-          body: data,
-        });
-
         throw new Error(
           data?.error ||
-            `Upload failed with status ${response.status}`
+            `Profile update failed with status ${response.status}.`
         );
       }
 
       if (!data) {
         throw new Error("Invalid profile change response.");
       }
-// Set pending request only if an HR approval request exists
-if (data.request) {
-  setPendingRequest(data.request);
-}
+      if (data.request) {
+        setPendingRequest(data.request);
+      }
 
-// Clear sensitive document selections
-sensitiveDocumentIdsRef.current = {};
-setSensitiveDocumentIds({});
-
-// Check direct updates
-const directUpdate =
-  (data as { directUpdate?: Record<string, unknown> }).directUpdate ?? {};
-
-const hasDirectUpdate =
-  Object.keys(directUpdate).length > 0;
-
-// Show success message
-setSuccessMessage(
-  hasDirectUpdate && !data.request
-    ? "Professional Certification and Technical Skills updated successfully."
-    : hasDirectUpdate
-      ? "Certification and Technical Skills updated. Other profile changes were sent to HR for approval."
-      : "Profile change request submitted successfully. HR can now review your changes."
-);
-
-closeEditModal();
-    } catch (error: unknown) {
-      console.error(
-        "Profile change request error:",
-        error
+      sensitiveDocumentIdsRef.current = {};
+      setSensitiveDocumentIds({});
+      setSuccessMessage(
+        data.message || "Profile details saved successfully."
       );
+      setNotificationWarning(data.notificationWarning ?? null);
 
+      closeEditModal();
+      router.refresh();
+    } catch (error: unknown) {
       setErrorMessage(
         error instanceof Error
           ? error.message
-          : "Failed to submit profile change request."
+          : "Failed to save profile changes."
       );
     } finally {
       setLoading(false);
@@ -2186,13 +2371,19 @@ closeEditModal();
   const getEditTitle = () => {
     switch (editSection) {
       case "personal":
-        return "Request Personal Information Edit";
+        return "Edit Personal Information";
 
       case "address":
-        return "Request Address & Emergency Edit";
+        return "Edit Address & Emergency";
+
+      case "education":
+        return "Edit Qualification Details";
+
+      case "certification":
+        return "Edit Certifications & Skills";
 
       case "bank":
-        return "Request Bank & Identity Edit";
+        return "Request Bank & Identity Change";
 
       case "employment":
         return "Request Employment Edit";
@@ -2291,7 +2482,7 @@ const tabs: ProfileTab[] = [
             className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-blue-700"
           >
             <Edit3 className="h-3.5 w-3.5" />
-            Request Profile Edit
+            Edit Profile
           </button>
         </div>
       </header>
@@ -2311,6 +2502,12 @@ const tabs: ProfileTab[] = [
             {successMessage}
           </span>
 
+        </div>
+      )}
+
+      {notificationWarning && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+          {notificationWarning}
         </div>
       )}
 
@@ -2481,7 +2678,7 @@ const tabs: ProfileTab[] = [
                   </h3>
 
                   <p className="text-sm text-slate-500 mt-1">
-                    Basic personal information of the employee.
+                    Update your personal information anytime. Changes are saved without HR approval or notification.
                   </p>
 
                 </div>
@@ -2598,10 +2795,21 @@ const tabs: ProfileTab[] = [
                 </h2>
 
                 <p className="mt-1 text-sm text-gray-500">
-                  Your saved educational qualifications and academic results.
+                  Update your qualifications anytime. Changes are saved without HR approval or notification.
                 </p>
 
-                {!educationRecords || educationRecords.length === 0 ? (
+                <div className="mt-4 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => openEditSection("education")}
+                    className="inline-flex items-center gap-2 rounded-lg bg-indigo-50 px-3.5 py-2 text-xs font-bold text-indigo-600 transition-colors hover:bg-indigo-100"
+                  >
+                    <Edit3 className="h-4 w-4" />
+                    Edit Qualification Details
+                  </button>
+                </div>
+
+                {displayedEducationRecords.length === 0 ? (
                   <div className="mt-6 rounded-lg border border-dashed border-gray-300 bg-gray-50 p-8 text-center">
                     <GraduationCap className="mx-auto mb-3 h-9 w-9 text-gray-400" />
                     <p className="text-sm font-semibold text-gray-700">
@@ -2613,7 +2821,7 @@ const tabs: ProfileTab[] = [
                   </div>
                 ) : (
                   <div className="mt-6 space-y-4">
-                    {educationRecords.map((record, index) => {
+                    {displayedEducationRecords.map((record, index) => {
                       const qualification =
                         String(
                           record.qualification_name ||
@@ -2788,10 +2996,6 @@ const tabs: ProfileTab[] = [
                   <h3 className="text-lg font-bold text-slate-900">
                     Address & Emergency
                   </h3>
-
-                  <p className="text-sm text-slate-500 mt-1">
-                    Address and emergency contact information.
-                  </p>
 
                 </div>
 
@@ -3101,7 +3305,7 @@ const tabs: ProfileTab[] = [
                     Bank & Identity Details
                   </h3>
                   <p className="text-sm text-slate-500 mt-1">
-                    Bank account and identification information.
+                    Changes are applied only after HR approval. HR is notified when you submit a request.
                   </p>
                 </div>
 
@@ -3111,7 +3315,7 @@ const tabs: ProfileTab[] = [
                   className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-indigo-50 text-indigo-600 hover:bg-indigo-100 text-xs font-bold transition-colors shrink-0"
                 >
                   <Edit3 className="w-4 h-4" />
-                  Edit
+                  Request Change
                 </button>
               </div>
 
@@ -3228,274 +3432,76 @@ const tabs: ProfileTab[] = [
           
 {/*Certifications and Skills*/}
          {activeTab === "certifications" && (
-  <div className="space-y-6">
-
-    
-    {/* TECHNICAL SKILLS */}
-    <div className="rounded-xl border border-gray-200 bg-white p-6">
-
-      <div className="mb-6">
-        <h2 className="text-lg font-bold text-gray-900">
-          Technical Skills
-        </h2>
-
-        <p className="mt-1 text-sm text-gray-500">
-          Search and select your technical skills.
-        </p>
-      </div>
-
-      {/* CATEGORY FILTER */}
-      <div className="mb-5">
-
-        <label className="mb-2 block text-sm font-medium text-gray-700">
-          Skill Category
-        </label>
-
-        <select
-          value={selectedSkillCategory}
-          onChange={(e) =>
-            setSelectedSkillCategory(e.target.value)
-          }
-          className="w-full rounded-lg border border-gray-300 bg-white p-3 text-sm outline-none focus:border-indigo-500"
-        >
-          <option value="All">All Categories</option>
-
-          {skillCategories.map((category) => (
-            <option key={category.name} value={category.name}>
-              {category.name}
-            </option>
-          ))}
-
-        </select>
-
-      </div>
-
-      {/* SEARCH */}
-      <div className="relative">
-
-        <label className="mb-2 block text-sm font-medium text-gray-700">
-          Search Skills
-        </label>
-
-        <div className="flex items-center gap-3 rounded-lg border border-gray-300 px-3 focus-within:border-indigo-500">
-
-          <Search className="h-5 w-5 text-gray-400" />
-
-          <input
-            type="text"
-            value={skillSearch}
-            onChange={(e) => setSkillSearch(e.target.value)}
-            placeholder="Search React, JavaScript, HTML..."
-            className="w-full border-0 bg-transparent p-3 text-sm outline-none focus:ring-0"
-          />
-
-        </div>
-
-        {/* SEARCH RESULTS */}
-        {skillSearch.trim() !== "" && (
-          <div className="mt-2 max-h-60 overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-sm">
-
-            {filteredSkills.length > 0 ? (
-
-              filteredSkills.map((skill) => (
-
-                <button
-                  key={skill}
-                  type="button"
-                  onClick={() => addTechnicalSkill(skill)}
-                  className="flex w-full items-center justify-between border-b border-gray-100 px-4 py-3 text-left text-sm text-gray-700 hover:bg-indigo-50"
-                >
-                  <span>{skill}</span>
-
-                  <Plus className="h-4 w-4 text-indigo-600" />
-
-                </button>
-
-              ))
-
-            ) : (
-
-              <p className="p-4 text-sm text-gray-500">
-                No matching skills found.
-              </p>
-
-            )}
-
-          </div>
-        )}
-
-      </div>
-
-      {/* SELECTED SKILLS */}
-      <div className="mt-7">
-
-        <div className="mb-3 flex items-center justify-between">
-
-          <h3 className="text-sm font-semibold text-gray-800">
-            Selected Skills
-          </h3>
-
-          <span className="text-xs text-gray-500">
-            {(editFormData.technical_skills ?? []).length} skills added
-          </span>
-
-        </div>
-
-        {(editFormData.technical_skills ?? []).length > 0 ? (
-
-          <div className="flex flex-wrap gap-2">
-
-            {editFormData.technical_skills.map((skill) => (
-
-              <span
-                key={skill}
-                className="inline-flex items-center gap-2 rounded-full border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm font-medium text-indigo-700"
-              >
-                {skill}
-
-                <button
-                  type="button"
-                  onClick={() => removeTechnicalSkill(skill)}
-                  className="text-indigo-500 hover:text-red-600"
-                  aria-label={`Remove ${skill}`}
-                >
-                  <X className="h-4 w-4" />
-                </button>
-
-              </span>
-
-            ))}
-
-          </div>
-
-        ) : (
-
-          <div className="rounded-lg border border-dashed border-gray-300 p-6 text-center">
-
-            <p className="text-sm text-gray-500">
-              No skills added yet.
-            </p>
-
-            <p className="mt-1 text-xs text-gray-400">
-              Search and select your technical skills above.
-            </p>
-
-          </div>
-
-        )}
-
-      </div>
-
-    </div>
-
-    {/* PROFESSIONAL CERTIFICATIONS */}
-    <div className="rounded-xl border border-gray-200 bg-white p-6">
-
-      <div className="mb-6">
-        <h2 className="text-lg font-bold text-gray-900">
-          Professional Certifications
-        </h2>
-
-        <p className="mt-1 text-sm text-gray-500">
-          Add your professional certifications and certificate details.
-        </p>
-      </div>
-
-      <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-
-        {/* CERTIFICATION NAME */}
-        <div className="md:col-span-2">
-          <label className="mb-2 block text-sm font-medium text-gray-700">
-            Certification Name
-          </label>
-
-          <input
-            type="text"
-            name="professional_certification_name"
-            value={editFormData.professional_certification_name ?? ""}
-            onChange={handleInputChange}
-            placeholder="Enter certification name"
-            className="w-full rounded-lg border border-gray-300 p-3 text-sm outline-none focus:border-indigo-500"
-          />
-        </div>
-
-        {/* ISSUING ORGANIZATION */}
-        <div>
-          <label className="mb-2 block text-sm font-medium text-gray-700">
-            Issuing Organization
-          </label>
-
-          <input
-            type="text"
-            placeholder="Enter organization name"
-            className="w-full rounded-lg border border-gray-300 p-3 text-sm outline-none focus:border-indigo-500"
-          />
-        </div>
-
-        {/* CREDENTIAL ID */}
-        <div>
-          <label className="mb-2 block text-sm font-medium text-gray-700">
-            Credential ID
-          </label>
-
-          <input
-            type="text"
-            placeholder="Enter credential ID"
-            className="w-full rounded-lg border border-gray-300 p-3 text-sm outline-none focus:border-indigo-500"
-          />
-        </div>
-
-        {/* ISSUE DATE */}
-        <div>
-          <label className="mb-2 block text-sm font-medium text-gray-700">
-            Issue Date
-          </label>
-
-          <input
-            type="date"
-            className="w-full rounded-lg border border-gray-300 p-3 text-sm outline-none focus:border-indigo-500"
-          />
-        </div>
-
-        {/* EXPIRY DATE */}
-        <div>
-          <label className="mb-2 block text-sm font-medium text-gray-700">
-            Expiry Date
-          </label>
-
-          <input
-            type="date"
-            className="w-full rounded-lg border border-gray-300 p-3 text-sm outline-none focus:border-indigo-500"
-          />
-        </div>
-
-      </div>
-
-      {/* CERTIFICATE UPLOAD */}
-      <div className="mt-6 border-t border-gray-100 pt-6">
-
-        <label className="mb-2 block text-sm font-medium text-gray-700">
-          Upload Certificate
-        </label>
-
-        <input
-          type="file"
-          accept=".pdf,.jpg,.jpeg,.png"
-          className="w-full rounded-lg border border-gray-300 p-3 text-sm"
-        />
-
-        <p className="mt-1 text-xs text-gray-500">
-          Accepted formats: PDF, JPG, JPEG and PNG.
-        </p>
-
-      </div>
-
-    </div>
-
-
-
-  </div>
-)}
+            <div className="space-y-6">
+              <section className="rounded-xl border border-gray-200 bg-white p-5 sm:p-6">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <h2 className="text-lg font-bold text-gray-900">
+                      Certifications & Skills
+                    </h2>
+                    <p className="mt-1 text-sm text-gray-500">
+                      You can update these details anytime. Changes are saved without HR approval.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openEditSection("certification")}
+                    className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-indigo-50 px-3.5 py-2 text-xs font-bold text-indigo-600 transition-colors hover:bg-indigo-100"
+                  >
+                    <Edit3 className="h-4 w-4" />
+                    Edit
+                  </button>
+                </div>
+
+                <div className="mt-6">
+                  <h3 className="mb-3 text-sm font-semibold text-gray-800">
+                    Technical Skills
+                  </h3>
+                  {employeeData.technical_skills?.length ? (
+                    <div className="flex flex-wrap gap-2">
+                      {employeeData.technical_skills.map((skill) => (
+                        <span
+                          key={skill}
+                          className="rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-sm font-medium text-indigo-700"
+                        >
+                          {skill}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-sm text-gray-500">
+                      No skills have been added yet.
+                    </p>
+                  )}
+                </div>
+              </section>
+
+              <section className="rounded-xl border border-gray-200 bg-white p-5 sm:p-6">
+                <h2 className="text-lg font-bold text-gray-900">
+                  Professional Certifications
+                </h2>
+                <p className="mt-1 text-sm text-gray-500">
+                  Certification details can be edited without HR approval.
+                </p>
+                <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  {[
+                    ["Certification Name", employeeData.professional_certification_name],
+                    ["Issuing Organization", employeeData.professional_certification_organization],
+                    ["Credential ID", employeeData.professional_certification_credential_id],
+                    ["Issue Date", formatDate(employeeData.professional_certification_issue_date)],
+                    ["Expiry Date", formatDate(employeeData.professional_certification_expiry_date)],
+                  ].map(([label, value]) => (
+                    <div key={label} className="min-w-0 rounded-lg border border-gray-200 bg-gray-50 p-3">
+                      <p className="text-xs font-medium text-gray-500">{label}</p>
+                      <p className="mt-1 break-words text-sm font-medium text-gray-900">
+                        {value || "Not specified"}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            </div>
+          )}
           {/* ========================================================
               EMPLOYMENT
           ======================================================== */}
@@ -4246,7 +4252,7 @@ const tabs: ProfileTab[] = [
                 </h2>
 
                 <p className="text-xs text-slate-500 mt-1">
-                  Submit your changes for HR approval.
+                  Changes are saved according to the approval requirements for each section.
                 </p>
 
               </div>
@@ -4437,7 +4443,16 @@ const tabs: ProfileTab[] = [
                 className="flex-1 overflow-y-auto p-6 space-y-8"
               >
 
+              {errorMessage && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700"
+                >
+                  {errorMessage}
+                </div>
+              )}
 
+              {editSection === "bank" && (
               <section className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-3">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">
@@ -4494,6 +4509,7 @@ const tabs: ProfileTab[] = [
                   ))}
                 </div>
               </section>
+              )}
 
 
                 {/* ==================================================
@@ -4511,6 +4527,34 @@ const tabs: ProfileTab[] = [
                     </h3>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+
+                      <div>
+                        <label htmlFor="first_name" className={labelClass}>
+                          First Name
+                        </label>
+                        <input
+                          id="first_name"
+                          name="first_name"
+                          value={editFormData.first_name}
+                          onChange={handleInputChange}
+                          required
+                          className={inputClass}
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="last_name" className={labelClass}>
+                          Last Name
+                        </label>
+                        <input
+                          id="last_name"
+                          name="last_name"
+                          value={editFormData.last_name}
+                          onChange={handleInputChange}
+                          required
+                          className={inputClass}
+                        />
+                      </div>
 
                       {/* Mobile No */}
 
@@ -5539,6 +5583,9 @@ const tabs: ProfileTab[] = [
                     <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider mb-5">
                       Bank & Identity
                     </h3>
+                    <p className="mb-5 text-sm text-slate-600">
+                      Bank and identity updates remain pending until HR approves them. HR will be notified when you submit your request.
+                    </p>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
 
@@ -6288,7 +6335,9 @@ const tabs: ProfileTab[] = [
                     ) : (
                       <>
                         <CheckCircle2 className="w-4 h-4" />
-                        Submit Request
+                        {editSection === "bank"
+                          ? "Submit for HR Approval"
+                          : "Save Changes"}
                       </>
                     )}
 

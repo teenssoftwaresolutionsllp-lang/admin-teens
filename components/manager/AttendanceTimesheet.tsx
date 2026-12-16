@@ -21,6 +21,7 @@ import {
   Award,
   Clock,
 } from "lucide-react";
+import { createPortal } from "react-dom";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
@@ -1389,9 +1390,9 @@ async function submitDailyAttendanceToHR() {
     );
   }
 
-  return (
-    <div className="h-full min-h-0 max-h-[calc(100vh-2rem)] overflow-y-auto overflow-x-hidden manager-scrollbar pr-2">
-      <div className="space-y-6 pb-6">
+return (
+  <div className="attendance-timesheet-page relative block w-full min-w-0 max-w-full box-border">
+    <div className="flex w-full min-w-0 max-w-full flex-col gap-5 overflow-x-hidden pb-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h1 className="text-2xl font-semibold text-gray-900">
@@ -2018,19 +2019,21 @@ async function submitDailyAttendanceToHR() {
         )}
 
         {/* Daily Attendance Modal */}
-        {showDailyAttendanceModal && (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-5"
-            onClick={() => {
-              if (!submittingDailyReport) {
-                setShowDailyAttendanceModal(false);
-              }
-            }}
-          >
+        {showDailyAttendanceModal &&
+          typeof document !== "undefined" &&
+          createPortal(
             <div
-              className="flex max-h-[95vh] w-full max-w-7xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
-              onClick={(event) => event.stopPropagation()}
+              className="fixed inset-0 z-[9999] flex items-start justify-center overflow-y-auto bg-black/60 p-2 sm:items-center sm:p-4"
+              onClick={() => {
+                if (!submittingDailyReport) {
+                  setShowDailyAttendanceModal(false);
+                }
+              }}
             >
+              <div
+                className="my-auto flex max-h-[calc(100dvh-1rem)] w-full max-w-[96vw] min-w-0 flex-col overflow-hidden rounded-xl bg-white shadow-2xl sm:max-h-[calc(100dvh-2rem)] sm:rounded-2xl"
+                onClick={(event) => event.stopPropagation()}
+              >
               <div className="flex items-start justify-between gap-4 border-b border-gray-200 px-5 py-4 sm:px-6">
                 <div>
                   <h2 className="text-xl font-semibold text-gray-900">
@@ -2059,7 +2062,7 @@ async function submitDailyAttendanceToHR() {
                 </button>
               </div>
 
-              <div className="flex-1 space-y-5 overflow-y-auto manager-scrollbar p-5 sm:p-6">
+              <div className="min-h-0 flex-1 space-y-4 overflow-x-auto overflow-y-auto manager-scrollbar p-3 sm:space-y-5 sm:p-5">
                 {dailyReportMessage && (
                   <div className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700">
                     <div className="flex items-center gap-2">
@@ -2138,7 +2141,7 @@ async function submitDailyAttendanceToHR() {
                       description="No employee records were returned for this date."
                     />
                   ) : (
-                    <div className="max-h-[420px] overflow-auto manager-scrollbar">
+                    <div className="max-h-[55vh] w-full overflow-auto manager-scrollbar">
                       <table className="w-full min-w-[1150px] text-left text-sm">
                         <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600">
                           <tr>
@@ -2329,9 +2332,10 @@ async function submitDailyAttendanceToHR() {
                   </button>
                 </div>
               </div>
-            </div>
-          </div>
-        )}
+              </div>
+            </div>,
+            document.body
+          )}
 
         {/* Employee Details Modal */}
         {selectedEmployeeDetails && (
@@ -3227,17 +3231,19 @@ function Modal({
   onClose: () => void;
   children: React.ReactNode;
 }) {
-  return (
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      className="fixed inset-0 z-[9999] flex items-start justify-center overflow-y-auto bg-black/40 p-3 sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
-        className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-xl bg-white shadow-xl"
+        className="max-h-[calc(100dvh-2rem)] w-full min-w-0 max-w-3xl overflow-y-auto rounded-xl bg-white shadow-xl"
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-gray-200 bg-white px-5 py-4">
-          <h2 className="font-semibold text-gray-900">
+        <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-gray-200 bg-white px-4 py-4 sm:px-5">
+          <h2 className="min-w-0 break-words font-semibold text-gray-900">
             {title}
           </h2>
 
@@ -3245,14 +3251,15 @@ function Modal({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="rounded-lg p-2 text-gray-500 hover:bg-gray-100"
+            className="shrink-0 rounded-lg p-2 text-gray-500 hover:bg-gray-100"
           >
             <X size={20} />
           </button>
         </div>
 
-        <div className="p-5">{children}</div>
+        <div className="p-4 sm:p-5">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
