@@ -1,3 +1,4 @@
+
 "use client";
 
 import Image from "next/image";
@@ -32,9 +33,6 @@ import {
   UserRound,
   Users,
   FolderKanban,
-  ListTodo,
-  LayoutGrid,
-  MessageCircle,
   GitCompareArrows,
   ArrowLeft,
   Settings,
@@ -88,7 +86,10 @@ export default function Sidebar({
     "Attendance & Shifts",
   ]);
 
-  // Lock page scrolling and support Escape while mobile drawer is open.
+  // ==========================================
+  // MOBILE SCROLL LOCK
+  // ==========================================
+
   useEffect(() => {
     if (!mobileOpen) return;
 
@@ -109,10 +110,15 @@ export default function Sidebar({
     };
   }, [mobileOpen, onMobileClose]);
 
-  // Close mobile drawer when browser navigation changes the route.
+  // Close drawer after route navigation.
+
   useEffect(() => {
     onMobileClose?.();
   }, [pathname, onMobileClose]);
+
+  // ==========================================
+  // SIDEBAR COLLAPSE
+  // ==========================================
 
   const toggleSidebar = () => {
     setIsCollapsed((previous) => {
@@ -138,6 +144,10 @@ export default function Sidebar({
         : [...previous, name]
     );
   };
+
+  // ==========================================
+  // LOGOUT
+  // ==========================================
 
   const handleLogout = async () => {
     try {
@@ -434,30 +444,6 @@ export default function Sidebar({
       roles: ["employee"],
     },
     {
-      name: "My Tasks",
-      href: "/manager/tasks",
-      icon: ListTodo,
-      roles: ["employee"],
-    },
-    {
-      name: "Kanban Desk",
-      href: "/manager/kanban",
-      icon: LayoutGrid,
-      roles: ["employee"],
-    },
-    {
-      name: "Message",
-      href: "/manager/messages",
-      icon: MessageCircle,
-      roles: ["employee"],
-    },
-    {
-      name: "Calendar",
-      href: "/manager/calendar",
-      icon: CalendarDays,
-      roles: ["employee"],
-    },
-    {
       name: "Attendance & Timesheet",
       href: "/manager/attendance-timesheet",
       icon: GitCompareArrows,
@@ -560,7 +546,7 @@ export default function Sidebar({
     (item.children?.some(hasActiveChild) ?? false);
 
   // ==========================================
-  // RENDER SIDEBAR ITEMS
+  // RENDER NAVIGATION ITEMS
   // ==========================================
 
   const renderNavItem = (
@@ -640,7 +626,7 @@ export default function Sidebar({
         onClick={() => onMobileClose?.()}
         title={isCollapsed ? item.name : undefined}
         aria-current={isActive ? "page" : undefined}
-        className={`flex w-full items-center rounded-lg py-2.5 transition-all ${
+        className={`flex w-full min-w-0 items-center rounded-lg py-2.5 transition-all ${
           isCollapsed
             ? "justify-center px-2"
             : "gap-3 px-3"
@@ -653,7 +639,11 @@ export default function Sidebar({
         <Icon className="h-4 w-4 shrink-0" />
 
         <span
-          className={isCollapsed ? "sr-only" : "text-sm"}
+          className={
+            isCollapsed
+              ? "sr-only"
+              : "min-w-0 text-sm"
+          }
         >
           {item.name}
         </span>
@@ -667,6 +657,8 @@ export default function Sidebar({
 
   return (
     <>
+      {/* MOBILE BACKDROP */}
+
       {mobileOpen && (
         <button
           type="button"
@@ -676,20 +668,42 @@ export default function Sidebar({
         />
       )}
 
+      {/* SIDEBAR */}
+
       <aside
         id="app-sidebar"
         aria-label="Main navigation"
-        className={`fixed inset-y-0 left-0 z-50 flex h-dvh w-72 flex-shrink-0 flex-col bg-slate-900 text-white shadow-xl transition-transform duration-300 ease-in-out md:relative md:inset-auto md:z-20 md:h-screen md:w-auto md:translate-x-0 md:shadow-lg md:transition-[width] ${
-          mobileOpen ? "translate-x-0" : "-translate-x-full"
-        } ${
-          isCollapsed ? "md:w-[72px]" : "md:w-64"
-        }`}
+        className={`
+          fixed inset-y-0 left-0 z-50
+          flex h-dvh w-72 min-h-0 flex-col
+          overflow-hidden bg-slate-900 text-white shadow-xl
+          transition-transform duration-300 ease-in-out
+
+          md:relative md:inset-auto md:z-20
+          md:h-dvh md:flex-none md:shrink-0
+          md:translate-x-0 md:shadow-none
+          md:transition-[width]
+
+          ${
+            mobileOpen
+              ? "translate-x-0"
+              : "-translate-x-full"
+          }
+
+          ${
+            isCollapsed
+              ? "md:w-[72px]"
+              : "md:w-[256px]"
+          }
+        `}
       >
         {/* LOGO AND HEADER */}
 
         <div
-          className={`flex items-center border-b border-slate-800 p-4 sm:p-5 ${
-            isCollapsed ? "justify-center" : "gap-3"
+          className={`flex min-h-[84px] shrink-0 items-center border-b border-slate-800 p-4 sm:p-5 ${
+            isCollapsed
+              ? "justify-center"
+              : "gap-3"
           }`}
         >
           <div className="shrink-0 rounded-lg bg-white p-1">
@@ -699,16 +713,19 @@ export default function Sidebar({
               width={50}
               height={32}
               className="object-contain"
-              style={{ width: "30px", height: "auto" }}
+              style={{
+                width: "30px",
+                height: "auto",
+              }}
             />
           </div>
 
-          <div className={isCollapsed ? "hidden" : ""}>
-            <span className="block text-sm font-semibold leading-tight sm:text-base">
+          <div className={isCollapsed ? "hidden" : "min-w-0"}>
+            <span className="block truncate text-sm font-semibold leading-tight sm:text-base">
               Teens Software
             </span>
 
-            <span className="text-[10px] font-medium uppercase tracking-wide text-slate-400">
+            <span className="block truncate text-[10px] font-medium uppercase tracking-wide text-slate-400">
               {role === "employee"
                 ? isBenchManager
                   ? "Bench Manager Portal"
@@ -722,7 +739,7 @@ export default function Sidebar({
 
         {/* NAVIGATION MENU */}
 
-        <div className="flex-1 overflow-y-auto px-3 py-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3 py-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <div className="space-y-1">
             {visibleItems.map((item) => renderNavItem(item))}
           </div>
@@ -730,22 +747,30 @@ export default function Sidebar({
 
         {/* SIDEBAR FOOTER */}
 
-        <div className="border-t border-slate-800 p-3">
+        <div className="shrink-0 border-t border-slate-800 p-3">
           <div
             className={`flex items-center ${
-              isCollapsed ? "flex-col gap-2" : "gap-2"
+              isCollapsed
+                ? "flex-col gap-2"
+                : "gap-2"
             }`}
           >
+            {/* COLLAPSE BUTTON */}
+
             <button
               type="button"
               onClick={toggleSidebar}
               aria-label={
-                isCollapsed ? "Expand sidebar" : "Collapse sidebar"
+                isCollapsed
+                  ? "Expand sidebar"
+                  : "Collapse sidebar"
               }
               title={
-                isCollapsed ? "Expand sidebar" : "Collapse sidebar"
+                isCollapsed
+                  ? "Expand sidebar"
+                  : "Collapse sidebar"
               }
-              className="hidden h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white md:inline-flex"
+              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white md:inline-flex"
             >
               {isCollapsed ? (
                 <PanelLeftOpen className="h-4 w-4" />
@@ -754,11 +779,13 @@ export default function Sidebar({
               )}
             </button>
 
+            {/* LOGOUT */}
+
             <button
               type="button"
               onClick={handleLogout}
               title={isCollapsed ? "Sign Out" : undefined}
-              className={`flex items-center rounded-lg py-2 text-left text-slate-300 transition-colors hover:bg-slate-800 hover:text-white ${
+              className={`flex min-w-0 items-center rounded-lg py-2 text-left text-slate-300 transition-colors hover:bg-slate-800 hover:text-white ${
                 isCollapsed
                   ? "justify-center px-2"
                   : "flex-1 justify-start gap-3 px-3"

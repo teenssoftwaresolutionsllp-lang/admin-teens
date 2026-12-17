@@ -1,4 +1,5 @@
 import {Employee,SalaryComponent,PayslipBreakupItem,AttendanceStatus} from "./types";
+import { getProfessionalTaxAmount } from "./professional-tax";
 
 /**
  * Calculates employee profile completion percentage and identifies missing fields.
@@ -308,7 +309,9 @@ export function calculateSalaryBreakdown({
 
   // Professional Tax
   const ptAmount =
-    ptComponent && ptEligible ? Number(ptComponent.value || 0) : 0;
+    ptComponent && ptEligible
+      ? getProfessionalTaxAmount(grossSalary)
+      : 0;
 
   // ---------------------------------------------------------
   // LOP BASE

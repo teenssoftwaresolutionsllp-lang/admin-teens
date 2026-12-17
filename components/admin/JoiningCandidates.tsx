@@ -30,9 +30,16 @@ import {
   History,
   LayoutList,
   Check,
+  Download,
 } from "lucide-react";
 import jobTitlesData from "@/data/employee_job_titles.json";
 import countryPhoneCodesData from "@/data/phone-code.json";
+import { exportToExcel } from "@/lib/excel/exportToExcel";
+import { getProfessionalTaxAmount } from "@/lib/professional-tax";
+import {
+  isAlphabeticName,
+  sanitizeAlphabeticName,
+} from "@/lib/name-validation";
 
 const jobTitlesList: string[] = Array.from(
   new Set(
@@ -338,6 +345,30 @@ type Candidate = {
   };
 };
 
+type CandidateReportStatus =
+  | "all"
+  | "selected"
+  | "offer_sent"
+  | "offer_accepted"
+  | "offer_declined";
+type CandidateReportFormat = "xlsx" | "pdf";
+
+function getProfessionalTaxDefaults(annualCtcRupees: string) {
+  if (!annualCtcRupees.trim()) {
+    return { amount: null, monthlySalary: null };
+  }
+
+  const ctcRupees = Number(annualCtcRupees);
+  if (!Number.isFinite(ctcRupees) || ctcRupees < 0) {
+    return { amount: null, monthlySalary: null };
+  }
+
+  const monthlySalary = ctcRupees / 12;
+  const amount = getProfessionalTaxAmount(monthlySalary);
+
+  return { amount, monthlySalary };
+}
+
 const initialForm = {
   first_name: "",
   last_name: "",
@@ -354,7 +385,6 @@ const initialForm = {
   work_location: "",
   pf_eligible: "",
   esi_eligible: "",
-  pt_eligible: "",
   tds_eligible: "",
 };
 
@@ -453,6 +483,14 @@ export default function JoiningCandidates() {
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const tableScrollContainerRef = useRef<HTMLDivElement>(null);
+  const stickyTableScrollbarRef = useRef<HTMLDivElement>(null);
+  const [tableScrollbar, setTableScrollbar] = useState({
+    left: 0,
+    width: 0,
+    scrollWidth: 0,
+    visible: false,
+  });
 
   const [offerLoadingId, setOfferLoadingId] = useState<string | null>(null);
   const [offerDocuments, setOfferDocuments] = useState<Record<string, string>>(
@@ -478,7 +516,6 @@ export default function JoiningCandidates() {
     total_experience_months: "0",
     pf_eligible: "",
     esi_eligible: "",
-    pt_eligible: "",
     tds_eligible: "",
   });
 
@@ -492,6 +529,14 @@ export default function JoiningCandidates() {
 
   // Modal state for adding candidate
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [isReportsModalOpen, setIsReportsModalOpen] = useState(false);
+  const [reportDownloadStatus, setReportDownloadStatus] =
+    useState<CandidateReportStatus>("all");
+  const [reportDownloadFormat, setReportDownloadFormat] =
+    useState<CandidateReportFormat>("xlsx");
+  const [reportStartDate, setReportStartDate] = useState("");
+  const [reportEndDate, setReportEndDate] = useState("");
+  const [reportDownloading, setReportDownloading] = useState(false);
 
   // Table View Mode: "standard" vs "history"
   const [tableViewMode, setTableViewMode] = useState<"standard" | "history">("standard");
@@ -524,6 +569,13 @@ export default function JoiningCandidates() {
     type: "success" | "error";
     message: string;
   } | null>(null);
+
+  const newCandidatePtDefault = getProfessionalTaxDefaults(form.annual_ctc);
+  const newCandidatePtAmount = newCandidatePtDefault.amount ?? 0;
+  const offerEditPtDefault = getProfessionalTaxDefaults(
+    offerEditForm.annual_ctc
+  );
+  const offerEditPtAmount = offerEditPtDefault.amount ?? 0;
 
   const isMounted = useSyncExternalStore(
     () => () => {},
@@ -712,6 +764,77 @@ export default function JoiningCandidates() {
       joiningLetterSentCount,
     };
   }, [candidates]);
+
+  const candidateReportGroups = useMemo<
+    Array<{
+      status: Exclude<CandidateReportStatus, "all">;
+      label: string;
+      candidates: Candidate[];
+    }>
+  >(() => {
+    const newestFirst = (a: Candidate, b: Candidate) =>
+      new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+
+    return [
+      {
+        status: "selected",
+        label: "Selected Candidates",
+        candidates: candidates
+          .filter((candidate) => candidate.status === "selected")
+          .sort(newestFirst),
+      },
+      {
+        status: "offer_sent",
+        label: "Offer Sent Candidates",
+        candidates: candidates
+          .filter((candidate) => candidate.status === "offer_sent")
+          .sort(newestFirst),
+      },
+      {
+        status: "offer_accepted",
+        label: "Offer Accepted Candidates",
+        candidates: candidates
+          .filter((candidate) =>
+            ["offer_accepted", "joining_letter_sent", "joined"].includes(
+              candidate.status
+            )
+          )
+          .sort(newestFirst),
+      },
+      {
+        status: "offer_declined",
+        label: "Offer Rejected Candidates",
+        candidates: candidates
+          .filter((candidate) => candidate.status === "offer_declined")
+          .sort(newestFirst),
+      },
+    ];
+  }, [candidates]);
+
+  const filteredCandidateReportGroups = useMemo(() => {
+    const dateFormatter = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+
+    return candidateReportGroups.map((group) => ({
+      ...group,
+      candidates: group.candidates.filter((candidate) => {
+        if (!reportStartDate && !reportEndDate) return true;
+
+        const createdAt = new Date(candidate.created_at);
+        if (Number.isNaN(createdAt.getTime())) return false;
+
+        const createdDate = dateFormatter.format(createdAt);
+        return (
+          (!reportStartDate || createdDate >= reportStartDate) &&
+          (!reportEndDate || createdDate <= reportEndDate)
+        );
+      }),
+    }));
+  }, [candidateReportGroups, reportStartDate, reportEndDate]);
 
   // Pipeline Filtered Candidates
   // Pipeline Filtered Candidates
@@ -974,6 +1097,63 @@ export default function JoiningCandidates() {
     tableViewMode,
   ]);
 
+  useEffect(() => {
+    const container = tableScrollContainerRef.current;
+
+    if (!container || tableViewMode !== "standard") {
+      setTableScrollbar((current) =>
+        current.visible ? { ...current, visible: false } : current
+      );
+      return;
+    }
+
+    const updateScrollbar = () => {
+      const rect = container.getBoundingClientRect();
+      const left = Math.max(0, rect.left);
+      const right = Math.min(window.innerWidth, rect.right);
+      const width = Math.max(0, right - left);
+      const visible =
+        rect.bottom > 0 &&
+        rect.top < window.innerHeight &&
+        rect.right > 0 &&
+        rect.left < window.innerWidth &&
+        container.scrollWidth > container.clientWidth;
+
+      setTableScrollbar((current) => {
+        if (
+          current.left === left &&
+          current.width === width &&
+          current.scrollWidth === container.scrollWidth &&
+          current.visible === visible
+        ) {
+          return current;
+        }
+
+        return {
+          left,
+          width,
+          scrollWidth: container.scrollWidth,
+          visible,
+        };
+      });
+    };
+
+    const resizeObserver = new ResizeObserver(updateScrollbar);
+    resizeObserver.observe(container);
+    const table = container.querySelector("table");
+    if (table) resizeObserver.observe(table);
+
+    window.addEventListener("scroll", updateScrollbar, true);
+    window.addEventListener("resize", updateScrollbar);
+    updateScrollbar();
+
+    return () => {
+      resizeObserver.disconnect();
+      window.removeEventListener("scroll", updateScrollbar, true);
+      window.removeEventListener("resize", updateScrollbar);
+    };
+  }, [filteredPipelineCandidates.length, tableViewMode]);
+
   const activePipelineFiltersCount = [
     pipelineSearch.trim() !== "",
     pipelineStatus !== "all",
@@ -1006,6 +1186,20 @@ export default function JoiningCandidates() {
     }).format(num);
   }
 
+  function formatCandidateReportDate(dateStr?: string | null) {
+    if (!dateStr) return "";
+
+    const date = new Date(dateStr);
+    if (Number.isNaN(date.getTime())) return dateStr.slice(0, 10);
+
+    return new Intl.DateTimeFormat("en-IN", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      timeZone: "Asia/Kolkata",
+    }).format(date);
+  }
+
   function formatTimelineDate(dateStr?: string | null) {
     if (!dateStr) return null;
     try {
@@ -1021,6 +1215,202 @@ export default function JoiningCandidates() {
       });
     } catch {
       return dateStr;
+    }
+  }
+
+  async function downloadCandidateReport() {
+    if (reportStartDate && reportEndDate && reportStartDate > reportEndDate) {
+      showToast("error", "The start date must be on or before the end date.");
+      return;
+    }
+
+    const selectedGroups =
+      reportDownloadStatus === "all"
+        ? filteredCandidateReportGroups
+        : filteredCandidateReportGroups.filter(
+            (group) => group.status === reportDownloadStatus
+          );
+    const reportCandidates = selectedGroups.flatMap((group) =>
+      group.candidates.map((candidate) => ({
+        candidate,
+        reportStatus: group.label.replace(/ Candidates$/, ""),
+      }))
+    );
+
+    if (reportCandidates.length === 0) {
+      showToast("error", "There are no candidates in the selected report.");
+      return;
+    }
+
+    const dateRangeLabel =
+      [
+        reportStartDate && `From ${reportStartDate}`,
+        reportEndDate && `Through ${reportEndDate}`,
+      ]
+        .filter(Boolean)
+        .join(" ") || "All dates";
+
+    setReportDownloading(true);
+
+    try {
+      if (reportDownloadFormat === "xlsx") {
+        await exportToExcel({
+          fileName: `candidate-report-${reportDownloadStatus}${reportStartDate ? `-${reportStartDate}` : ""}${reportEndDate ? `-${reportEndDate}` : ""}`,
+          sheetName: "Candidate Report",
+          title: "Candidate Report",
+          subtitle: `${dateRangeLabel} · Generated ${new Date().toLocaleDateString("en-IN")}`,
+          columns: [
+            { header: "Candidate", key: "candidate", width: 26 },
+            { header: "Email", key: "email", width: 32 },
+            { header: "Mobile", key: "mobile", width: 18 },
+            { header: "Designation", key: "designation", width: 28 },
+            { header: "Department", key: "department", width: 22 },
+            { header: "Employment Type", key: "employmentType", width: 18 },
+            { header: "Work Location", key: "workLocation", width: 20 },
+            { header: "Gender", key: "gender", width: 14 },
+            { header: "Experience", key: "experience", width: 20 },
+            { header: "Annual CTC", key: "annualCtc", width: 18 },
+            { header: "Joining Date", key: "joiningDate", width: 18 },
+            { header: "Status", key: "status", width: 22 },
+            { header: "Created Date", key: "createdDate", width: 18 },
+            { header: "Rejection Reason", key: "rejectionReason", width: 36 },
+            { header: "PF Eligible", key: "pfEligible", width: 14 },
+            { header: "ESI Eligible", key: "esiEligible", width: 14 },
+            { header: "PT Eligible", key: "ptEligible", width: 14 },
+            { header: "TDS Eligible", key: "tdsEligible", width: 14 },
+          ],
+          rows: reportCandidates.map(({ candidate, reportStatus }) => ({
+            candidate: `${candidate.first_name} ${candidate.last_name}`.trim(),
+            email: candidate.personal_email,
+            mobile: candidate.mobile_number,
+            designation: candidate.designation,
+            department: candidate.department,
+            employmentType: candidate.employment_type,
+            workLocation: candidate.work_location,
+            gender: candidate.gender,
+            experience:
+              candidate.experience_level === "fresher"
+                ? "Fresher"
+                : `${candidate.total_experience_years ?? 0} years ${candidate.total_experience_months ?? 0} months`,
+            annualCtc: candidate.annual_ctc,
+            joiningDate: formatCandidateReportDate(candidate.joining_date),
+            status: reportStatus,
+            createdDate: formatCandidateReportDate(candidate.created_at),
+            rejectionReason: candidate.offer_rejection_reason,
+            pfEligible:
+              typeof candidate.pf_eligible === "boolean"
+                ? candidate.pf_eligible
+                  ? "Yes"
+                  : "No"
+                : "",
+            esiEligible:
+              typeof candidate.esi_eligible === "boolean"
+                ? candidate.esi_eligible
+                  ? "Yes"
+                  : "No"
+                : "",
+            ptEligible:
+              typeof candidate.pt_eligible === "boolean"
+                ? candidate.pt_eligible
+                  ? "Yes"
+                  : "No"
+                : "",
+            tdsEligible:
+              typeof candidate.tds_eligible === "boolean"
+                ? candidate.tds_eligible
+                  ? "Yes"
+                  : "No"
+                : "",
+          })),
+        });
+      } else {
+        const response = await fetch("/api/joining/candidate-report-pdf", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            dateRange: dateRangeLabel,
+            groups: selectedGroups.map((group) => ({
+                label: group.label,
+                candidates: group.candidates.map((candidate) => ({
+                  name: `${candidate.first_name} ${candidate.last_name}`.trim(),
+                  email: candidate.personal_email || "",
+                  mobile: candidate.mobile_number || "",
+                  designation: candidate.designation || "",
+                  department: candidate.department || "",
+                  employmentType: candidate.employment_type || "",
+                  workLocation: candidate.work_location || "",
+                  gender: candidate.gender || "",
+                  experience:
+                    candidate.experience_level === "fresher"
+                      ? "Fresher"
+                      : `${candidate.total_experience_years ?? 0} years ${candidate.total_experience_months ?? 0} months`,
+                  annualCtc: String(candidate.annual_ctc ?? ""),
+                  joiningDate: formatCandidateReportDate(candidate.joining_date),
+                  status: group.label.replace(/ Candidates$/, ""),
+                  createdDate: formatCandidateReportDate(candidate.created_at),
+                  rejectionReason: candidate.offer_rejection_reason || "",
+                  pfEligible:
+                    typeof candidate.pf_eligible === "boolean"
+                      ? candidate.pf_eligible
+                        ? "Yes"
+                        : "No"
+                      : "",
+                  esiEligible:
+                    typeof candidate.esi_eligible === "boolean"
+                      ? candidate.esi_eligible
+                        ? "Yes"
+                        : "No"
+                      : "",
+                  ptEligible:
+                    typeof candidate.pt_eligible === "boolean"
+                      ? candidate.pt_eligible
+                        ? "Yes"
+                        : "No"
+                      : "",
+                  tdsEligible:
+                    typeof candidate.tds_eligible === "boolean"
+                      ? candidate.tds_eligible
+                        ? "Yes"
+                        : "No"
+                      : "",
+                })),
+            })),
+          }),
+        });
+
+        if (!response.ok) {
+          const errorBody: unknown = await response.json();
+          const errorMessage =
+            typeof errorBody === "object" &&
+            errorBody !== null &&
+            "error" in errorBody &&
+            typeof errorBody.error === "string"
+                ? errorBody.error
+                : "Unable to download the PDF report.";
+          throw new Error(errorMessage);
+        }
+
+        const pdfBlob = await response.blob();
+        const downloadUrl = URL.createObjectURL(pdfBlob);
+        const downloadLink = document.createElement("a");
+        downloadLink.href = downloadUrl;
+        downloadLink.download = `candidate-report-${reportDownloadStatus}.pdf`;
+        document.body.appendChild(downloadLink);
+        downloadLink.click();
+        downloadLink.remove();
+        window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+      }
+
+      showToast("success", "Candidate report downloaded.");
+    } catch (error) {
+      showToast(
+        "error",
+        error instanceof Error
+          ? error.message
+          : "Unable to download the candidate report."
+      );
+    } finally {
+      setReportDownloading(false);
     }
   }
 
@@ -1082,7 +1472,10 @@ export default function JoiningCandidates() {
       !form.designation.trim() ||
       !form.department ||
       !form.employment_type ||
-      !form.work_location
+      !form.work_location ||
+      !form.annual_ctc.trim() ||
+      !Number.isFinite(Number(form.annual_ctc)) ||
+      Number(form.annual_ctc) < 0
     ) {
       showToast(
         "error",
@@ -1092,14 +1485,21 @@ export default function JoiningCandidates() {
     }
 
     if (
+      !isAlphabeticName(form.first_name) ||
+      !isAlphabeticName(form.last_name)
+    ) {
+      showToast("error", "Names can contain letters and spaces only.");
+      return;
+    }
+
+    if (
       !form.pf_eligible ||
       !form.esi_eligible ||
-      !form.pt_eligible ||
       !form.tds_eligible
     ) {
       showToast(
         "error",
-        "Select applicability for PF, ESI, Professional Tax, and TDS."
+        "Select applicability for PF, ESI, and TDS."
       );
       return;
     }
@@ -1129,7 +1529,7 @@ export default function JoiningCandidates() {
           work_location: form.work_location,
           pf_eligible: form.pf_eligible === "true",
           esi_eligible: form.esi_eligible === "true",
-          pt_eligible: form.pt_eligible === "true",
+          pt_eligible: newCandidatePtAmount > 0,
           tds_eligible: form.tds_eligible === "true",
           experience_level: form.experience_level,
           total_experience_years:
@@ -1280,6 +1680,23 @@ export default function JoiningCandidates() {
         );
       }
 
+      const sentAt =
+        result.document?.sent_at ?? new Date().toISOString();
+      setCandidates((current) =>
+        current.map((item) =>
+          item.id !== candidate.id
+            ? item
+            : {
+                ...item,
+                joining_documents: item.joining_documents?.map((document) =>
+                  document.id === documentId
+                    ? { ...document, sent_at: sentAt }
+                    : document
+                ),
+              }
+        )
+      );
+
       showToast(
         "success",
         result.message || `Offer letter sent successfully to ${recipient}.`
@@ -1311,7 +1728,7 @@ export default function JoiningCandidates() {
       department: candidate.department ?? "",
       employment_type: candidate.employment_type ?? "",
       work_location: candidate.work_location ?? "",
-      annual_ctc: String(Number(candidate.annual_ctc ?? 0) / 100000),
+      annual_ctc: String(Number(candidate.annual_ctc ?? 0)),
       experience_level: candidate.experience_level ?? "fresher",
       total_experience_years: String(
         candidate.total_experience_years ?? 0
@@ -1327,10 +1744,6 @@ export default function JoiningCandidates() {
         candidate.esi_eligible == null
           ? ""
           : String(candidate.esi_eligible),
-      pt_eligible:
-        candidate.pt_eligible == null
-          ? ""
-          : String(candidate.pt_eligible),
       tds_eligible:
         candidate.tds_eligible == null
           ? ""
@@ -1368,12 +1781,19 @@ export default function JoiningCandidates() {
       !offerEditForm.work_location ||
       !offerEditForm.pf_eligible ||
       !offerEditForm.esi_eligible ||
-      !offerEditForm.pt_eligible ||
       !offerEditForm.tds_eligible
     ) {
       setOfferEditError(
         "Please complete all candidate, employment, and statutory details."
       );
+      return;
+    }
+
+    if (
+      !isAlphabeticName(offerEditForm.first_name) ||
+      !isAlphabeticName(offerEditForm.last_name)
+    ) {
+      setOfferEditError("Names can contain letters and spaces only.");
       return;
     }
 
@@ -1444,12 +1864,12 @@ export default function JoiningCandidates() {
           last_name: offerEditForm.last_name.trim(),
           personal_email: offerEditForm.personal_email.trim(),
           mobile_number: offerEditForm.mobile_number.trim(),
-          annual_ctc: Math.round(ctc * 100000),
+          annual_ctc: Math.round(ctc),
           total_experience_years: years,
           total_experience_months: months,
           pf_eligible: offerEditForm.pf_eligible === "true",
           esi_eligible: offerEditForm.esi_eligible === "true",
-          pt_eligible: offerEditForm.pt_eligible === "true",
+          pt_eligible: offerEditPtAmount > 0,
           tds_eligible: offerEditForm.tds_eligible === "true",
         }),
       });
@@ -1613,6 +2033,14 @@ export default function JoiningCandidates() {
         <div className="flex items-center gap-3">
           <button
             type="button"
+            onClick={() => setIsReportsModalOpen(true)}
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50"
+          >
+            <FileText className="h-4 w-4 text-indigo-600" />
+            <span>Candidate Reports</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setIsCreateModalOpen(true)}
             className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white shadow-xs hover:bg-indigo-700 shadow-indigo-100 transition cursor-pointer"
           >
@@ -1656,6 +2084,42 @@ export default function JoiningCandidates() {
             )}
           </div>
         </button> */}
+
+                <button
+          type="button"
+          onClick={() =>
+            setPipelineStatus(
+              pipelineStatus === "selected" ? "all" : "selected"
+            )
+          }
+          className={`relative overflow-hidden rounded-2xl border p-4 text-left shadow-xs transition-all hover:-translate-y-0.5 hover:shadow-md cursor-pointer ${
+            pipelineStatus === "selected"
+              ? "border-amber-400 bg-gradient-to-br from-amber-100/90 via-white to-amber-50/60 ring-2 ring-amber-500 shadow-md"
+              : "border-amber-100 bg-gradient-to-br from-amber-50/70 via-white to-amber-50/30 hover:border-amber-300"
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wider text-amber-700">
+               IN PIPELINE
+            </span>
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500 text-white shadow-xs">
+              <Clock className="h-4 w-4" />
+            </div>
+          </div>
+          <p className="mt-2 text-2xl sm:text-3xl font-extrabold text-slate-900">
+            {pipelineMetrics.selected}
+          </p>
+          <div className="mt-1 flex items-center justify-between">
+            <span className="text-xs text-amber-600/80 font-medium truncate">
+              Draft / offer not yet generated
+            </span>
+            {pipelineStatus === "selected" && (
+              <span className="shrink-0 rounded-full bg-amber-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                Active
+              </span>
+            )}
+          </div>
+        </button>
 
         {/* Offers Sent */}
         <button
@@ -1732,7 +2196,7 @@ export default function JoiningCandidates() {
         </button>
 
         {/* Offer Selected / Draft */}
-        <button
+        {/* <button
           type="button"
           onClick={() =>
             setPipelineStatus(
@@ -1766,7 +2230,7 @@ export default function JoiningCandidates() {
               </span>
             )}
           </div>
-        </button>
+        </button> */}
 
         {/* Offers Declined */}
         <button
@@ -1808,6 +2272,273 @@ export default function JoiningCandidates() {
           </div>
         </button>
       </div>
+
+      {/* Candidate Reports Modal */}
+      {isMounted &&
+        isReportsModalOpen &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[9990] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget && !reportDownloading) {
+                setIsReportsModalOpen(false);
+              }
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="candidate-reports-title"
+              className="flex max-h-[92vh] w-full max-w-7xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+            >
+              <div className="flex items-start justify-between gap-4 border-b border-slate-100 px-5 py-4 sm:px-6">
+                <div>
+                  <h2
+                    id="candidate-reports-title"
+                    className="text-lg font-bold text-slate-900 sm:text-xl"
+                  >
+                    Candidate Reports
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-500 sm:text-sm">
+                    Candidate details grouped by offer status.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsReportsModalOpen(false)}
+                  aria-label="Close candidate reports"
+                  className="rounded-lg p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-6">
+                <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 sm:flex-row sm:items-end">
+                  <div>
+                    <label
+                      htmlFor="candidate-report-start-date"
+                      className="mb-1 block text-xs font-semibold text-slate-600"
+                    >
+                      Added from
+                    </label>
+                    <input
+                      id="candidate-report-start-date"
+                      type="date"
+                      value={reportStartDate}
+                      max={reportEndDate || undefined}
+                      onChange={(event) => setReportStartDate(event.target.value)}
+                      className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="candidate-report-end-date"
+                      className="mb-1 block text-xs font-semibold text-slate-600"
+                    >
+                      Added through
+                    </label>
+                    <input
+                      id="candidate-report-end-date"
+                      type="date"
+                      value={reportEndDate}
+                      min={reportStartDate || undefined}
+                      onChange={(event) => setReportEndDate(event.target.value)}
+                      className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReportStartDate("");
+                      setReportEndDate("");
+                    }}
+                    disabled={!reportStartDate && !reportEndDate}
+                    className="rounded-lg px-3 py-2 text-sm font-semibold text-indigo-700 transition hover:bg-indigo-50 disabled:cursor-not-allowed disabled:text-slate-400"
+                  >
+                    Clear dates
+                  </button>
+                  {reportStartDate &&
+                    reportEndDate &&
+                    reportStartDate > reportEndDate && (
+                      <p role="alert" className="text-xs font-medium text-red-600">
+                        Start date must be on or before end date.
+                      </p>
+                    )}
+                </div>
+
+                {filteredCandidateReportGroups.map((group) => (
+                  <section
+                    key={group.status}
+                    className="overflow-hidden rounded-xl border border-slate-200"
+                  >
+                    <div className="flex items-center justify-between gap-3 border-b border-slate-100 bg-slate-50 px-4 py-3">
+                      <h3 className="text-sm font-bold text-slate-800">
+                        {group.label}
+                      </h3>
+                      <span className="rounded-full bg-white px-2.5 py-1 text-xs font-semibold text-slate-600 ring-1 ring-slate-200">
+                        {group.candidates.length}
+                      </span>
+                    </div>
+
+                    {group.candidates.length === 0 ? (
+                      <p className="px-4 py-5 text-sm text-slate-500">
+                        No candidates in this status.
+                      </p>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full min-w-[1050px] text-left text-xs">
+                          <thead className="bg-white text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                            <tr>
+                              <th className="px-4 py-3">Candidate</th>
+                              <th className="px-4 py-3">Contact</th>
+                              <th className="px-4 py-3">Role &amp; Department</th>
+                              <th className="px-4 py-3">Annual CTC</th>
+                              <th className="px-4 py-3">Experience</th>
+                              <th className="px-4 py-3">Joining Date</th>
+                              <th className="px-4 py-3">Rejection Reason</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {group.candidates.map((candidate) => (
+                              <tr key={candidate.id} className="align-top">
+                                <td className="px-4 py-3">
+                                  <p className="font-semibold text-slate-900">
+                                    {candidate.first_name} {candidate.last_name}
+                                  </p>
+                                  <p className="mt-0.5 text-[11px] text-slate-400">
+                                    Added{" "}
+                                    {new Date(candidate.created_at).toLocaleDateString(
+                                      "en-IN"
+                                    )}
+                                  </p>
+                                </td>
+                                <td className="px-4 py-3">
+                                  <p className="text-slate-700">
+                                    {candidate.mobile_number || "—"}
+                                  </p>
+                                  <p className="mt-0.5 max-w-[220px] truncate text-[11px] text-slate-500">
+                                    {candidate.personal_email || "—"}
+                                  </p>
+                                </td>
+                                <td className="px-4 py-3">
+                                  <p className="font-medium text-slate-800">
+                                    {candidate.designation || "—"}
+                                  </p>
+                                  <p className="mt-0.5 text-[11px] text-indigo-600">
+                                    {candidate.department || "Unassigned"}
+                                  </p>
+                                  <p className="mt-0.5 text-[11px] text-slate-500">
+                                    {candidate.employment_type || "—"} ·{" "}
+                                    {candidate.work_location || "—"}
+                                  </p>
+                                </td>
+                                <td className="px-4 py-3 font-semibold text-slate-800">
+                                  {formatCandidateCurrency(candidate.annual_ctc)}
+                                </td>
+                                <td className="px-4 py-3 text-slate-600">
+                                  {candidate.experience_level === "fresher"
+                                    ? "Fresher"
+                                    : `${candidate.total_experience_years ?? 0}y ${candidate.total_experience_months ?? 0}m`}
+                                </td>
+                                <td className="px-4 py-3 text-slate-600">
+                                  {candidate.joining_date
+                                    ? new Date(
+                                        candidate.joining_date
+                                      ).toLocaleDateString("en-IN")
+                                    : "—"}
+                                </td>
+                                <td className="max-w-[220px] px-4 py-3 text-slate-600">
+                                  {candidate.offer_rejection_reason || "—"}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </section>
+                ))}
+              </div>
+
+              <div className="flex flex-col gap-3 border-t border-slate-100 bg-white px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <label
+                      htmlFor="candidate-report-download-status"
+                      className="text-xs font-semibold text-slate-600"
+                    >
+                      Report
+                    </label>
+                    <select
+                      id="candidate-report-download-status"
+                      value={reportDownloadStatus}
+                      onChange={(event) =>
+                        setReportDownloadStatus(
+                          event.target.value as CandidateReportStatus
+                        )
+                      }
+                      className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                    >
+                      <option value="all">All candidate statuses</option>
+                      <option value="selected">Selected candidates</option>
+                      <option value="offer_sent">Offer sent candidates</option>
+                      <option value="offer_accepted">
+                        Offer accepted candidates
+                      </option>
+                      <option value="offer_declined">
+                        Offer rejected candidates
+                      </option>
+                    </select>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <label
+                      htmlFor="candidate-report-download-format"
+                      className="text-xs font-semibold text-slate-600"
+                    >
+                      Format
+                    </label>
+                    <select
+                      id="candidate-report-download-format"
+                      value={reportDownloadFormat}
+                      onChange={(event) =>
+                        setReportDownloadFormat(
+                          event.target.value as CandidateReportFormat
+                        )
+                      }
+                      className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                    >
+                      <option value="xlsx">Excel (.xlsx)</option>
+                      <option value="pdf">PDF (.pdf)</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsReportsModalOpen(false)}
+                    disabled={reportDownloading}
+                    className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void downloadCandidateReport()}
+                    disabled={reportDownloading}
+                    className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    <Download className="h-4 w-4" />
+                    {reportDownloading
+                      ? "Preparing..."
+                      : `Download ${reportDownloadFormat === "pdf" ? "PDF" : "Excel"}`}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* New Candidate & Offer Setup Modal */}
       {isMounted &&
@@ -1866,9 +2597,14 @@ export default function JoiningCandidates() {
                 <input
                   required
                   maxLength={100}
+                  pattern="[A-Za-z ]+"
+                  title="Use letters and spaces only."
                   value={form.first_name}
                   onChange={(e) =>
-                    updateField("first_name", e.target.value)
+                    updateField(
+                      "first_name",
+                      sanitizeAlphabeticName(e.target.value)
+                    )
                   }
                   className={inputClass}
                   placeholder="First name"
@@ -1880,9 +2616,14 @@ export default function JoiningCandidates() {
                 <input
                   required
                   maxLength={100}
+                  pattern="[A-Za-z ]+"
+                  title="Use letters and spaces only."
                   value={form.last_name}
                   onChange={(e) =>
-                    updateField("last_name", e.target.value)
+                    updateField(
+                      "last_name",
+                      sanitizeAlphabeticName(e.target.value)
+                    )
                   }
                   className={inputClass}
                   placeholder="Last name"
@@ -1956,7 +2697,7 @@ export default function JoiningCandidates() {
                   <option value="female">Female</option>
                   <option value="non_binary">Non-binary</option>
                   <option value="prefer_not_to_say">
-                    Prefer not to say
+                    Others
                   </option>
                 </select>
               </label>
@@ -2020,8 +2761,10 @@ export default function JoiningCandidates() {
                 >
                   <option value="">Select employment type</option>
                   <option value="full_time">Full-time</option>
+                  <option value="part_time">Part-time</option>
                   <option value="contract">Contract</option>
-                  <option value="intern">Intern</option>
+                  <option value="C2H">C2H</option>
+                  <option value="intern">Internship</option>
                 </select>
               </label>
 
@@ -2043,23 +2786,23 @@ export default function JoiningCandidates() {
               </label>
 
               <label className={labelClass}>
-                Annual CTC (in lakhs) *
+                Annual CTC (₹/year) *
                 <input
                   required
                   type="number"
                   min="0"
-                  max="9999999"
-                  step="0.01"
+                  max="999999900000"
+                  step="1"
                   value={form.annual_ctc}
                   onChange={(e) =>
                     updateField("annual_ctc", e.target.value)
                   }
                   className={inputClass}
-                  placeholder="e.g. 14"
+                  placeholder="e.g. 120000"
                 />
 
                 <span className="mt-1 block text-xs font-normal text-slate-500">
-                  Enter 14 for ₹14,00,000 per year.
+                  Enter 120000 for ₹1,20,000 per year.
                 </span>
               </label>
             </div>
@@ -2072,9 +2815,8 @@ export default function JoiningCandidates() {
             </h3>
 
             <p className="mb-4 text-xs text-slate-500">
-              Confirm whether each statutory item applies to this candidate.
-              These selections will be shown in the offer letter and can be
-              verified again during onboarding and payroll setup.
+              Select PF, ESI, and TDS applicability. Professional Tax is
+              calculated automatically from annual CTC.
             </p>
 
             <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
@@ -2082,8 +2824,6 @@ export default function JoiningCandidates() {
                 [
                   ["pf_eligible", "PF applicability"],
                   ["esi_eligible", "ESI applicability"],
-                  ["pt_eligible", "Professional Tax applicability"],
-                  ["tds_eligible", "TDS applicability"],
                 ] as const
               ).map(([field, label]) => (
                 <label key={field} className={labelClass}>
@@ -2103,11 +2843,47 @@ export default function JoiningCandidates() {
                   </select>
                 </label>
               ))}
+
+              <label className={labelClass}>
+                Professional Tax (monthly) *
+                <div
+                  aria-live="polite"
+                  className="mt-1.5 flex min-h-11 w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-medium text-slate-800"
+                >
+                  <span
+                    className={
+                      newCandidatePtDefault.amount === null ||
+                      newCandidatePtAmount === 0
+                        ? "text-slate-400"
+                        : "text-slate-800"
+                    }
+                  >
+                    ₹{newCandidatePtAmount.toLocaleString("en-IN")} / month
+                  </span>
+                </div>
+              </label>
+
+              <label className={labelClass}>
+                TDS applicability *
+                <select
+                  required
+                  value={form.tds_eligible}
+                  onChange={(event) =>
+                    updateField("tds_eligible", event.target.value)
+                  }
+                  className={inputClass}
+                >
+                  <option value="">Select</option>
+                  <option value="true">Applicable</option>
+                  <option value="false">Not applicable</option>
+                </select>
+              </label>
             </div>
 
             <p className="mt-3 text-xs text-slate-500">
-              Applicability is subject to applicable law and final HR/payroll
-              verification. TDS is tax withholding.
+              Professional Tax is calculated from monthly CTC. PF, ESI, and TDS
+              selections are subject to final HR/payroll verification. TDS is
+              tax withholding.
             </p>
           </div>
 
@@ -2687,7 +3463,19 @@ export default function JoiningCandidates() {
             })}
           </div>
         ) : (
-          <div className="w-full overflow-x-auto rounded-xl border border-slate-200/80">
+          <div
+            ref={tableScrollContainerRef}
+            onScroll={(event) => {
+              const stickyScrollbar = stickyTableScrollbarRef.current;
+              if (
+                stickyScrollbar &&
+                stickyScrollbar.scrollLeft !== event.currentTarget.scrollLeft
+              ) {
+                stickyScrollbar.scrollLeft = event.currentTarget.scrollLeft;
+              }
+            }}
+            className="w-full overflow-x-auto rounded-xl border border-slate-200/80"
+          >
             <table className="w-full min-w-[1250px] text-left text-xs sm:text-sm">
               <thead className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                 <tr>
@@ -2720,11 +3508,19 @@ export default function JoiningCandidates() {
               </thead>
 
               <tbody className="divide-y divide-slate-100">
-                {filteredPipelineCandidates.map((candidate) => (
-                  <tr
-                    key={candidate.id}
-                    className="transition-colors hover:bg-slate-50/70"
-                  >
+                {filteredPipelineCandidates.map((candidate) => {
+                  const offerEmailSent =
+                    candidate.joining_documents?.some(
+                      (document) =>
+                        document.id === offerDocuments[candidate.id] &&
+                        Boolean(document.sent_at)
+                    ) ?? false;
+
+                  return (
+                    <tr
+                      key={candidate.id}
+                      className="transition-colors hover:bg-slate-50/70"
+                    >
                     {/* Candidate */}
                     <td className="px-4 py-3.5 align-middle">
                       <div className="flex items-center gap-3">
@@ -2745,13 +3541,13 @@ export default function JoiningCandidates() {
                     {/* Contact */}
                     <td className="px-4 py-3.5 align-middle">
                       <div className="space-y-0.5">
-                        <div className="flex items-center gap-1.5 text-xs text-slate-700">
-                          <Mail className="h-3 w-3 text-slate-400 shrink-0" />
-                          <span className="truncate max-w-[180px]">{candidate.personal_email}</span>
-                        </div>
-                        <div className="flex items-center gap-1.5 text-[11px] text-slate-400 font-mono">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
                           <Phone className="h-3 w-3 text-slate-400 shrink-0" />
                           <span>{candidate.mobile_number}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                          <Mail className="h-3 w-3 text-slate-400 shrink-0" />
+                          <span className="truncate max-w-[180px]">{candidate.personal_email}</span>
                         </div>
                       </div>
                     </td>
@@ -2834,84 +3630,108 @@ export default function JoiningCandidates() {
                         </button>
 
                         {/* Offer Action */}
-                        {offerDocuments[candidate.id] ? (
-                          <div className="flex shrink-0 items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handlePreviewOffer(offerDocuments[candidate.id])
-                              }
-                              disabled={offerLoadingId === candidate.id}
-                              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-xs transition hover:bg-slate-50"
-                            >
-                              <Eye className="h-3.5 w-3.5" />
-                              View Offer
-                            </button>
+{offerDocuments[candidate.id] ? (
+  <button
+    type="button"
+    onClick={() =>
+      handlePreviewOffer(offerDocuments[candidate.id])
+    }
+    disabled={offerLoadingId === candidate.id}
+    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-xs transition hover:bg-slate-50"
+  >
+    <Eye className="h-3.5 w-3.5" />
+    View Offer
+  </button>
+) : candidate.status === "selected" ? (
+  <button
+    type="button"
+    onClick={() => void handleGenerateOffer(candidate)}
+    disabled={offerLoadingId === candidate.id}
+    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
+  >
+    <FileText className="h-3.5 w-3.5" />
+    {offerLoadingId === candidate.id ? "Generating..." : "Generate Offer"}
+  </button>
+) : null}
 
-                            {candidate.status !== "offer_declined" && (
-                              <button
-                                type="button"
-                                onClick={() => void handleSendOfferEmail(candidate)}
-                                disabled={offerLoadingId === candidate.id}
-                                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-50"
-                              >
-                                <Mail className="h-3.5 w-3.5" />
-                                {offerLoadingId === candidate.id ? "Sending..." : "Send Email"}
-                              </button>
-                            )}
-                          </div>
-                        ) : candidate.status === "selected" ? (
-                          <button
-                            type="button"
-                            onClick={() => void handleGenerateOffer(candidate)}
-                            disabled={offerLoadingId === candidate.id}
-                            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
-                          >
-                            <FileText className="h-3.5 w-3.5" />
-                            {offerLoadingId === candidate.id
-                              ? "Generating..."
-                              : "Generate Offer"}
-                          </button>
-                        ) : null}
+{/* Edit Offer - above Send Email */}
+{(candidate.status === "selected" ||
+  candidate.status === "offer_sent") && (
+  <button
+    type="button"
+    onClick={() => handleEditOffer(candidate)}
+    disabled={offerLoadingId === candidate.id || offerEditSaving}
+    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 shadow-xs transition hover:bg-indigo-50 disabled:opacity-50"
+  >
+    <FileText className="h-3.5 w-3.5" />
+    Edit Offer
+  </button>
+)}
 
+{/* Send Email - below Edit Offer */}
+{offerDocuments[candidate.id] &&
+  candidate.status !== "offer_declined" &&
+  candidate.status !== "offer_accepted" &&
+  !offerEmailSent && (
+    <button
+      type="button"
+      onClick={() => void handleSendOfferEmail(candidate)}
+      disabled={offerLoadingId === candidate.id}
+      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      <Mail className="h-3.5 w-3.5" />
+      {offerLoadingId === candidate.id ? "Sending..." : "Send Email"}
+    </button>
+  )}
 
-                        {(candidate.status === "selected" ||
-                          candidate.status === "offer_sent") && (
-                            <button
-                              type="button"
-                              onClick={() => handleEditOffer(candidate)}
-                              disabled={
-                                offerLoadingId === candidate.id ||
-                                offerEditSaving
-                              }
-                              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 shadow-xs transition hover:bg-indigo-50 disabled:opacity-50"
-                            >
-                              <FileText className="h-3.5 w-3.5" />
-                              Edit Offer
-                            </button>
-                        )}
-
-                        {candidate.status === "offer_accepted" && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setConfirmMoveCandidate(candidate)
-                            }
-                            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700"
-                          >
-                            <span>Move to Add Employee</span>
-                            <ArrowRight className="h-3.5 w-3.5" />
-                          </button>
-                        )}
+{candidate.status === "offer_accepted" && (
+  <button
+    type="button"
+    onClick={() => setConfirmMoveCandidate(candidate)}
+    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700"
+  >
+    <span>Move to Add Employee</span>
+    <ArrowRight className="h-3.5 w-3.5" />
+  </button>
+)}
                       </div>
                     </td>
-                  </tr>
-                ))}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </section>
+
+      {isMounted &&
+        tableScrollbar.visible &&
+        createPortal(
+          <div
+            ref={stickyTableScrollbarRef}
+            role="region"
+            aria-label="Scroll candidate table horizontally"
+            tabIndex={0}
+            onScroll={(event) => {
+              const tableContainer = tableScrollContainerRef.current;
+              if (
+                tableContainer &&
+                tableContainer.scrollLeft !== event.currentTarget.scrollLeft
+              ) {
+                tableContainer.scrollLeft = event.currentTarget.scrollLeft;
+              }
+            }}
+            style={{
+              left: tableScrollbar.left,
+              width: tableScrollbar.width,
+            }}
+            className="fixed bottom-0 z-[100] h-4 overflow-x-auto border-t border-slate-300 bg-slate-200/95 shadow-[0_-2px_8px_rgba(15,23,42,0.12)]"
+          >
+            <div style={{ width: tableScrollbar.scrollWidth, height: 1 }} />
+          </div>,
+          document.body
+        )}
 
       {/* Edit Offer modal */}
       {isMounted &&
@@ -2968,10 +3788,14 @@ export default function JoiningCandidates() {
                       First name *
                       <input
                         value={offerEditForm.first_name}
+                        pattern="[A-Za-z ]+"
+                        title="Use letters and spaces only."
                         onChange={(e) =>
                           setOfferEditForm((v) => ({
                             ...v,
-                            first_name: e.target.value,
+                            first_name: sanitizeAlphabeticName(
+                              e.target.value
+                            ),
                           }))
                         }
                         className={inputClass}
@@ -2984,10 +3808,14 @@ export default function JoiningCandidates() {
                       Surname / Last name *
                       <input
                         value={offerEditForm.last_name}
+                        pattern="[A-Za-z ]+"
+                        title="Use letters and spaces only."
                         onChange={(e) =>
                           setOfferEditForm((v) => ({
                             ...v,
-                            last_name: e.target.value,
+                            last_name: sanitizeAlphabeticName(
+                              e.target.value
+                            ),
                           }))
                         }
                         className={inputClass}
@@ -3136,11 +3964,12 @@ export default function JoiningCandidates() {
                     </label>
 
                     <label className={labelClass}>
-                      Annual CTC (in lakhs) *
+                      Annual CTC (₹/year) *
                       <input
                         type="number"
-                        min="0.01"
-                        step="0.01"
+                        min="1"
+                        max="999999900000"
+                        step="1"
                         value={offerEditForm.annual_ctc}
                         onChange={(e) =>
                           setOfferEditForm((v) => ({
@@ -3149,11 +3978,11 @@ export default function JoiningCandidates() {
                           }))
                         }
                         className={inputClass}
-                        placeholder="e.g. 14"
+                        placeholder="e.g. 120000"
                       />
 
                       <span className="mt-1 block text-xs font-normal text-slate-500">
-                        Enter 14 for ₹14,00,000 per year.
+                        Enter 120000 for ₹1,20,000 per year.
                       </span>
                     </label>
                   </div>
@@ -3170,8 +3999,6 @@ export default function JoiningCandidates() {
                       [
                         ["pf_eligible", "PF applicability"],
                         ["esi_eligible", "ESI applicability"],
-                        ["pt_eligible", "Professional Tax applicability"],
-                        ["tds_eligible", "TDS applicability"],
                       ] as const
                     ).map(([field, label]) => (
                       <label key={field} className={labelClass}>
@@ -3194,11 +4021,47 @@ export default function JoiningCandidates() {
                         </select>
                       </label>
                     ))}
+                    <label className={labelClass}>
+                      Professional Tax (monthly) *
+                      <div
+                        aria-live="polite"
+                        className="mt-1.5 flex min-h-11 w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-medium text-slate-800"
+                      >
+                        <span
+                          className={
+                            offerEditPtDefault.amount === null ||
+                            offerEditPtAmount === 0
+                              ? "text-slate-400"
+                              : "text-slate-800"
+                          }
+                        >
+                          ₹{offerEditPtAmount.toLocaleString("en-IN")} / month
+                        </span>
+                      </div>
+                    </label>
+                    <label className={labelClass}>
+                      TDS applicability *
+                      <select
+                        required
+                        value={offerEditForm.tds_eligible}
+                        onChange={(event) =>
+                          setOfferEditForm((current) => ({
+                            ...current,
+                            tds_eligible: event.target.value,
+                          }))
+                        }
+                        className={inputClass}
+                      >
+                        <option value="">Select</option>
+                        <option value="true">Applicable</option>
+                        <option value="false">Not applicable</option>
+                      </select>
+                    </label>
                   </div>
 
                   <p className="mt-3 text-xs text-slate-500">
-                    Applicability is subject to applicable law and final
-                    HR/payroll verification. TDS is tax withholding.
+                    Professional Tax is calculated from monthly CTC. PF, ESI,
+                    and TDS applicability can be verified in payroll.
                   </p>
                 </div>
 

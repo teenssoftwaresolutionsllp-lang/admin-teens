@@ -8,8 +8,10 @@
  * - Pending manager attendance is neither payable nor LOP.
  * - Pay Days = Working Days - Pending Days - LOP Days.
  * - Gross Salary and LOP use employee-eligible calendar days.
- * - Existing salary components and statutory rules are preserved.
+ * - Professional Tax uses the configured monthly salary slabs when eligible.
  */
+
+import { getProfessionalTaxAmount } from "../professional-tax";
 
 export interface MasterPayrollEmployee {
   id: string;
@@ -426,7 +428,7 @@ export function calculateMasterPayrollRow(
     adjustments?.ptOverride !== undefined
       ? Number(adjustments.ptOverride)
       : ptEligible && grossSalary > 0
-        ? 200
+        ? getProfessionalTaxAmount(ctc)
         : 0;
 
   const epf =

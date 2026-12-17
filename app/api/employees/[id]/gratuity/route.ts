@@ -1,12 +1,46 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createAdminClient } from "@/lib/supabase-server";
+import { createClient, createAdminClient } from "@/lib/supabase-server";
 import { calculateGratuity } from "@/lib/calculations";
 
 export async function GET(request: NextRequest,{ params }: { params: Promise<{ id: string }> }) 
 {
   try {
     const { id: employeeId } = await params;
-    const supabase = await createAdminClient();
+    const supabase = await createClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      return NextResponse.json(
+        { error: "Unauthorized. Please log in." },
+        { status: 401 }
+      );
+    }
+
+    const adminClient = await createAdminClient();
+    const { data: profile, error: profileError } = await adminClient
+      .from("profiles")
+      .select("role")
+      .eq("id", user.id)
+      .maybeSingle();
+
+    if (profileError || !profile) {
+      return NextResponse.json(
+        { error: "Unable to verify user permissions." },
+        { status: 403 }
+      );
+    }
+
+    const role = String(profile.role || "").toLowerCase();
+
+    if (!["hr", "ceo", "employee"].includes(role)) {
+      return NextResponse.json(
+        { error: "You are not authorized to access gratuity details." },
+        { status: 403 }
+      );
+    }
 
     // =========================================================
     // GET EMPLOYEE
@@ -15,10 +49,11 @@ export async function GET(request: NextRequest,{ params }: { params: Promise<{ i
     const {
       data: employee,
       error: employeeError,
-    } = await supabase
+    } = await adminClient
       .from("employees")
       .select(`
         id,
+        user_id,
         joining_date,
         salary,
         status,
@@ -34,6 +69,13 @@ export async function GET(request: NextRequest,{ params }: { params: Promise<{ i
       );
     }
 
+    if (role === "employee" && employee.user_id !== user.id) {
+      return NextResponse.json(
+        { error: "You are not authorized to access this employee's gratuity." },
+        { status: 403 }
+      );
+    }
+
     // =========================================================
     // GET EMPLOYEE SALARY COMPONENTS
     // =========================================================
@@ -41,7 +83,7 @@ export async function GET(request: NextRequest,{ params }: { params: Promise<{ i
     const {
       data: salaryComponents,
       error: salaryComponentError,
-    } = await supabase
+    } = await adminClient
       .from("employee_salary_components")
       .select(`
         id,
@@ -83,7 +125,7 @@ export async function GET(request: NextRequest,{ params }: { params: Promise<{ i
     const {
       data: masterComponents,
       error: masterError,
-    } = await supabase
+    } = await adminClient
       .from("salary_components")
       .select("id, code")
       .in("id", salaryComponentIds);
