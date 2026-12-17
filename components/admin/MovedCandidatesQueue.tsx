@@ -495,7 +495,7 @@ export default function MovedCandidatesQueue({
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-600">
-              Link Not Sent
+              Onboarding Link Not Sent
             </span>
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-600 text-white shadow-xs">
               <Sparkles className="h-4 w-4" />
