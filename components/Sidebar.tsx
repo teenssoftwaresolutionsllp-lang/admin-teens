@@ -36,6 +36,9 @@ import {
   GitCompareArrows,
   ArrowLeft,
   Settings,
+  ListTodo,
+  LayoutGrid,
+  MessageCircle,
 } from "lucide-react";
 
 import type { UserRole } from "@/lib/types";

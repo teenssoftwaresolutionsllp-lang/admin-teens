@@ -111,8 +111,8 @@ export default async function ManagerLayout({
   return (
     <PortalShell
       profile={profile}
-      employeePhotoUrl={employee.profile_photo_url ?? null}
-      employeeDesignation={employee.designation ?? null}
+      employeePhotoUrl={employeePhotoUrl}
+      employeeDesignation={employeeDesignation}
       restrictedResignedAccess={false}
       isReportingManager
     >
