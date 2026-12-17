@@ -1,51 +1,34 @@
-import { NextResponse } from "next/server";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { NextRequest, NextResponse } from "next/server";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 
-export async function POST(request: Request) {
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
+export async function POST(request: NextRequest) {
   try {
-    // 1. Authenticate the requester.
-    const supabase = await createClient();
+    const accessToken = request.cookies.get("hrms_access_token")?.value;
 
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
+    if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
       return NextResponse.json(
         { error: "Unauthorized. Please log in." },
         { status: 401 }
       );
     }
 
-    // 2. Verify the actual database role.
-    const adminClient = await createAdminClient();
+    let body: Record<string, unknown>;
 
-    const { data: profile, error: profileError } = await adminClient
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (profileError || !profile) {
+    try {
+      body = await request.json();
+    } catch {
       return NextResponse.json(
-        { error: "Unable to verify user permissions." },
-        { status: 403 }
+        { error: "Invalid request body." },
+        { status: 400 }
       );
     }
 
-    const role = String(profile.role || "").toLowerCase();
-
-    if (!["hr", "ceo"].includes(role)) {
-      return NextResponse.json(
-        { error: "Only HR or CEO can provision reporting managers." },
-        { status: 403 }
-      );
-    }
-
-    // 3. Validate request.
-    const body = await request.json();
-    const { employeeId, isReportingManager } = body;
+    const employeeId = body.employeeId;
+    const isReportingManager = body.isReportingManager;
 
     if (
       typeof employeeId !== "string" ||
@@ -53,72 +36,122 @@ export async function POST(request: Request) {
       typeof isReportingManager !== "boolean"
     ) {
       return NextResponse.json(
-        { error: "A valid employee ID and manager permission are required." },
+        {
+          error:
+            "A valid employee ID and manager permission are required.",
+        },
         { status: 400 }
       );
     }
 
-    // 4. Verify the employee exists.
-    const { data: employee, error: employeeError } = await adminClient
-      .from("employees")
-      .select("id, is_reporting_manager")
-      .eq("id", employeeId)
-      .maybeSingle();
-
-    if (employeeError || !employee) {
-      return NextResponse.json(
-        { error: "Employee not found." },
-        { status: 404 }
-      );
-    }
-
-    // 5. Do not revoke access while direct reports are assigned.
-    if (!isReportingManager && employee.is_reporting_manager === true) {
-      const { count, error: reportsError } = await adminClient
-        .from("employees")
-        .select("id", { count: "exact", head: true })
-        .eq("reporting_manager_id", employee.id);
-
-      if (reportsError) {
-        return NextResponse.json(
-          { error: "Unable to verify the employee's direct reports." },
-          { status: 500 }
+    const result = await withCognitoTransaction(
+      accessToken,
+      async (client, actorId) => {
+        const profileResult = await client.query(
+          `
+            SELECT role
+            FROM public.profiles
+            WHERE id = $1
+            LIMIT 1
+          `,
+          [actorId]
         );
-      }
 
-      if ((count ?? 0) > 0) {
-        return NextResponse.json(
-          {
-            error:
-              "This employee still has direct reports. Reassign or remove those reporting relationships before revoking manager access.",
+        const profile = profileResult.rows[0];
+
+        if (!profile) {
+          return {
+            status: 403,
+            body: {
+              error: "Unable to verify user permissions.",
+            },
+          };
+        }
+
+        const role = String(profile.role || "").toLowerCase();
+
+        if (!["hr", "ceo"].includes(role)) {
+          return {
+            status: 403,
+            body: {
+              error: "Only HR or CEO can provision reporting managers.",
+            },
+          };
+        }
+
+        const employeeResult = await client.query(
+          `
+            SELECT id, is_reporting_manager
+            FROM public.employees
+            WHERE id = $1
+            FOR UPDATE
+          `,
+          [employeeId.trim()]
+        );
+
+        const employee = employeeResult.rows[0];
+
+        if (!employee) {
+          return {
+            status: 404,
+            body: { error: "Employee not found." },
+          };
+        }
+
+        if (
+          !isReportingManager &&
+          employee.is_reporting_manager === true
+        ) {
+          const reportsResult = await client.query(
+            `
+              SELECT EXISTS (
+                SELECT 1
+                FROM public.employees
+                WHERE reporting_manager_id = $1
+              ) AS has_direct_reports
+            `,
+            [employee.id]
+          );
+
+          if (reportsResult.rows[0]?.has_direct_reports === true) {
+            return {
+              status: 409,
+              body: {
+                error:
+                  "This employee still has direct reports. Reassign or remove those reporting relationships before revoking manager access.",
+              },
+            };
+          }
+        }
+
+        await client.query(
+          `
+            UPDATE public.employees
+            SET is_reporting_manager = $1
+            WHERE id = $2
+          `,
+          [isReportingManager, employee.id]
+        );
+
+        return {
+          status: 200,
+          body: {
+            success: true,
+            employeeId: employee.id,
+            isReportingManager,
+            message: isReportingManager
+              ? "Employee provisioned as a Reporting Manager."
+              : "Reporting Manager access revoked.",
           },
-          { status: 409 }
-        );
+        };
       }
-    }
+    );
 
-    // 6. Update only the manager permission.
-    const { error: updateError } = await adminClient
-      .from("employees")
-      .update({ is_reporting_manager: isReportingManager })
-      .eq("id", employee.id);
-
-    if (updateError) {
-      console.error("Reporting manager permission update failed:", updateError);
-
-      return NextResponse.json(
-        { error: "Failed to update reporting manager permission." },
-        { status: 500 }
-      );
-    }
-
-    return NextResponse.json({
-      success: true,
-      employeeId: employee.id,
-      isReportingManager,
-      message: isReportingManager
-        ? "Employee provisioned as a Reporting Manager."
-        : "Reporting Manager access revoked.",
+    return NextResponse.json(result.body, {
+      status: result.status,
+      headers: {
+        "Cache-Control": "no-store, max-age=0",
+      },
     });
   } catch (error) {
     console.error("Reporting manager permission API error:", error);

@@ -1,256 +1,270 @@
-
 import { NextRequest, NextResponse } from "next/server";
-import {
-  createClient,
-  createAdminClient,
-} from "@/lib/supabase-server";
+import type { PoolClient } from "pg";
 
-// --------------------------------------------------
-// VERIFY REPORTING MANAGER
-// --------------------------------------------------
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 
-async function getManager() {
-  const supabase = await createClient();
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-  if (authError || !user) {
-    return {
-      error: NextResponse.json(
-        { success: false, error: "Unauthorized. Please login again." },
-        { status: 401 }
-      ),
-      manager: null,
-      admin: null,
-    };
+type ManagerRow = {
+  id: string;
+  user_id: string | null;
+  first_name: string;
+  last_name: string;
+  is_reporting_manager: boolean | null;
+};
+
+type ApiResult = {
+  status: number;
+  body: Record<string, unknown>;
+};
+
+type ManagerAction = (
+  client: PoolClient,
+  manager: ManagerRow
+) => Promise<ApiResult>;
+
+async function executeAsManager(
+  request: NextRequest,
+  action: ManagerAction
+) {
+  const accessToken = request.cookies.get("hrms_access_token")?.value;
+
+  if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
+    return NextResponse.json(
+      {
+        success: false,
+        error: "Unauthorized. Please log in again.",
+      },
+      { status: 401 }
+    );
   }
 
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  if (String(profile?.role || "").toLowerCase() !== "employee") {
-    return {
-      error: NextResponse.json(
-        { success: false, error: "You are not allowed to perform this action." },
-        { status: 403 }
-      ),
-      manager: null,
-      admin: null,
-    };
-  }
-
-  const admin = await createAdminClient();
-
-  const { data: manager, error: managerError } = await admin
-    .from("employees")
-    .select("id, first_name, last_name, is_reporting_manager")
-    .eq("user_id", user.id)
-    .maybeSingle();
-
-  if (
-    managerError ||
-    !manager ||
-    manager.is_reporting_manager !== true
-  ) {
-    return {
-      error: NextResponse.json(
-        { success: false, error: "Reporting manager access required." },
-        { status: 403 }
-      ),
-      manager: null,
-      admin: null,
-    };
-  }
-
-  return {
-    error: null,
-    manager,
-    admin,
-  };
-}
-
-// --------------------------------------------------
-// GET EMPLOYEES AND PROJECTS
-// --------------------------------------------------
-
-export async function GET() {
   try {
-    const { error, manager, admin } = await getManager();
+    const result = await withCognitoTransaction(
+      accessToken,
+      async (client, actorId): Promise<ApiResult> => {
+        // Only employee-role profiles may use manager assignment.
+        const profileResult = await client.query<{ role: string | null }>(
+          `SELECT role
+           FROM public.profiles
+           WHERE id = $1
+           LIMIT 1`,
+          [actorId]
+        );
 
-    if (error || !manager || !admin) {
-      return error;
-    }
+        if (profileResult.rows[0]?.role !== "employee") {
+          return {
+            status: 403,
+            body: {
+              success: false,
+              error: "Access denied. Employee access required.",
+            },
+          };
+        }
 
-    const { data: employees, error: employeeError } = await admin
-      .from("employees")
-      .select("id, employee_id, first_name, last_name, email")
-      .is("reporting_manager_id", null)
-      .neq("id", manager.id)
-      .order("first_name", { ascending: true });
+        // Resolve the manager's employee record from the trusted profile ID.
+        const managerResult = await client.query<ManagerRow>(
+          `SELECT id, user_id, first_name, last_name, is_reporting_manager
+           FROM public.employees
+           WHERE user_id = $1
+           LIMIT 1`,
+          [actorId]
+        );
 
-    if (employeeError) {
-      throw employeeError;
-    }
+        const manager = managerResult.rows[0];
 
-    const { data: projects, error: projectError } = await admin
-      .from("projects")
-      .select("id, name")
-      .order("name", { ascending: true });
+        if (!manager) {
+          return {
+            status: 403,
+            body: {
+              success: false,
+              error: "Manager employee record not found.",
+            },
+          };
+        }
 
-    if (projectError) {
-      throw projectError;
-    }
+        if (manager.is_reporting_manager !== true) {
+          return {
+            status: 403,
+            body: {
+              success: false,
+              error: "Reporting manager access required.",
+            },
+          };
+        }
 
-    return NextResponse.json({
-      success: true,
-      employees: employees || [],
-      projects: projects || [],
-    });
+        return action(client, manager);
+      }
+    );
+
+    return NextResponse.json(result.body, { status: result.status });
   } catch (error) {
-    console.error("Manager assignment GET error:", error);
+    console.error("Manager API error:", error);
 
     return NextResponse.json(
       {
         success: false,
-        error: "Unable to load employees and projects.",
+        error: "Something went wrong. Please try again.",
       },
       { status: 500 }
     );
   }
 }
 
-// --------------------------------------------------
-// ASSIGN EMPLOYEE TO MANAGER AND PROJECT
-// --------------------------------------------------
+// GET: Load employees without a reporting manager and available projects.
+export async function GET(request: NextRequest) {
+  return executeAsManager(request, async (client, manager) => {
+    const employeesResult = await client.query(
+      `SELECT id, employee_id, first_name, last_name, email
+       FROM public.employees
+       WHERE reporting_manager_id IS NULL
+         AND id <> $1
+       ORDER BY first_name ASC`,
+      [manager.id]
+    );
 
+    const projectsResult = await client.query(
+      `SELECT id, name
+       FROM public.projects
+       ORDER BY name ASC`
+    );
+
+    return {
+      status: 200,
+      body: {
+        success: true,
+        employees: employeesResult.rows,
+        projects: projectsResult.rows,
+      },
+    };
+  });
+}
+
+// POST: Assign an unassigned employee to this reporting manager and project.
 export async function POST(request: NextRequest) {
+  let body: {
+    employeeId?: unknown;
+    projectId?: unknown;
+  };
+
   try {
-    const { error, manager, admin } = await getManager();
+    body = await request.json();
+  } catch {
+    return NextResponse.json(
+      { success: false, error: "Invalid request body." },
+      { status: 400 }
+    );
+  }
 
-    if (error || !manager || !admin) {
-      return error;
-    }
+  const employeeId =
+    typeof body.employeeId === "string" ? body.employeeId.trim() : "";
+  const projectId =
+    typeof body.projectId === "string" ? body.projectId.trim() : "";
 
-    const body = await request.json();
+  if (!UUID_REGEX.test(employeeId) || !UUID_REGEX.test(projectId)) {
+    return NextResponse.json(
+      {
+        success: false,
+        error: "Please select a valid employee and project.",
+      },
+      { status: 400 }
+    );
+  }
 
-    const employeeId = body.employeeId;
-    const projectId = body.projectId;
-
-    if (
-      typeof employeeId !== "string" ||
-      !employeeId ||
-      typeof projectId !== "string" ||
-      !projectId
-    ) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "Please select an employee and a project.",
-        },
-        { status: 400 }
-      );
-    }
-
-    // Prevent assigning the manager to themselves.
+  return executeAsManager(request, async (client, manager) => {
     if (employeeId === manager.id) {
-      return NextResponse.json(
-        {
+      return {
+        status: 400,
+        body: {
           success: false,
-          error: "You cannot assign yourself as a team member.",
+          error: "You cannot assign yourself.",
         },
-        { status: 400 }
-      );
+      };
     }
 
-    // Check employee exists and is not already assigned.
-    const { data: employee, error: employeeError } = await admin
-      .from("employees")
-      .select("id, reporting_manager_id")
-      .eq("id", employeeId)
-      .maybeSingle();
+    const employeeResult = await client.query<{
+      id: string;
+      reporting_manager_id: string | null;
+    }>(
+      `SELECT id, reporting_manager_id
+       FROM public.employees
+       WHERE id = $1
+       LIMIT 1`,
+      [employeeId]
+    );
 
-    if (employeeError || !employee) {
-      return NextResponse.json(
-        {
+    const employee = employeeResult.rows[0];
+
+    if (!employee) {
+      return {
+        status: 404,
+        body: {
           success: false,
           error: "Employee not found.",
         },
-        { status: 404 }
-      );
+      };
     }
 
-    if (employee.reporting_manager_id) {
-      return NextResponse.json(
-        {
+    if (employee.reporting_manager_id !== null) {
+      return {
+        status: 409,
+        body: {
           success: false,
-          error: "This employee is already assigned to a reporting manager.",
+          error: "Employee is already assigned to a manager.",
         },
-        { status: 409 }
-      );
+      };
     }
 
-    // Check selected project exists.
-    const { data: project, error: projectError } = await admin
-      .from("projects")
-      .select("id")
-      .eq("id", projectId)
-      .maybeSingle();
+    const projectResult = await client.query<{ id: string }>(
+      `SELECT id
+       FROM public.projects
+       WHERE id = $1
+       LIMIT 1`,
+      [projectId]
+    );
 
-    if (projectError || !project) {
-      return NextResponse.json(
-        {
+    if (!projectResult.rows[0]) {
+      return {
+        status: 404,
+        body: {
           success: false,
-          error: "Selected project was not found.",
+          error: "Project not found.",
         },
-        { status: 404 }
-      );
+      };
     }
 
-    // Assign manager and project.
-    const { data: updatedEmployee, error: updateError } = await admin
-      .from("employees")
-      .update({
-        reporting_manager_id: manager.id,
-        project_id: projectId,
-      })
-      .eq("id", employeeId)
-      .is("reporting_manager_id", null)
-      .select("id")
-      .maybeSingle();
+    // The conditional UPDATE protects against concurrent assignments.
+    const updateResult = await client.query<{ id: string }>(
+      `UPDATE public.employees
+       SET reporting_manager_id = $1,
+           project_id = $2
+       WHERE id = $3
+         AND reporting_manager_id IS NULL
+       RETURNING id`,
+      [manager.id, projectId, employeeId]
+    );
 
-    if (updateError) {
-      throw updateError;
-    }
-
-    if (!updatedEmployee) {
-      return NextResponse.json(
-        {
+    if (updateResult.rowCount !== 1) {
+      return {
+        status: 409,
+        body: {
           success: false,
           error: "Employee assignment changed. Please refresh and try again.",
         },
-        { status: 409 }
-      );
+      };
     }
 
-    return NextResponse.json({
-      success: true,
-      message: "Employee assigned successfully.",
-    });
-  } catch (error) {
-    console.error("Manager employee assignment POST error:", error);
-
-    return NextResponse.json(
-      {
-        success: false,
-        error: "Unable to assign employee. Please try again.",
+    return {
+      status: 200,
+      body: {
+        success: true,
+        message: "Employee assigned successfully.",
       },
-      { status: 500 }
-    );
-  }
+    };
+  });
 }

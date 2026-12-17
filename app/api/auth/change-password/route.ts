@@ -1,153 +1,149 @@
-import { NextResponse } from "next/server";
-import {
-  createClient,
-  createAdminClient,
-} from "@/lib/supabase-server";
+import { NextRequest, NextResponse } from "next/server";
+import { changeCognitoPassword } from "@/lib/cognito-client";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 
-export async function POST(request: Request) {
+export const dynamic = "force-dynamic";
+
+export async function POST(request: NextRequest) {
   try {
-    const supabase = await createClient();
+    const accessToken = request.cookies.get("hrms_access_token")?.value;
 
-    // Verify the authenticated user.
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
+    if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
       return NextResponse.json(
         { error: "Your session has expired. Please log in again." },
-        { status: 401 }
+        { status: 401 },
       );
     }
 
-    // Read the employee profile and mandatory-change flag.
-    const { data: profile, error: profileError } = await supabase
-      .from("profiles")
-      .select("id, role, must_change_password")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (profileError || !profile) {
-      return NextResponse.json(
-        { error: "Unable to verify your employee account." },
-        { status: 500 }
-      );
-    }
+    const body = await request.json().catch(() => null);
+    const currentPassword = body?.currentPassword;
+    const newPassword = body?.newPassword;
 
     if (
+      typeof currentPassword !== "string" ||
+      typeof newPassword !== "string" ||
+      !currentPassword ||
+      newPassword.length < 8 ||
+      newPassword.length > 128
+    ) {
+      return NextResponse.json(
+        { error: "Please provide a valid current password and a new password between 8 and 128 characters." },
+        { status: 400 },
+      );
+    }
+
+    const profile = await withCognitoTransaction(
+      accessToken,
+      async (client, actorId) => {
+        const result = await client.query(
+          `SELECT id, role, must_change_password
+           FROM public.profiles
+           WHERE id = $1
+           LIMIT 1`,
+          [actorId],
+        );
+
+        return result.rows[0] ?? null;
+      },
+    );
+
+    if (
+      !profile ||
       profile.role !== "employee" ||
       profile.must_change_password !== true
     ) {
       return NextResponse.json(
-        { error: "A mandatory password change is not pending for this account." },
-        { status: 403 }
+        { error: "You are not authorized to change your password through this process." },
+        { status: 403 },
       );
     }
 
-    // Validate the requested password.
-    let body: unknown;
+    await changeCognitoPassword(
+      accessToken,
+      currentPassword,
+      newPassword,
+    );
 
-    try {
-      body = await request.json();
-    } catch {
-      return NextResponse.json(
-        { error: "Invalid request body." },
-        { status: 400 }
-      );
-    }
+    const result = await withCognitoTransaction(
+      accessToken,
+      async (client, actorId) => {
+        const update = await client.query(
+          `UPDATE public.profiles
+           SET must_change_password = false,
+               updated_at = now()
+           WHERE id = $1
+             AND role = 'employee'
+             AND must_change_password = true
+           RETURNING id`,
+          [actorId],
+        );
 
-    const newPassword =
-      typeof body === "object" &&
-      body !== null &&
-      "newPassword" in body &&
-      typeof body.newPassword === "string"
-        ? body.newPassword
-        : "";
+        if (update.rowCount !== 1) {
+          return null;
+        }
 
-    if (!newPassword) {
-      return NextResponse.json(
-        { error: "Please enter your new password." },
-        { status: 400 }
-      );
-    }
+        const employee = await client.query(
+          `SELECT is_reporting_manager
+           FROM public.employees
+           WHERE user_id = $1
+           LIMIT 1`,
+          [actorId],
+        );
 
-    if (newPassword.length < 8) {
-      return NextResponse.json(
-        { error: "Your new password must contain at least 8 characters." },
-        { status: 400 }
-      );
-    }
-
-    if (newPassword.length > 128) {
-      return NextResponse.json(
-        { error: "Your password cannot exceed 128 characters." },
-        { status: 400 }
-      );
-    }
-
-    // Update the authenticated user's Supabase Auth password.
-    const { error: passwordError } =
-      await supabase.auth.updateUser({
-        password: newPassword,
-      });
-
-    if (passwordError) {
-      return NextResponse.json(
-        { error: passwordError.message || "Unable to update your password." },
-        { status: 400 }
-      );
-    }
-
-    // Clear the mandatory-change flag only after Auth password update succeeds.
-    const admin = await createAdminClient();
-
-    const { data: updatedProfile, error: updateError } = await admin
-      .from("profiles")
-      .update({
-        must_change_password: false,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", user.id)
-      .eq("role", "employee")
-      .eq("must_change_password", true)
-      .select("id")
-      .maybeSingle();
-
-    if (updateError || !updatedProfile) {
-      console.error(
-        "Password changed, but employee password-change flag could not be cleared:",
-        updateError?.message ?? "Profile was not updated."
-      );
-
-      return NextResponse.json(
-        {
-          error:
-            "Your password was updated, but account setup could not be completed. Please submit your new password again or contact HR.",
-        },
-        { status: 500 }
-      );
-    }
-
-    const { data: employee } = await admin
-        .from("employees")
-        .select("is_reporting_manager")
-        .eq("user_id", user.id)
-        .maybeSingle();
-
-    return NextResponse.json({
-        success: true,
-        message: "Your password has been changed successfully.",
-        redirectTo: employee?.is_reporting_manager
+        return {
+          redirectTo: employee.rows[0]?.is_reporting_manager
             ? "/workspace"
             : "/portal",
+        };
+      },
+    );
+
+    if (!result) {
+      return NextResponse.json(
+        { error: "Your password was changed, but your account update needs administrator assistance." },
+        { status: 409 },
+      );
+    }
+
+    return NextResponse.json({
+      success: true,
+      message: "Password changed successfully.",
+      redirectTo: result.redirectTo,
     });
   } catch (error) {
-    console.error("Change password API error:", error);
+    const errorName =
+      error instanceof Error ? error.name : "";
+
+    if (errorName === "NotAuthorizedException") {
+      return NextResponse.json(
+        { error: "Your current password is incorrect or your session is no longer valid." },
+        { status: 400 },
+      );
+    }
+
+    if (errorName === "InvalidPasswordException") {
+      return NextResponse.json(
+        { error: "The new password does not meet your organization's password policy." },
+        { status: 400 },
+      );
+    }
+
+    if (
+      errorName === "LimitExceededException" ||
+      errorName === "TooManyRequestsException"
+    ) {
+      return NextResponse.json(
+        { error: "Too many attempts. Please wait and try again." },
+        { status: 429 },
+      );
+    }
+
+    console.error("Change password error:", errorName || "UnknownError");
 
     return NextResponse.json(
-      { error: "An unexpected error occurred while changing your password." },
-      { status: 500 }
+      { error: "Unable to change your password right now. Please try again." },
+      { status: 500 },
     );
   }
 }

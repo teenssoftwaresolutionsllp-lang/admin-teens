@@ -76,13 +76,7 @@ export default function EmployeeLeavesView({
   const [statusFilter, setStatusFilter] = useState("all");
   const [currentPage, setCurrentPage] = useState(1);
 
-  const [monthFilter, setMonthFilter] = useState(() => {
-    const now = new Date();
-
-    return `${now.getFullYear()}-${String(
-      now.getMonth() + 1
-    ).padStart(2, "0")}`;
-  });
+  const [monthFilter, setMonthFilter] = useState("");
 
   const pageSize = 10;
 
@@ -93,13 +87,19 @@ export default function EmployeeLeavesView({
     () =>
       requests.filter((request) => {
         const status = String(request.status).toLowerCase();
+        const isPending = [
+          "pending",
+          "pending_manager",
+          "pending_hr",
+        ].includes(status);
 
         const appliedMonth = String(
           request.created_at || request.start_date || ""
         ).slice(0, 7);
 
         return (
-          (statusFilter === "all" || status === statusFilter) &&
+          (statusFilter === "all" ||
+            (statusFilter === "pending" ? isPending : status === statusFilter)) &&
           (!monthFilter || appliedMonth === monthFilter)
         );
       }),
@@ -116,13 +116,22 @@ export default function EmployeeLeavesView({
     currentPage * pageSize
   );
 
-  const formatLeaveDate = (value?: string | null) => {
+  const formatLeaveDate = (value?: string | Date | null) => {
     if (!value) return "--";
 
-    const date = new Date(`${value.slice(0, 10)}T00:00:00`);
+    const dateValue =
+      value instanceof Date
+        ? [
+            value.getFullYear(),
+            String(value.getMonth() + 1).padStart(2, "0"),
+            String(value.getDate()).padStart(2, "0"),
+          ].join("-")
+        : String(value).slice(0, 10);
+
+    const date = new Date(`${dateValue}T00:00:00`);
 
     return Number.isNaN(date.getTime())
-      ? value
+      ? String(value)
       : date.toLocaleDateString("en-GB", {
           day: "2-digit",
           month: "short",
@@ -1483,7 +1492,14 @@ export default function EmployeeLeavesView({
                 </tr>
               ) : (
                 paginatedRequests.map((request, index) => {
-                  const status = String(request.status).toLowerCase();
+                  const rawStatus = String(request.status).toLowerCase();
+                  const status = [
+                    "pending",
+                    "pending_manager",
+                    "pending_hr",
+                  ].includes(rawStatus)
+                    ? "pending"
+                    : rawStatus;
 
                   const leaveCode = String(
                     request.leave_type?.code ?? ""

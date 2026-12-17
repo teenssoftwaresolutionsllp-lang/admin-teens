@@ -1,3 +1,4 @@
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import {
   CalendarDays,
@@ -5,9 +6,8 @@ import {
   Clock3,
   Users,
 } from "lucide-react";
-import { DataStore } from "@/lib/data-store";
-import { createAdminClient, createClient } from "@/lib/supabase-server";
-import { isTeamReportDesignation } from "@/lib/team-report-access";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { getTeamReportReadData } from "@/lib/team-report-db";
 
 interface TeamMemberRow {
   id: string;
@@ -90,114 +90,28 @@ function statusClass(status: string) {
 }
 
 export default async function TeamReportPage() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const cookieStore = await cookies();
+  const accessToken = cookieStore.get("hrms_access_token")?.value;
 
-  if (!user) redirect("/login");
-
-  let employee = await DataStore.getEmployeeByUserId(user.id);
-  if (!employee && user.email) {
-    const employees = await DataStore.getEmployees(false);
-    const loginEmail = user.email.trim().toLowerCase();
-    employee =
-      employees.find(
-        (item) => item.email?.trim().toLowerCase() === loginEmail
-      ) ?? null;
+  if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
+    redirect("/login");
   }
 
-  if (!employee || !isTeamReportDesignation(employee.designation)) {
+  const today = getTodayInIndia();
+
+  const pageData = await getTeamReportReadData(accessToken, today);
+
+  if (!pageData.authorized || !pageData.employee) {
     redirect("/portal");
   }
 
-  const adminClient = await createAdminClient();
-  const { data: rosterData, error: rosterError } = await adminClient
-    .from("employees")
-    .select(
-      "id, employee_id, first_name, last_name, designation, status, reporting_manager"
-    )
-    .eq("status", "active")
-    .order("first_name");
+  const employee = pageData.employee;
+  const designation = employee.designation?.trim().toLowerCase() ?? "";
+  const team = pageData.team ?? [];
+  const attendanceRows = pageData.attendanceRows ?? [];
+  const pendingLeaves = pageData.pendingLeaves ?? [];
+  const approvedLeavesToday = pageData.approvedLeavesToday ?? [];
 
-  if (rosterError) {
-    throw new Error(`Unable to load team report roster: ${rosterError.message}`);
-  }
-
-  const roster = (rosterData ?? []) as TeamMemberRow[];
-  const designation = employee.designation?.trim().toLowerCase();
-  const managerNames = [
-    `${employee.first_name} ${employee.last_name}`.trim().toLowerCase(),
-    employee.employee_id.trim().toLowerCase(),
-  ];
-
-  const team =
-    (designation?.includes("manager") || designation?.includes("manger"))
-      ? roster.filter(
-          (member) =>
-            member.id !== employee.id &&
-            managerNames.includes(
-              member.reporting_manager?.trim().toLowerCase() ?? ""
-            )
-        )
-      : roster.filter((member) => member.id !== employee.id);
-
-  const today = getTodayInIndia();
-  let attendanceRows: AttendanceRow[] = [];
-  let pendingLeaves: LeaveRow[] = [];
-  let approvedLeavesToday: LeaveRow[] = [];
-
-  if (team.length > 0) {
-    const teamIds = team.map((member) => member.id);
-    const [attendanceResult, pendingLeaveResult, approvedLeaveResult] =
-      await Promise.all([
-        adminClient
-          .from("attendance_logs")
-          .select(
-            "employee_id, status, check_in_time, check_out_time, total_hours, work_mode"
-          )
-          .in("employee_id", teamIds)
-          .eq("attendance_date", today),
-        adminClient
-          .from("leave_requests")
-          .select(
-            "id, employee_id, start_date, end_date, total_days, reason, created_at"
-          )
-          .in("employee_id", teamIds)
-          .eq("status", "pending")
-          .order("created_at", { ascending: false })
-          .limit(100),
-        adminClient
-          .from("leave_requests")
-          .select(
-            "id, employee_id, start_date, end_date, total_days, reason, created_at"
-          )
-          .in("employee_id", teamIds)
-          .eq("status", "approved")
-          .lte("start_date", today)
-          .gte("end_date", today),
-      ]);
-
-    if (attendanceResult.error) {
-      throw new Error(
-        `Unable to load team attendance: ${attendanceResult.error.message}`
-      );
-    }
-    if (pendingLeaveResult.error) {
-      throw new Error(
-        `Unable to load pending team leaves: ${pendingLeaveResult.error.message}`
-      );
-    }
-    if (approvedLeaveResult.error) {
-      throw new Error(
-        `Unable to load approved team leaves: ${approvedLeaveResult.error.message}`
-      );
-    }
-
-    attendanceRows = (attendanceResult.data ?? []) as AttendanceRow[];
-    pendingLeaves = (pendingLeaveResult.data ?? []) as LeaveRow[];
-    approvedLeavesToday = (approvedLeaveResult.data ?? []) as LeaveRow[];
-  }
 
   const membersById = new Map(team.map((member) => [member.id, member]));
   const attendanceById = new Map(

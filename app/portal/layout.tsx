@@ -1,11 +1,9 @@
-
-import {
-  createAdminClient,
-  createClient,
-} from "@/lib/supabase-server";
-
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import type { Profile, UserRole } from "@/lib/types";
+
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 
 import Sidebar from "@/components/Sidebar";
 import Header from "@/components/Header";
@@ -18,119 +16,64 @@ export default async function PortalLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const supabase = await createClient();
+  const cookieStore = await cookies();
+  const accessToken = cookieStore.get("hrms_access_token")?.value;
 
-  // ==========================================
-  // AUTHENTICATION
-  // ==========================================
+  if (!accessToken) redirect("/login");
 
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
+  const claims = await verifyCognitoAccessToken(accessToken);
+  if (!claims) redirect("/login");
 
-  if (authError || !user) {
-    redirect("/login");
-  }
+  const account = await withCognitoTransaction(
+    accessToken,
+    async (client, actorId) => {
+      const profileResult = await client.query(
+        `SELECT id, email, full_name, role, avatar_url, created_at, updated_at
+         FROM public.profiles
+         WHERE id = $1
+         LIMIT 1`,
+        [actorId]
+      );
 
-  // ==========================================
-  // LOAD EMPLOYEE PROFILE
-  // ==========================================
+      const employeeResult = await client.query(
+        `SELECT profile_photo_url, designation
+         FROM public.employees
+         WHERE user_id = $1
+         LIMIT 1`,
+        [actorId]
+      );
 
-  const { data: dbProfile, error: profileError } = await supabase
-    .from("profiles")
-    .select("*")
-    .eq("id", user.id)
-    .maybeSingle();
+      return {
+        profile: profileResult.rows[0] ?? null,
+        employee: employeeResult.rows[0] ?? null,
+      };
+    }
+  );
 
-  if (profileError) {
-    throw new Error(
-      `Unable to load employee profile: ${profileError.message}`
-    );
-  }
+  if (!account.profile) redirect("/login");
 
-  // Employee portal always uses employee navigation.
+  const dbProfile = account.profile;
   const employeeRole: UserRole = "employee";
 
   const profile: Profile = {
-    id: user.id,
-    email: user.email || "",
-    full_name:
-      dbProfile?.full_name ||
-      user.user_metadata?.full_name ||
-      "Employee",
+    id: dbProfile.id,
+    email: dbProfile.email || "",
+    full_name: dbProfile.full_name || "Employee",
     role: employeeRole,
-    avatar_url: dbProfile?.avatar_url ?? null,
-    created_at: dbProfile?.created_at ?? user.created_at,
-    updated_at: dbProfile?.updated_at ?? user.created_at,
+    avatar_url: dbProfile.avatar_url ?? null,
+    created_at: dbProfile.created_at,
+    updated_at: dbProfile.updated_at,
   };
 
-  // ==========================================
-  // LOAD EMPLOYEE DETAILS
-  // ==========================================
+  const employeePhotoUrl: string | null =
+    account.employee?.profile_photo_url ?? null;
 
-  const adminClient = await createAdminClient();
-
-  let employeePhotoUrl: string | null = null;
-  let employeeDesignation: string | null = null;
-
-  const { data: employeeByUserId, error: userLookupError } =
-    await adminClient
-      .from("employees")
-      .select("profile_photo_url, designation")
-      .eq("user_id", user.id)
-      .limit(1)
-      .maybeSingle();
-
-  if (userLookupError) {
-    throw new Error(
-      `Unable to load employee details: ${userLookupError.message}`
-    );
-  }
-
-  employeePhotoUrl = employeeByUserId?.profile_photo_url ?? null;
-  employeeDesignation = employeeByUserId?.designation ?? null;
-
-  // If either field is missing, try the email lookup.
-  if (
-    (!employeePhotoUrl || !employeeDesignation) &&
-    profile.email
-  ) {
-    const { data: employeeByEmail, error: emailLookupError } =
-      await adminClient
-        .from("employees")
-        .select("profile_photo_url, designation")
-        .eq("email", profile.email)
-        .limit(1)
-        .maybeSingle();
-
-    if (emailLookupError) {
-      throw new Error(
-        `Unable to load employee details by email: ${emailLookupError.message}`
-      );
-    }
-
-    employeePhotoUrl =
-      employeePhotoUrl ??
-      employeeByEmail?.profile_photo_url ??
-      null;
-
-    employeeDesignation =
-      employeeDesignation ??
-      employeeByEmail?.designation ??
-      null;
-  }
-
-  // ==========================================
-  // EMPLOYEE PORTAL
-  // ==========================================
+  const employeeDesignation: string | null =
+    account.employee?.designation ?? null;
 
   return (
     <EmployeeFilterProvider>
       <div className="flex h-screen flex-col overflow-hidden bg-slate-50 md:flex-row">
-
-        {/* SIDEBAR */}
-
         <div className="hidden md:block">
           <Sidebar
             role={employeeRole}
@@ -139,16 +82,12 @@ export default async function PortalLayout({
           />
         </div>
 
-        {/* MAIN CONTENT */}
-
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-
           <Header
             profile={{
               ...profile,
               role: employeeRole,
-              avatar_url:
-                employeePhotoUrl ?? profile.avatar_url,
+              avatar_url: employeePhotoUrl ?? profile.avatar_url,
             }}
           />
 
@@ -157,7 +96,6 @@ export default async function PortalLayout({
               {children}
             </div>
           </main>
-
         </div>
       </div>
     </EmployeeFilterProvider>

@@ -15,6 +15,7 @@ import {
 export default function ChangePasswordForm() {
   const router = useRouter();
 
+  const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -25,6 +26,11 @@ export default function ChangePasswordForm() {
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setError(null);
+
+    if (!currentPassword) {
+      setError("Please enter your current password.");
+      return;
+    }
 
     if (newPassword.length < 8) {
       setError("Your new password must contain at least 8 characters.");
@@ -54,7 +60,7 @@ export default function ChangePasswordForm() {
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ newPassword }),
+        body: JSON.stringify({ currentPassword, newPassword }),
       });
 
       const data = await response.json();
@@ -120,6 +126,28 @@ export default function ChangePasswordForm() {
         )}
 
         <form onSubmit={handleSubmit} className="space-y-5">
+          <div>
+            <label
+              htmlFor="currentPassword"
+              className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-700"
+            >
+              Current Password
+            </label>
+            <div className="relative">
+              <Lock className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                id="currentPassword"
+                type="password"
+                autoComplete="current-password"
+                required
+                value={currentPassword}
+                onChange={(event) => setCurrentPassword(event.target.value)}
+                placeholder="Enter your current password"
+                className="block w-full rounded-xl border border-slate-200 bg-slate-50 py-3 pl-10 pr-4 text-sm text-slate-900 outline-none transition-all focus:border-indigo-600 focus:bg-white focus:ring-2 focus:ring-indigo-100"
+              />
+            </div>
+          </div>
+
           <div>
             <label
               htmlFor="newPassword"

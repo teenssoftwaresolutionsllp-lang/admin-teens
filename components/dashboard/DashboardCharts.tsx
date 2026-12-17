@@ -1,10 +1,10 @@
 "use client";
 
 import DepartmentEmployeesWidget from "./DepartmentEmployeesWidget";
-import { Employee } from "@/lib/types";
+import type { DashboardEmployee } from "@/lib/types";
 
 interface DashboardChartsProps {
-  employees: Employee[];
+  employees: DashboardEmployee[];
 }
 
 export default function DashboardCharts({ employees }: DashboardChartsProps) {

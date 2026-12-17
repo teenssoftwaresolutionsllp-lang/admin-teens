@@ -152,6 +152,19 @@ const normalize = (value: unknown) =>
     .toLowerCase()
     .replace(/[\s-]+/g, "_")
 
+const normalizeDate = (value: unknown): string | null => {
+  if (!value) return null;
+
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime())
+      ? null
+      : value.toISOString().slice(0, 10);
+  }
+
+  const dateString = String(value);
+  return dateString ? dateString.slice(0, 10) : null;
+};
+
 const uniqueOptions = (values: string[]) =>
   Array.from(new Set(values.filter(Boolean))).sort((a, b) =>
     a.localeCompare(b)
@@ -1386,10 +1399,10 @@ export default function EmployeeTable({
         filterDate = undefined
     }
 
-    const normalizedDate = filterDate?.slice(0, 10)
+    const normalizedDate = normalizeDate(filterDate)
 
     const dateForRange = isAllSubmenu
-      ? emp.joining_date?.slice(0, 10)
+      ? normalizeDate(emp.joining_date)
       : normalizedDate
 
     // Dashboard New Joinings KPI date range.
@@ -1471,28 +1484,28 @@ export default function EmployeeTable({
       let targetDate: string | null = null
       switch (dateField) {
         case "joining_date":
-          targetDate = emp.joining_date ? emp.joining_date.slice(0, 10) : null
+          targetDate = normalizeDate(emp.joining_date)
           break
         case "appointment_date":
-          targetDate = emp.appointment_date ? emp.appointment_date.slice(0, 10) : null
+          targetDate = normalizeDate(emp.appointment_date)
           break
         case "confirmation_date":
-          targetDate = emp.confirmation_date ? emp.confirmation_date.slice(0, 10) : null
+          targetDate = normalizeDate(emp.confirmation_date)
           break
         case "probation_end_date":
-          targetDate = emp.probation_end_date ? emp.probation_end_date.slice(0, 10) : null
+          targetDate = normalizeDate(emp.probation_end_date)
           break
         case "resignation_date":
-          targetDate = emp.resignation_date ? emp.resignation_date.slice(0, 10) : null
+          targetDate = normalizeDate(emp.resignation_date)
           break
         case "exit_date":
-          targetDate = emp.exit_date ? emp.exit_date.slice(0, 10) : null
+          targetDate = normalizeDate(emp.exit_date)
           break
         case "date_of_birth":
-          targetDate = emp.date_of_birth ? emp.date_of_birth.slice(0, 10) : null
+          targetDate = normalizeDate(emp.date_of_birth)
           break
         default:
-          targetDate = emp.joining_date ? emp.joining_date.slice(0, 10) : null
+          targetDate = normalizeDate(emp.joining_date)
       }
 
       if (!targetDate) {
@@ -1644,7 +1657,7 @@ export default function EmployeeTable({
       experienceMonthsMax
     );
 
-    const dob = emp.date_of_birth?.slice(0, 10)
+    const dob = normalizeDate(emp.date_of_birth)
 
     const matchesDobFrom = !dobFrom || (!!dob && dob >= dobFrom)
 

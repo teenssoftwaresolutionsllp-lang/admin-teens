@@ -1,61 +1,34 @@
-import { NextResponse } from "next/server";
-import {
-  createClient,
-  createAdminClient,
-} from "@/lib/supabase-server";
+import { NextRequest, NextResponse } from "next/server";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
   try {
-    // 1. Authenticate the logged-in user.
-    const supabase = await createClient();
+    const accessToken = request.cookies.get("hrms_access_token")?.value;
 
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
+    if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
       return NextResponse.json(
         { success: false, error: "Unauthorized." },
         { status: 401 }
       );
     }
 
-    const admin = await createAdminClient();
+    let body: Record<string, unknown>;
 
-    // 2. Read the authoritative application role.
-    const { data: profile, error: profileError } = await admin
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (profileError || !profile) {
+    try {
+      body = await request.json();
+    } catch {
       return NextResponse.json(
-        { success: false, error: "Unable to verify permissions." },
-        { status: 403 }
+        { success: false, error: "Invalid request body." },
+        { status: 400 }
       );
     }
-
-    const role = String(profile.role || "").toLowerCase();
-    const isAdmin = ["hr", "ceo"].includes(role);
-
-    if (!isAdmin && role !== "employee") {
-      return NextResponse.json(
-        { success: false, error: "You are not authorized." },
-        { status: 403 }
-      );
-    }
-
-    // 3. Read the assignment request.
-    const body = await request.json();
 
     const employeeId =
-      typeof body.employeeId === "string"
-        ? body.employeeId.trim()
-        : "";
+      typeof body.employeeId === "string" ? body.employeeId.trim() : "";
 
     const requestedManagerId =
       typeof body.managerEmployeeId === "string"
@@ -69,189 +42,267 @@ export async function POST(request: Request) {
       );
     }
 
-    // 4. Identify the manager.
-    let managerId = requestedManagerId;
+    const result = await withCognitoTransaction(
+      accessToken,
+      async (client, actorId) => {
+        const profileResult = await client.query(
+          `
+            SELECT role
+            FROM public.profiles
+            WHERE id = $1
+            LIMIT 1
+          `,
+          [actorId]
+        );
 
-    if (!isAdmin) {
-      // Managers cannot choose another manager's identity.
-      if (requestedManagerId) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: "You cannot assign employees on behalf of another manager.",
+        const profile = profileResult.rows[0];
+
+        if (!profile) {
+          return {
+            status: 403,
+            body: {
+              success: false,
+              error: "Unable to verify permissions.",
+            },
+          };
+        }
+
+        const role = String(profile.role || "").toLowerCase();
+        const isAdmin = ["hr", "ceo"].includes(role);
+
+        if (!isAdmin && role !== "employee") {
+          return {
+            status: 403,
+            body: {
+              success: false,
+              error: "You are not authorized.",
+            },
+          };
+        }
+
+        let managerId = requestedManagerId;
+
+        if (!isAdmin) {
+          if (requestedManagerId) {
+            return {
+              status: 403,
+              body: {
+                success: false,
+                error:
+                  "You cannot assign employees on behalf of another manager.",
+              },
+            };
+          }
+
+          const currentManagerResult = await client.query(
+            `
+              SELECT id, project_id, is_reporting_manager
+              FROM public.employees
+              WHERE user_id = $1
+              LIMIT 1
+            `,
+            [actorId]
+          );
+
+          const currentManager = currentManagerResult.rows[0];
+
+          if (!currentManager) {
+            return {
+              status: 404,
+              body: {
+                success: false,
+                error: "Employee record not found.",
+              },
+            };
+          }
+
+          if (currentManager.is_reporting_manager !== true) {
+            return {
+              status: 403,
+              body: {
+                success: false,
+                error: "You are not authorized as a Reporting Manager.",
+              },
+            };
+          }
+
+          managerId = currentManager.id;
+        }
+
+        if (!managerId) {
+          return {
+            status: 400,
+            body: {
+              success: false,
+              error: "Reporting Manager is required.",
+            },
+          };
+        }
+
+        const managerResult = await client.query(
+          `
+            SELECT id, user_id, project_id, is_reporting_manager
+            FROM public.employees
+            WHERE id = $1
+            LIMIT 1
+          `,
+          [managerId]
+        );
+
+        const manager = managerResult.rows[0];
+
+        if (!manager) {
+          return {
+            status: 404,
+            body: {
+              success: false,
+              error: "Reporting Manager not found.",
+            },
+          };
+        }
+
+        if (
+          manager.is_reporting_manager !== true ||
+          !manager.user_id
+        ) {
+          return {
+            status: 400,
+            body: {
+              success: false,
+              error:
+                "The selected employee is not an active Reporting Manager account.",
+            },
+          };
+        }
+
+        if (manager.id === employeeId) {
+          return {
+            status: 400,
+            body: {
+              success: false,
+              error:
+                "An employee cannot be their own Reporting Manager.",
+            },
+          };
+        }
+
+        const employeeResult = await client.query(
+          `
+            SELECT
+              id,
+              employee_id,
+              first_name,
+              last_name,
+              project_id,
+              reporting_manager_id
+            FROM public.employees
+            WHERE id = $1
+            LIMIT 1
+          `,
+          [employeeId]
+        );
+
+        const employee = employeeResult.rows[0];
+
+        if (!employee) {
+          return {
+            status: 404,
+            body: {
+              success: false,
+              error: "Employee not found.",
+            },
+          };
+        }
+
+        if (!isAdmin) {
+          if (employee.reporting_manager_id) {
+            return {
+              status: 409,
+              body: {
+                success: false,
+                error:
+                  "This employee is already assigned to a Reporting Manager. A transfer request must be approved by HR/CEO.",
+              },
+            };
+          }
+
+          const isBenchEmployee = employee.project_id === null;
+
+          const isSameProject =
+            employee.project_id !== null &&
+            employee.project_id === manager.project_id;
+
+          if (!isBenchEmployee && !isSameProject) {
+            return {
+              status: 403,
+              body: {
+                success: false,
+                error:
+                  "You can only add employees from your own project or unassigned bench employees.",
+              },
+            };
+          }
+        }
+
+        if (employee.reporting_manager_id === manager.id) {
+          return {
+            status: 200,
+            body: {
+              success: true,
+              message:
+                "Employee is already assigned to this Reporting Manager.",
+              employeeId: employee.id,
+              managerEmployeeId: manager.id,
+            },
+          };
+        }
+
+        const updateResult = await client.query(
+          `
+            UPDATE public.employees
+            SET reporting_manager_id = $1
+            WHERE id = $2
+              AND ($3::boolean = TRUE OR reporting_manager_id IS NULL)
+            RETURNING
+              id,
+              employee_id,
+              first_name,
+              last_name,
+              reporting_manager_id
+          `,
+          [manager.id, employee.id, isAdmin]
+        );
+
+        const updatedEmployee = updateResult.rows[0];
+
+        if (!updatedEmployee) {
+          return {
+            status: 409,
+            body: {
+              success: false,
+              error:
+                "The employee assignment changed. Refresh and try again.",
+            },
+          };
+        }
+
+        return {
+          status: 200,
+          body: {
+            success: true,
+            message: "Reporting Manager assigned successfully.",
+            employee: updatedEmployee,
+            managerEmployeeId: manager.id,
           },
-          { status: 403 }
-        );
+        };
       }
+    );
 
-      const { data: currentManager, error: managerError } = await admin
-        .from("employees")
-        .select("id, project_id, is_reporting_manager")
-        .eq("user_id", user.id)
-        .maybeSingle();
-
-      if (managerError || !currentManager) {
-        return NextResponse.json(
-          { success: false, error: "Employee record not found." },
-          { status: 404 }
-        );
-      }
-
-      if (currentManager.is_reporting_manager !== true) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: "You are not authorized as a Reporting Manager.",
-          },
-          { status: 403 }
-        );
-      }
-
-      managerId = currentManager.id;
-    }
-
-    if (!managerId) {
-      return NextResponse.json(
-        { success: false, error: "Reporting Manager is required." },
-        { status: 400 }
-      );
-    }
-
-    // 5. Verify the selected manager.
-    const { data: manager, error: selectedManagerError } = await admin
-      .from("employees")
-      .select("id, user_id, project_id, is_reporting_manager")
-      .eq("id", managerId)
-      .maybeSingle();
-
-    if (selectedManagerError || !manager) {
-      return NextResponse.json(
-        { success: false, error: "Reporting Manager not found." },
-        { status: 404 }
-      );
-    }
-
-    if (
-      manager.is_reporting_manager !== true ||
-      !manager.user_id
-    ) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "The selected employee is not an active Reporting Manager account.",
-        },
-        { status: 400 }
-      );
-    }
-
-    // 6. Prevent assigning a manager to themselves.
-    if (manager.id === employeeId) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "An employee cannot be their own Reporting Manager.",
-        },
-        { status: 400 }
-      );
-    }
-
-    // 7. Fetch the employee being assigned.
-    const { data: employee, error: employeeError } = await admin
-      .from("employees")
-      .select("id, employee_id, first_name, last_name, project_id, reporting_manager_id")
-      .eq("id", employeeId)
-      .maybeSingle();
-
-    if (employeeError || !employee) {
-      return NextResponse.json(
-        { success: false, error: "Employee not found." },
-        { status: 404 }
-      );
-    }
-
-    // 8. HR/CEO can assign across projects.
-    // Managers can only add unassigned employees.
-    if (!isAdmin) {
-      if (employee.reporting_manager_id) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: "This employee is already assigned to a Reporting Manager. A transfer request must be approved by HR/CEO.",
-          },
-          { status: 409 }
-        );
-      }
-
-      // Bench employees (project_id = null) can be added
-      // by managers from any project.
-      const isBenchEmployee = employee.project_id === null;
-
-      const isSameProject =
-        employee.project_id !== null &&
-        employee.project_id === manager.project_id;
-
-      if (!isBenchEmployee && !isSameProject) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: "You can only add employees from your own project or unassigned bench employees.",
-          },
-          { status: 403 }
-        );
-      }
-    }
-
-    // Avoid unnecessary updates.
-    if (employee.reporting_manager_id === manager.id) {
-      return NextResponse.json({
-        success: true,
-        message: "Employee is already assigned to this Reporting Manager.",
-        employeeId: employee.id,
-        managerEmployeeId: manager.id,
-      });
-    }
-
-    // 9. Save the assignment.
-    let updateQuery = admin
-      .from("employees")
-      .update({ reporting_manager_id: manager.id })
-      .eq("id", employee.id);
-
-    // Conditional update prevents a manager from taking
-    // an employee assigned concurrently to someone else.
-    if (!isAdmin) {
-      updateQuery = updateQuery.is("reporting_manager_id", null);
-    }
-
-    const { data: updatedEmployee, error: updateError } =
-      await updateQuery
-        .select("id, employee_id, first_name, last_name, reporting_manager_id")
-        .maybeSingle();
-
-    if (updateError) {
-      console.error("Reporting Manager assignment error:", updateError);
-
-      return NextResponse.json(
-        { success: false, error: "Failed to assign Reporting Manager." },
-        { status: 500 }
-      );
-    }
-
-    if (!updatedEmployee) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "The employee assignment changed. Refresh and try again.",
-        },
-        { status: 409 }
-      );
-    }
-
-    return NextResponse.json({
-      success: true,
-      message: "Reporting Manager assigned successfully.",
-      employee: updatedEmployee,
-      managerEmployeeId: manager.id,
+    return NextResponse.json(result.body, {
+      status: result.status,
+      headers: {
+        "Cache-Control": "no-store, max-age=0",
+      },
     });
   } catch (error: unknown) {
     console.error("Reporting Manager assignment API error:", error);
@@ -259,10 +310,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         success: false,
-        error:
-          error instanceof Error
-            ? error.message
-            : "Unexpected server error.",
+        error: "Failed to process Reporting Manager assignment.",
       },
       { status: 500 }
     );

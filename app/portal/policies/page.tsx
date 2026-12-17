@@ -1,38 +1,62 @@
-import { createClient } from "@/lib/supabase-server";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 
 export const dynamic = "force-dynamic";
 
+type EmployeePolicy = {
+  id: string;
+  title: string;
+  category: string | null;
+  description: string | null;
+  effective_date: string | null;
+  document_name: string | null;
+  s3_key: string | null;
+  status: string;
+};
+
 export default async function EmployeePoliciesPage() {
-  const supabase = await createClient();
+  const cookieStore = await cookies();
+  const accessToken = cookieStore.get("hrms_access_token")?.value;
 
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
-
-  if (authError || !user) {
+  if (!accessToken) {
     redirect("/login");
   }
 
-  // Fetch Active policies through the authenticated Supabase client.
-  // RLS also restricts employees to permitted policies.
-  const { data: policies, error } = await supabase
-    .from("policies")
-    .select(`
-      id,
-      title,
-      category,
-      description,
-      effective_date,
-      document_name,
-      s3_key,
-      status
-    `)
-    .eq("status", "Active")
-    .order("effective_date", { ascending: false });
+  const claims = await verifyCognitoAccessToken(accessToken);
 
-  if (error) {
+  if (!claims) {
+    redirect("/login");
+  }
+
+  let policies: EmployeePolicy[];
+
+  try {
+    policies = await withCognitoTransaction(
+      accessToken,
+      async (client) => {
+        const result = await client.query<EmployeePolicy>(
+          `SELECT
+             id,
+             title,
+             category,
+             description,
+             effective_date,
+             document_name,
+             s3_key,
+             status
+           FROM public.policies
+           WHERE status = $1
+           ORDER BY effective_date DESC`,
+          ["Active"]
+        );
+
+        return result.rows;
+      }
+    );
+  } catch (error) {
     console.error("Failed to load employee policies:", error);
 
     return (
@@ -53,7 +77,7 @@ export default async function EmployeePoliciesPage() {
         </p>
       </div>
 
-      {policies && policies.length > 0 ? (
+      {policies.length > 0 ? (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {policies.map((policy) => (
             <div

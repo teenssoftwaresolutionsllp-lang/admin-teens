@@ -1,9 +1,11 @@
+import { NextRequest, NextResponse } from "next/server";
+import type { PoolClient } from "pg";
 
-import { NextResponse } from "next/server";
-import {
-  createAdminClient,
-  createClient,
-} from "@/lib/supabase-server";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
 type HolidayScope = "company" | "project";
 
@@ -12,7 +14,7 @@ interface AffectedEmployee {
   user_id: string | null;
   project_id: string | null;
   retained_project_id: string | null;
-  status: string;
+  status: string | null;
   joining_date: string | null;
   planned_last_working_date: string | null;
 }
@@ -25,63 +27,8 @@ interface EmergencyHolidayRow {
   scope: HolidayScope;
   project_id: string | null;
   status: string;
-}
-
-interface EmergencyHolidayInsert {
-  calendar_id: null;
-  holiday_date: string;
-  title: string;
-  is_optional: boolean;
-  is_working_day: boolean;
-  holiday_type: "emergency";
-  scope: HolidayScope;
-  project_id: string | null;
-  reason: string;
-  status: "active";
-  created_by: string;
-}
-
-async function authorizeHrOrCeo() {
-  const supabase = await createClient();
-
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
-
-  if (authError || !user) {
-    return {
-      error: NextResponse.json(
-        { error: "Unauthorized." },
-        { status: 401 }
-      ),
-    };
-  }
-
-  const admin = await createAdminClient();
-
-  const { data: profile, error: profileError } = await admin
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  if (
-    profileError ||
-    !profile ||
-    !["hr", "ceo"].includes(String(profile.role).toLowerCase())
-  ) {
-    return {
-      error: NextResponse.json(
-        {
-          error: "Only HR and CEO can manage emergency holidays.",
-        },
-        { status: 403 }
-      ),
-    };
-  }
-
-  return { admin, user };
+  holiday_type?: string;
+  created_at?: string;
 }
 
 function isValidDate(value: unknown): value is string {
@@ -100,11 +47,17 @@ function isValidDate(value: unknown): value is string {
   );
 }
 
+function isValidUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+    value
+  );
+}
+
 function isEligibleOnDate(
   employee: AffectedEmployee,
   holidayDate: string
 ): boolean {
-  if (!["active", "on_notice"].includes(employee.status)) {
+  if (!["active", "on_notice"].includes(employee.status ?? "")) {
     return false;
   }
 
@@ -125,119 +78,190 @@ function isEligibleOnDate(
   return true;
 }
 
+async function authorizeHrOrCeo(
+  client: PoolClient,
+  actorId: string
+): Promise<boolean> {
+  const result = await client.query<{ role: string }>(
+    `
+      SELECT role
+      FROM public.profiles
+      WHERE id = $1
+      LIMIT 1
+    `,
+    [actorId]
+  );
+
+  const role = String(result.rows[0]?.role ?? "").toLowerCase();
+
+  return role === "hr" || role === "ceo";
+}
+
 async function getAffectedEmployees(
-  admin: Awaited<ReturnType<typeof createAdminClient>>,
+  client: PoolClient,
   holiday: Pick<
     EmergencyHolidayRow,
     "holiday_date" | "scope" | "project_id"
   >
 ): Promise<AffectedEmployee[]> {
-  const { data, error } = await admin
-    .from("employees")
-    .select(
-      "id, user_id, project_id, retained_project_id, status, joining_date, planned_last_working_date"
-    );
+  const result = await client.query<AffectedEmployee>(
+    `
+      SELECT
+        id::text AS id,
+        user_id::text AS user_id,
+        project_id::text AS project_id,
+        retained_project_id::text AS retained_project_id,
+        status,
+        joining_date::text AS joining_date,
+        planned_last_working_date::text AS planned_last_working_date
+      FROM public.employees
+      WHERE status IN ('active', 'on_notice')
+        AND (
+          joining_date IS NULL
+          OR joining_date <= $1::date
+        )
+        AND (
+          planned_last_working_date IS NULL
+          OR planned_last_working_date >= $1::date
+        )
+        AND (
+          $2::text = 'company'
+          OR COALESCE(project_id, retained_project_id) = $3::uuid
+        )
+    `,
+    [
+      holiday.holiday_date,
+      holiday.scope,
+      holiday.project_id,
+    ]
+  );
 
-  if (error) {
-    throw new Error(
-      `Unable to load employees: ${error.message}`
-    );
-  }
-
-  const employees = (data || []) as unknown as AffectedEmployee[];
-
-  return employees.filter((employee) => {
-    if (!isEligibleOnDate(employee, holiday.holiday_date)) {
-      return false;
-    }
-
-    if (holiday.scope === "company") {
-      return true;
-    }
-
-    // Assigned project takes precedence.
-    // Bench employees use their retained project.
-    const effectiveProjectId =
-      employee.project_id || employee.retained_project_id;
-
-    return effectiveProjectId === holiday.project_id;
-  });
+  return result.rows.filter((employee) =>
+    isEligibleOnDate(employee, holiday.holiday_date)
+  );
 }
 
 async function notifyEmployees(
-  admin: Awaited<ReturnType<typeof createAdminClient>>,
+  client: PoolClient,
   employees: AffectedEmployee[],
   title: string,
   message: string
-) {
+): Promise<{ sent: number; failed: number }> {
   let sent = 0;
   let failed = 0;
 
   for (const employee of employees) {
-    // Avoid duplicate notifications for the same employee and message.
-    const { data: existing, error: lookupError } = await admin
-      .from("notifications")
-      .select("id")
-      .eq("employee_id", employee.id)
-      .eq("title", title)
-      .eq("message", message)
-      .limit(1);
+    await client.query("SAVEPOINT emergency_notification_item");
 
-    if (lookupError) {
-      failed += 1;
-
-      console.error(
-        "Emergency holiday notification lookup failed:",
-        lookupError.message
+    try {
+      const existing = await client.query(
+        `
+          SELECT id
+          FROM public.notifications
+          WHERE employee_id = $1
+            AND title = $2
+            AND message = $3
+          LIMIT 1
+        `,
+        [employee.id, title, message]
       );
 
-      continue;
-    }
+      if (existing.rows.length > 0) {
+        await client.query(
+          "RELEASE SAVEPOINT emergency_notification_item"
+        );
+        continue;
+      }
 
-    if (existing && existing.length > 0) {
-      continue;
-    }
+      await client.query(
+        `
+          INSERT INTO public.notifications (
+            employee_id,
+            recipient_user_id,
+            title,
+            message,
+            type,
+            is_read
+          )
+          VALUES ($1, $2, $3, $4, 'emergency_holiday', false)
+        `,
+        [
+          employee.id,
+          employee.user_id,
+          title,
+          message,
+        ]
+      );
 
-    const { error: insertError } = await admin
-      .from("notifications")
-      .insert({
-        employee_id: employee.id,
-        recipient_user_id: employee.user_id || null,
-        title,
-        message,
-        type: "emergency_holiday",
-        is_read: false,
-      });
+      await client.query(
+        "RELEASE SAVEPOINT emergency_notification_item"
+      );
 
-    if (insertError) {
+      sent += 1;
+    } catch (error) {
+      await client.query(
+        "ROLLBACK TO SAVEPOINT emergency_notification_item"
+      );
+      await client.query(
+        "RELEASE SAVEPOINT emergency_notification_item"
+      );
+
       failed += 1;
 
       console.error(
         "Emergency holiday notification failed:",
-        insertError.message
+        error instanceof Error ? error.message : error
       );
-    } else {
-      sent += 1;
     }
   }
 
   return { sent, failed };
 }
 
+function getErrorCode(error: unknown): string | undefined {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof error.code === "string"
+  ) {
+    return error.code;
+  }
+
+  return undefined;
+}
+
+async function getAuthorizedAccessToken(
+  request: NextRequest
+): Promise<string | null> {
+  const accessToken =
+    request.cookies.get("hrms_access_token")?.value;
+
+  if (
+    !accessToken ||
+    !(await verifyCognitoAccessToken(accessToken))
+  ) {
+    return null;
+  }
+
+  return accessToken;
+}
+
 // =========================================================
 // CREATE EMERGENCY HOLIDAY
 // =========================================================
 
-export async function POST(request: Request) {
-  const auth = await authorizeHrOrCeo();
-
-  if ("error" in auth) {
-    return auth.error;
-  }
-
-  const { admin, user } = auth;
-
+export async function POST(request: NextRequest) {
   try {
+    const accessToken = await getAuthorizedAccessToken(request);
+
+    if (!accessToken) {
+      return NextResponse.json(
+        { error: "Unauthorized." },
+        { status: 401 }
+      );
+    }
+
     const body = await request.json();
 
     const holidayDate = body.holiday_date;
@@ -287,10 +311,6 @@ export async function POST(request: Request) {
       );
     }
 
-    // -----------------------------------------------------
-    // VALIDATE PROJECT IDS
-    // -----------------------------------------------------
-
     let projectIds: string[] = [];
 
     if (scope === "project") {
@@ -308,133 +328,213 @@ export async function POST(request: Request) {
             id.trim().length > 0
         );
 
-      projectIds = Array.from(
-        new Set<string>(selectedProjectIds)
-      );
-
-      if (projectIds.length === 0) {
-        return NextResponse.json(
-          { error: "Select at least one project." },
-          { status: 400 }
-        );
-      }
-
-      const { data: projects, error: projectError } =
-        await admin
-          .from("projects")
-          .select("id")
-          .in("id", projectIds);
+      projectIds = Array.from(new Set(selectedProjectIds));
 
       if (
-        projectError ||
-        !projects ||
-        projects.length !== projectIds.length
+        projectIds.length === 0 ||
+        projectIds.some((id) => !isValidUuid(id))
       ) {
         return NextResponse.json(
-          {
-            error: "One or more selected projects are invalid.",
-          },
+          { error: "Select at least one valid project." },
           { status: 400 }
         );
       }
     }
 
-    // -----------------------------------------------------
-    // PREPARE INSERT ROWS
-    // -----------------------------------------------------
+    const result = await withCognitoTransaction(
+      accessToken,
+      async (client, actorId) => {
+        const authorized = await authorizeHrOrCeo(
+          client,
+          actorId
+        );
 
-    const rows: EmergencyHolidayInsert[] =
-      scope === "company"
-        ? [
-            {
-              calendar_id: null,
-              holiday_date: holidayDate,
-              title,
-              is_optional: false,
-              is_working_day: false,
-              holiday_type: "emergency",
-              scope: "company",
-              project_id: null,
-              reason,
-              status: "active",
-              created_by: user.id,
+        if (!authorized) {
+          return {
+            status: 403,
+            body: {
+              error:
+                "Only HR and CEO can manage emergency holidays.",
             },
-          ]
-        : projectIds.map(
-            (projectId): EmergencyHolidayInsert => ({
-              calendar_id: null,
-              holiday_date: holidayDate,
-              title,
-              is_optional: false,
-              is_working_day: false,
-              holiday_type: "emergency",
-              scope: "project",
-              project_id: projectId,
-              reason,
-              status: "active",
-              created_by: user.id,
-            })
+          };
+        }
+
+        if (scope === "project") {
+          const projects = await client.query(
+            `
+              SELECT id
+              FROM public.projects
+              WHERE id = ANY($1::uuid[])
+            `,
+            [projectIds]
           );
 
-    // -----------------------------------------------------
-    // INSERT HOLIDAYS
-    // -----------------------------------------------------
+          if (projects.rows.length !== projectIds.length) {
+            return {
+              status: 400,
+              body: {
+                error:
+                  "One or more selected projects are invalid.",
+              },
+            };
+          }
+        }
 
-    const { data: createdRows, error: insertError } =
-      await admin
-        .from("holidays")
-        .insert(rows)
-        .select(
-          "id, holiday_date, title, reason, scope, project_id, status"
+        const rowsToInsert =
+          scope === "company"
+            ? [null]
+            : projectIds;
+
+        const createdRows: EmergencyHolidayRow[] = [];
+
+        await client.query(
+          "SAVEPOINT emergency_holiday_insert"
         );
 
-    if (insertError) {
-      if (insertError.code === "23505") {
-        return NextResponse.json(
-          {
-            error:
-              "An emergency holiday already exists for this date and scope. Review the existing entry first.",
+        try {
+          for (const projectId of rowsToInsert) {
+            const insertResult =
+              await client.query<EmergencyHolidayRow>(
+                `
+                  INSERT INTO public.holidays (
+                    calendar_id,
+                    holiday_date,
+                    title,
+                    is_optional,
+                    is_working_day,
+                    holiday_type,
+                    scope,
+                    project_id,
+                    reason,
+                    status,
+                    created_by
+                  )
+                  VALUES (
+                    NULL,
+                    $1::date,
+                    $2,
+                    false,
+                    false,
+                    'emergency',
+                    $3,
+                    $4::uuid,
+                    $5,
+                    'active',
+                    $6::uuid
+                  )
+                  RETURNING
+                    id::text AS id,
+                    holiday_date::text AS holiday_date,
+                    title,
+                    reason,
+                    scope,
+                    project_id::text AS project_id,
+                    status
+                `,
+                [
+                  holidayDate,
+                  title,
+                  scope,
+                  projectId,
+                  reason,
+                  actorId,
+                ]
+              );
+
+            if (insertResult.rows[0]) {
+              createdRows.push(insertResult.rows[0]);
+            }
+          }
+
+          await client.query(
+            "RELEASE SAVEPOINT emergency_holiday_insert"
+          );
+        } catch (error) {
+          await client.query(
+            "ROLLBACK TO SAVEPOINT emergency_holiday_insert"
+          );
+          await client.query(
+            "RELEASE SAVEPOINT emergency_holiday_insert"
+          );
+
+          if (getErrorCode(error) === "23505") {
+            return {
+              status: 409,
+              body: {
+                error:
+                  "An emergency holiday already exists for this date and scope. Review the existing entry first.",
+              },
+            };
+          }
+
+          throw error;
+        }
+
+        const notificationResults = [];
+
+        for (const holiday of createdRows) {
+          await client.query(
+            "SAVEPOINT emergency_notification_batch"
+          );
+
+          try {
+            const affected = await getAffectedEmployees(
+              client,
+              holiday
+            );
+
+            const notification = await notifyEmployees(
+              client,
+              affected,
+              "Emergency Holiday Declared",
+              `${holiday.title} has been declared as an emergency holiday for ${holiday.holiday_date}. Reason: ${holiday.reason || "Not provided"}.`
+            );
+
+            await client.query(
+              "RELEASE SAVEPOINT emergency_notification_batch"
+            );
+
+            notificationResults.push({
+              holiday_id: holiday.id,
+              affected_employees: affected.length,
+              ...notification,
+            });
+          } catch (error) {
+            await client.query(
+              "ROLLBACK TO SAVEPOINT emergency_notification_batch"
+            );
+            await client.query(
+              "RELEASE SAVEPOINT emergency_notification_batch"
+            );
+
+            console.error(
+              "Emergency holiday notification processing failed:",
+              error
+            );
+
+            return {
+              status: 500,
+              body: {
+                error:
+                  "Emergency holiday was created, but affected employees could not be notified. Please review notifications.",
+              },
+            };
+          }
+        }
+
+        return {
+          status: 200,
+          body: {
+            success: true,
+            holidays: createdRows,
+            notifications: notificationResults,
           },
-          { status: 409 }
-        );
+        };
       }
+    );
 
-      throw new Error(insertError.message);
-    }
-
-    // -----------------------------------------------------
-    // NOTIFY AFFECTED EMPLOYEES
-    // -----------------------------------------------------
-
-    const notificationResults = [];
-
-    for (
-      const holiday of
-      (createdRows || []) as EmergencyHolidayRow[]
-    ) {
-      const affected = await getAffectedEmployees(
-        admin,
-        holiday
-      );
-
-      const notification = await notifyEmployees(
-        admin,
-        affected,
-        "Emergency Holiday Declared",
-        `${holiday.title} has been declared as an emergency holiday for ${holiday.holiday_date}. Reason: ${holiday.reason || "Not provided"}.`
-      );
-
-      notificationResults.push({
-        holiday_id: holiday.id,
-        affected_employees: affected.length,
-        ...notification,
-      });
-    }
-
-    return NextResponse.json({
-      success: true,
-      holidays: createdRows || [],
-      notifications: notificationResults,
+    return NextResponse.json(result.body, {
+      status: result.status,
     });
   } catch (error) {
     console.error(
@@ -458,16 +558,17 @@ export async function POST(request: Request) {
 // CANCEL EMERGENCY HOLIDAY
 // =========================================================
 
-export async function PATCH(request: Request) {
-  const auth = await authorizeHrOrCeo();
-
-  if ("error" in auth) {
-    return auth.error;
-  }
-
-  const { admin, user } = auth;
-
+export async function PATCH(request: NextRequest) {
   try {
+    const accessToken = await getAuthorizedAccessToken(request);
+
+    if (!accessToken) {
+      return NextResponse.json(
+        { error: "Unauthorized." },
+        { status: 401 }
+      );
+    }
+
     const body = await request.json();
 
     const holidayId =
@@ -475,104 +576,165 @@ export async function PATCH(request: Request) {
         ? body.id.trim()
         : "";
 
-    if (!holidayId) {
+    if (!holidayId || !isValidUuid(holidayId)) {
       return NextResponse.json(
         {
-          error: "Emergency holiday ID is required.",
+          error: "A valid emergency holiday ID is required.",
         },
         { status: 400 }
       );
     }
 
-    // -----------------------------------------------------
-    // LOAD HOLIDAY
-    // -----------------------------------------------------
+    const result = await withCognitoTransaction(
+      accessToken,
+      async (client, actorId) => {
+        const authorized = await authorizeHrOrCeo(
+          client,
+          actorId
+        );
 
-    const { data: holiday, error: loadError } =
-      await admin
-        .from("holidays")
-        .select(
-          "id, holiday_date, title, reason, scope, project_id, status, holiday_type"
-        )
-        .eq("id", holidayId)
-        .eq("holiday_type", "emergency")
-        .maybeSingle();
+        if (!authorized) {
+          return {
+            status: 403,
+            body: {
+              error:
+                "Only HR and CEO can manage emergency holidays.",
+            },
+          };
+        }
 
-    if (loadError) {
-      throw new Error(loadError.message);
-    }
+        const loadResult =
+          await client.query<EmergencyHolidayRow>(
+            `
+              SELECT
+                id::text AS id,
+                holiday_date::text AS holiday_date,
+                title,
+                reason,
+                scope,
+                project_id::text AS project_id,
+                status,
+                holiday_type
+              FROM public.holidays
+              WHERE id = $1::uuid
+                AND holiday_type = 'emergency'
+              FOR UPDATE
+            `,
+            [holidayId]
+          );
 
-    if (!holiday) {
-      return NextResponse.json(
-        {
-          error: "Emergency holiday not found.",
-        },
-        { status: 404 }
-      );
-    }
+        const holiday = loadResult.rows[0];
 
-    if (holiday.status === "cancelled") {
-      return NextResponse.json(
-        {
-          error: "This emergency holiday is already cancelled.",
-        },
-        { status: 409 }
-      );
-    }
+        if (!holiday) {
+          return {
+            status: 404,
+            body: {
+              error: "Emergency holiday not found.",
+            },
+          };
+        }
 
-    // -----------------------------------------------------
-    // CANCEL HOLIDAY
-    // -----------------------------------------------------
+        if (holiday.status === "cancelled") {
+          return {
+            status: 409,
+            body: {
+              error:
+                "This emergency holiday is already cancelled.",
+            },
+          };
+        }
 
-    const { data: updated, error: updateError } =
-      await admin
-        .from("holidays")
-        .update({
-          status: "cancelled",
-          cancelled_by: user.id,
-          cancelled_at: new Date().toISOString(),
-        })
-        .eq("id", holidayId)
-        .eq("status", "active")
-        .select(
-          "id, holiday_date, title, reason, scope, project_id, holiday_type, status, created_at"
-        )
-        .maybeSingle();
+        const updateResult =
+          await client.query<EmergencyHolidayRow>(
+            `
+              UPDATE public.holidays
+              SET
+                status = 'cancelled',
+                cancelled_by = $2::uuid,
+                cancelled_at = NOW()
+              WHERE id = $1::uuid
+                AND status = 'active'
+              RETURNING
+                id::text AS id,
+                holiday_date::text AS holiday_date,
+                title,
+                reason,
+                scope,
+                project_id::text AS project_id,
+                holiday_type,
+                status,
+                created_at::text AS created_at
+            `,
+            [holidayId, actorId]
+          );
 
-    if (updateError) {
-      throw new Error(updateError.message);
-    }
+        const updated = updateResult.rows[0];
 
-    if (!updated) {
-      return NextResponse.json(
-        {
-          error: "The holiday was already cancelled.",
-        },
-        { status: 409 }
-      );
-    }
+        if (!updated) {
+          return {
+            status: 409,
+            body: {
+              error: "The holiday was already cancelled.",
+            },
+          };
+        }
 
-    // -----------------------------------------------------
-    // NOTIFY AFFECTED EMPLOYEES
-    // -----------------------------------------------------
+        await client.query(
+          "SAVEPOINT emergency_notification_batch"
+        );
 
-    const affected = await getAffectedEmployees(
-      admin,
-      holiday
+        try {
+          const affected = await getAffectedEmployees(
+            client,
+            holiday
+          );
+
+          const notification = await notifyEmployees(
+            client,
+            affected,
+            "Emergency Holiday Cancelled",
+            `The emergency holiday "${holiday.title}" scheduled for ${holiday.holiday_date} has been cancelled. Normal attendance rules apply.`
+          );
+
+          await client.query(
+            "RELEASE SAVEPOINT emergency_notification_batch"
+          );
+
+          return {
+            status: 200,
+            body: {
+              success: true,
+              holiday: updated,
+              affected_employees: affected.length,
+              notifications: notification,
+            },
+          };
+        } catch (error) {
+          await client.query(
+            "ROLLBACK TO SAVEPOINT emergency_notification_batch"
+          );
+          await client.query(
+            "RELEASE SAVEPOINT emergency_notification_batch"
+          );
+
+          console.error(
+            "Emergency holiday cancellation notification processing failed:",
+            error
+          );
+
+          return {
+            status: 500,
+            body: {
+              error:
+                "Emergency holiday was cancelled, but affected employees could not be notified. Please review notifications.",
+            },
+          };
+        }
+      }
     );
 
-    const notification = await notifyEmployees(
-      admin,
-      affected,
-      "Emergency Holiday Cancelled",
-      `The emergency holiday "${holiday.title}" scheduled for ${holiday.holiday_date} has been cancelled. Normal attendance rules apply.`
-    );
-
-    return NextResponse.json({
-      success: true,
-      holiday: updated,
-      affected_employees: affected.length,
-      notifications: notification,
+    return NextResponse.json(result.body, {
+      status: result.status,
     });
   } catch (error) {
     console.error(

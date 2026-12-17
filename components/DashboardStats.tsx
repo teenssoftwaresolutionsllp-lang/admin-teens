@@ -13,7 +13,7 @@ import {
   Home,
 } from "lucide-react"
 import Link from "next/link"
-import { UserRole, Employee } from "@/lib/types"
+import type { UserRole, DashboardEmployee } from "@/lib/types"
 
 interface DashboardStatsProps {
   stats: {
@@ -22,7 +22,7 @@ interface DashboardStatsProps {
     departments: number
     newHires: number
     onNotice: number
-    recentEmployees: Employee[]
+    recentEmployees: DashboardEmployee[]
     pendingLeaveRequests?: number
   }
   role: UserRole
@@ -411,16 +411,12 @@ export default function DashboardStats({
                       <span
                         className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${getStatusBadge(
                           emp.status,
-                          (emp as Employee & {
-                            notice_status?: string | null
-                          }).notice_status
+                          emp.notice_status
                         )}`}
                       >
                         {getStatusLabel(
                           emp.status,
-                          (emp as Employee & {
-                            notice_status?: string | null
-                          }).notice_status
+                          emp.notice_status
                         )}
                       </span>
                     </td>

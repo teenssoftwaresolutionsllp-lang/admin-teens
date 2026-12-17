@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createAdminClient, createClient } from "@/lib/supabase-server";
-import { DataStore } from "@/lib/data-store";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 import {
   calculateMasterPayrollRow,
   calculateRegisterTotals,
@@ -13,334 +13,378 @@ import {
 } from "@/lib/payroll/master-payroll-engine";
 
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
 const MONTH_NAMES = [
-  "January",
-  "February",
-  "March",
-  "April",
-  "May",
-  "June",
-  "July",
-  "August",
-  "September",
-  "October",
-  "November",
-  "December",
+  "January", "February", "March", "April",
+  "May", "June", "July", "August",
+  "September", "October", "November", "December",
 ];
 
-async function checkAdminAuth() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+async function checkAdminAuth(
+  request: NextRequest,
+  callback: (client: any, actorId: string) => Promise<NextResponse>
+) {
+  const token = request.cookies.get("hrms_access_token")?.value;
 
-  if (!user) {
-    return { ok: false, error: "Unauthorized", status: 401 };
+  if (!token) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .single();
-
-  if (!profile || !["ceo", "hr"].includes(profile.role)) {
-    return { ok: false, error: "Forbidden: HR or CEO access required", status: 403 };
+  try {
+    await verifyCognitoAccessToken(token);
+  } catch {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  return { ok: true, user, role: profile.role };
+  return withCognitoTransaction(token, async (client, actorId) => {
+    const profileResult = await client.query(
+      `SELECT role FROM public.profiles WHERE id = $1 LIMIT 1`,
+      [actorId]
+    );
+
+    const role = profileResult.rows[0]?.role;
+
+    if (!["ceo", "hr"].includes(role)) {
+      return NextResponse.json(
+        { error: "Forbidden: HR or CEO access required" },
+        { status: 403 }
+      );
+    }
+
+    return callback(client, actorId);
+  });
 }
 
 export async function GET(request: NextRequest) {
   try {
-    const auth = await checkAdminAuth();
-    if (!auth.ok) {
-      return NextResponse.json({ error: auth.error }, { status: auth.status });
-    }
+    return await checkAdminAuth(request, async (client) => {
+      const { searchParams } = new URL(request.url);
+      const today = new Date();
 
-    const { searchParams } = new URL(request.url);
-    const today = new Date();
+      const currentMonth = today.getMonth() + 1;
+      const currentYear = today.getFullYear();
+      const currentPeriod = currentYear * 12 + currentMonth;
 
-    const currentMonth = today.getMonth() + 1;
-    const currentYear = today.getFullYear();
-    const currentPeriod = currentYear * 12 + currentMonth;
+      const defaultMonth = currentMonth === 1 ? 12 : currentMonth - 1;
+      const defaultYear = currentMonth === 1 ? currentYear - 1 : currentYear;
 
-    // Default to the last completed month
-    const defaultMonth = currentMonth === 1 ? 12 : currentMonth - 1;
-    const defaultYear = currentMonth === 1 ? currentYear - 1 : currentYear;
+      const monthParam = searchParams.get("month");
+      const yearParam = searchParams.get("year");
 
-    const monthParam = searchParams.get("month");
-    const yearParam = searchParams.get("year");
+      const month = monthParam ? Number(monthParam) : defaultMonth;
+      const year = yearParam ? Number(yearParam) : defaultYear;
 
-    const month = monthParam ? Number(monthParam) : defaultMonth;
-    const year = yearParam ? Number(yearParam) : defaultYear;
+      if (!Number.isInteger(month) || month < 1 || month > 12) {
+        return NextResponse.json(
+          { error: "Invalid month parameter" },
+          { status: 400 }
+        );
+      }
 
-    if (!Number.isInteger(month) || month < 1 || month > 12) {
-      return NextResponse.json({ error: "Invalid month parameter" }, { status: 400 });
-    }
-    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
-      return NextResponse.json({ error: "Invalid year parameter" }, { status: 400 });
-    }
+      if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+        return NextResponse.json(
+          { error: "Invalid year parameter" },
+          { status: 400 }
+        );
+      }
 
-    // HR cannot open or run current or future months — only completed past months!
-    const requestedPeriod = year * 12 + month;
-    if (requestedPeriod >= currentPeriod) {
-      return NextResponse.json(
-        {
-          error:
-            "Payroll can only be opened or generated after the payroll month is completed. Current and future months are locked.",
-        },
-        { status: 400 }
+      const requestedPeriod = year * 12 + month;
+
+      if (requestedPeriod >= currentPeriod) {
+        return NextResponse.json(
+          {
+            error:
+              "Payroll can only be opened or generated after the payroll month is completed. Current and future months are locked.",
+          },
+          { status: 400 }
+        );
+      }
+
+      const daysInMonth = new Date(year, month, 0).getDate();
+      const monthStart =
+        `${year}-${String(month).padStart(2, "0")}-01`;
+      const monthEnd =
+        `${year}-${String(month).padStart(2, "0")}-${String(daysInMonth).padStart(2, "0")}`;
+
+      // 1. Eligible employees and department names.
+      const employeeResult = await client.query(
+        `SELECT
+           e.id,
+           e.employee_id,
+           e.first_name,
+           e.last_name,
+           e.designation,
+           e.joining_date,
+           e.bank_name,
+           e.bank_account_number,
+           e.ifsc_code,
+           e.pan_number,
+           e.uan_number,
+           e.salary,
+           e.status,
+           e.department_id,
+           d.name AS department,
+           e.project_id,
+           e.pf_eligible,
+           e.esi_healthcare_eligible,
+           e.pt_eligible,
+           e.tds_eligible,
+           e.exit_date
+         FROM public.employees e
+         LEFT JOIN public.departments d ON d.id = e.department_id
+         WHERE e.status = ANY($1::text[])
+           AND e.joining_date <= $2::date
+           AND (e.exit_date IS NULL OR e.exit_date >= $3::date)
+         ORDER BY e.employee_id ASC`,
+        [["active", "on_notice"], monthEnd, monthStart]
       );
-    }
 
-    const daysInMonth = new Date(year, month, 0).getDate();
-    const monthStart = `${year}-${String(month).padStart(2, "0")}-01`;
-    const monthEnd = `${year}-${String(month).padStart(2, "0")}-${String(daysInMonth).padStart(2, "0")}`;
+      const employees = employeeResult.rows.map((emp: any) => ({
+        ...emp,
+        department: emp.department || "General",
+      })) as MasterPayrollEmployee[];
 
-    const admin = await createAdminClient();
+      // 2. Existing payslips for this period.
+      const payslipResult = await client.query(
+        `SELECT *
+         FROM public.payslips
+         WHERE payroll_month = $1
+           AND payroll_year = $2
+           AND is_current = true`,
+        [month, year]
+      );
 
-    // 1. Fetch eligible employees
-    const { data: employeeRows, error: empError } = await admin
-      .from("employees")
-      .select(`
-        id,
-        employee_id,
-        first_name,
-        last_name,
-        designation,
-        joining_date,
-        bank_name,
-        bank_account_number,
-        ifsc_code,
-        pan_number,
-        uan_number,
-        salary,
-        status,
-        department_id,
-        department:departments(name),
-        project_id,
-        pf_eligible,
-        esi_healthcare_eligible,
-        pt_eligible,
-        tds_eligible,
-        exit_date
-      `)
-      .in("status", ["active", "on_notice"])
-      .lte("joining_date", monthEnd)
-      .or(`exit_date.is.null,exit_date.gte.${monthStart}`)
-      .order("employee_id", { ascending: true });
+      const payslipsByEmployee = new Map<
+        string,
+        Record<string, unknown>
+      >();
 
-    if (empError) {
-      console.error("[Master Register] Employee query error:", empError);
-      return NextResponse.json({ error: "Failed to load employees" }, { status: 500 });
-    }
+      for (const payslip of payslipResult.rows) {
+        payslipsByEmployee.set(
+          payslip.employee_id,
+          payslip as Record<string, unknown>
+        );
+      }
 
-    type RawEmployeeItem = Omit<MasterPayrollEmployee, "department"> & {
-      department?: { name?: string | null } | string | null;
-    };
+      // 3. Attendance logs.
+      const attendanceResult = await client.query(
+        `SELECT employee_id, attendance_date, status
+         FROM public.attendance_logs
+         WHERE attendance_date BETWEEN $1::date AND $2::date`,
+        [monthStart, monthEnd]
+      );
 
-    const employees = (employeeRows ?? []).map((emp) => {
-      const e = emp as unknown as RawEmployeeItem;
-      const deptName =
-        typeof e.department === "object" && e.department !== null
-          ? (e.department as { name?: string | null }).name || "General"
-          : typeof e.department === "string"
-            ? e.department
-            : "General";
+      const safeAttendanceLogs =
+        attendanceResult.rows as RawAttendanceLog[];
 
-      return {
-        ...e,
-        department: deptName,
-      };
-    }) as MasterPayrollEmployee[];
+      // 4. Approved leave requests and their leave-type details.
+      const leaveResult = await client.query(
+        `SELECT
+           lr.id,
+           lr.employee_id,
+           lr.start_date,
+           lr.end_date,
+           lr.total_days,
+           lr.is_half_day,
+           lr.status,
+           CASE
+             WHEN lt.id IS NULL THEN NULL
+             ELSE json_build_object(
+               'id', lt.id,
+               'name', lt.name,
+               'code', lt.code,
+               'is_paid', lt.is_paid
+             )
+           END AS leave_types
+         FROM public.leave_requests lr
+         LEFT JOIN public.leave_types lt ON lt.id = lr.leave_type_id
+         WHERE lr.status = 'approved'
+           AND lr.start_date <= $1::date
+           AND lr.end_date >= $2::date`,
+        [monthEnd, monthStart]
+      );
 
-    // 2. Fetch existing saved payslips for this period
-    const { data: payslipRows, error: payslipsError } = await admin
-      .from("payslips")
-      .select("*")
-      .eq("payroll_month", month)
-      .eq("payroll_year", year);
+      const safeLeaveRequests =
+        leaveResult.rows as RawLeaveRequest[];
 
-    if (payslipsError) {
-      console.error("[Master Register] Payslip query error:", payslipsError);
-    }
+      // 5. Holidays in the selected month.
+      const holidayResult = await client.query(
+        `SELECT holiday_date, is_working_day, is_optional
+         FROM public.holidays
+         WHERE holiday_date BETWEEN $1::date AND $2::date`,
+        [monthStart, monthEnd]
+      );
 
-    const payslipsByEmployee = new Map<string, Record<string, unknown>>();
-    for (const p of payslipRows ?? []) {
-      payslipsByEmployee.set(p.employee_id, p as Record<string, unknown>);
-    }
+      const holidays = holidayResult.rows;
 
-    // 3. Fetch attendance logs and approved leaves to calculate LOP
-    const { data: attendanceLogs } = await admin
-      .from("attendance_logs")
-      .select("employee_id, attendance_date, status")
-      .gte("attendance_date", monthStart)
-      .lte("attendance_date", monthEnd);
+      // Company-wide working Saturdays only (calendar_id IS NULL).
+      const workingSaturdayResult = await client.query(
+        `SELECT holiday_date
+         FROM public.holidays
+         WHERE holiday_date BETWEEN $1::date AND $2::date
+           AND is_working_day = true
+           AND calendar_id IS NULL`,
+        [monthStart, monthEnd]
+      );
 
-    const { data: leaveRequests } = await admin
-      .from("leave_requests")
-      .select(`
-        id,
-        employee_id,
-        start_date,
-        end_date,
-        total_days,
-        is_half_day,
-        status,
-        leave_types ( id, name, code, is_paid )
-      `)
-      .eq("status", "approved")
-      .lte("start_date", monthEnd)
-      .gte("end_date", monthStart);
+      const workingSaturdays = workingSaturdayResult.rows
+        .map((item: { holiday_date: string }) => {
+          const date = String(item.holiday_date).slice(0, 10);
+          return {
+            date,
+            day: Number(date.slice(8, 10)),
+          };
+        })
+        .filter((item: { date: string; day: number }) => {
+          if (!Number.isInteger(item.day)) return false;
+          return new Date(`${item.date}T00:00:00`).getDay() === 6;
+        })
+        .map((item: { day: number }) => item.day)
+        .sort((a: number, b: number) => a - b);
 
-    // Fetch holidays & working Saturdays
-    const { data: holidays } = await admin
-      .from("holidays")
-      .select("holiday_date, is_working_day, is_optional")
-      .gte("holiday_date", monthStart)
-      .lte("holiday_date", monthEnd);
+      // 6. Calculate LOP days for each employee.
+      const lopDaysByEmployee = new Map<string, number>();
 
-    const workingSaturdays = await DataStore.getWorkingSaturdays(year, month);
+      for (const emp of employees) {
+        const empLop = calculateEmployeeLopDays(
+          emp.id,
+          safeAttendanceLogs,
+          safeLeaveRequests,
+          monthStart,
+          monthEnd,
+          {
+            joiningDate: emp.joining_date,
+            exitDate: emp.exit_date,
+            holidays,
+            workingSaturdays,
+          }
+        );
 
-    // Map attendance & unpaid leave per employee to get LOP days
-    // Business rules:
-    // 1. Absent: Counts as LOP (+1.0 LOP per day) if not covered by approved paid leave.
-    // 2. Half day: NO LOP (0 LOP).
-    // 3. Approved leave: Paid leave (SL/CL is_paid=true) -> NO LOP. LOP/unpaid leave -> Counts as LOP.
-    // 4. Full month absence: 0 present days & 0 paid leaves -> all calendar days count as LOP (0 pay days).
-    const lopDaysByEmployee = new Map<string, number>();
+        lopDaysByEmployee.set(emp.id, empLop);
+      }
 
-    const safeAttendanceLogs = (attendanceLogs ?? []) as RawAttendanceLog[];
-    const safeLeaveRequests = (leaveRequests ?? []) as RawLeaveRequest[];
+      // 7. Previous month's pending PF/ESI contributions.
+      const prevDate = new Date(year, month - 2, 1);
+      const prevMonth = prevDate.getMonth() + 1;
+      const prevYear = prevDate.getFullYear();
 
-    for (const emp of employees) {
-      const empLop = calculateEmployeeLopDays(
-        emp.id,
-        safeAttendanceLogs,
-        safeLeaveRequests,
-        monthStart,
-        monthEnd,
-        {
-          joiningDate: emp.joining_date,
-          exitDate: emp.exit_date,
-          holidays: holidays ?? [],
-          workingSaturdays,
+      const prevPayslipResult = await client.query(
+        `SELECT employee_id, pf_pending_amount, esi_pending_amount
+         FROM public.payslips
+         WHERE payroll_month = $1
+           AND payroll_year = $2
+           AND is_current = true`,
+        [prevMonth, prevYear]
+      );
+
+      const pendingByEmployee = new Map<
+        string,
+        { pf: number; esi: number }
+      >();
+
+      for (const payslip of prevPayslipResult.rows) {
+        const pf = Number(payslip.pf_pending_amount || 0);
+        const esi = Number(payslip.esi_pending_amount || 0);
+
+        if (pf > 0 || esi > 0) {
+          pendingByEmployee.set(payslip.employee_id, { pf, esi });
         }
-      );
-      lopDaysByEmployee.set(emp.id, empLop);
-    }
-
-
-    
-
-    // 4. Fetch previous month's pending PF/ESI contributions from when employee was absent
-    const prevDate = new Date(year, month - 2, 1);
-    const prevMonth = prevDate.getMonth() + 1;
-    const prevYear = prevDate.getFullYear();
-
-    const { data: prevPayslips } = await admin
-      .from("payslips")
-      .select("employee_id, pf_pending_amount, esi_pending_amount")
-      .eq("payroll_month", prevMonth)
-      .eq("payroll_year", prevYear);
-
-    const pendingByEmployee = new Map<string, { pf: number; esi: number }>();
-    for (const p of prevPayslips ?? []) {
-      const pf = Number(p.pf_pending_amount || 0);
-      const esi = Number(p.esi_pending_amount || 0);
-      if (pf > 0 || esi > 0) {
-        pendingByEmployee.set(p.employee_id, { pf, esi });
-      }
-    }
-
-    
-
-    // 5. Calculate rows for all employees
-    const rows: MasterPayrollRow[] = employees.map((emp) => {
-      const existingSlip = payslipsByEmployee.get(emp.id);
-      const calculatedLop = lopDaysByEmployee.get(emp.id) ?? 0;
-      const pendingStatutory = pendingByEmployee.get(emp.id);
-
-      
-
-      // Extract saved adjustments from existing payslip if present
-      let adjustments;
-      if (existingSlip) {
-        const earningsBreakup = Array.isArray(existingSlip.earnings_breakup)
-          ? (existingSlip.earnings_breakup as Array<Record<string, unknown>>)
-          : [];
-        const deductionsBreakup = Array.isArray(existingSlip.deductions_breakup)
-          ? (existingSlip.deductions_breakup as Array<Record<string, unknown>>)
-          : [];
-
-        const arrearsItem = earningsBreakup.find(
-          (b) => b.code === "ARREARS" || b.name === "Arrears"
-        );
-        const advanceItem = deductionsBreakup.find(
-          (b) => b.code === "ADVANCE" || b.name === "Advance"
-        );
-        const tdsItem = deductionsBreakup.find(
-          (b) => b.code === "TDS" || b.name === "TDS"
-        );
-        const remarkItem = deductionsBreakup.find(
-          (b) => b.type === "remark" || b.code === "REMARK"
-        );
-        const hasRecoveredStatutory = deductionsBreakup.some(
-          (b) => b.code === "STATUTORY_RECOVERY"
-        );
-
-        adjustments = {
-          incentive: Number(existingSlip.incentive || 0),
-          arrears: Number(arrearsItem?.amount || 0),
-          advance: Number(advanceItem?.amount || 0),
-          tds: Number(tdsItem?.amount || 0),
-          lopDays:
-            existingSlip.lop_days !== undefined && Number(existingSlip.lop_days) > 0
-              ? Number(existingSlip.lop_days)
-              : calculatedLop,
-          remarks: String(remarkItem?.text || existingSlip.remarks || ""),
-          recoverPendingStatutory: hasRecoveredStatutory,
-        };
       }
 
-      const employeeDaysInPeriod = calculateEmployeePayrollDays(
-        emp.joining_date,
-        emp.exit_date,
-        monthStart,
-        monthEnd
-      );
+      // 8. Calculate payroll rows using the existing payroll engine.
+      const rows: MasterPayrollRow[] = employees.map((emp) => {
+        const existingSlip = payslipsByEmployee.get(emp.id);
+        const calculatedLop = lopDaysByEmployee.get(emp.id) ?? 0;
+        const pendingStatutory = pendingByEmployee.get(emp.id);
 
-      return calculateMasterPayrollRow(
-        emp,
-        daysInMonth,
-        calculatedLop,
-        adjustments,
-        existingSlip,
-        pendingStatutory,
-        employeeDaysInPeriod
-      );
-    });
+        let adjustments;
 
-    // 5. Calculate register totals
-    const totals = calculateRegisterTotals(rows);
+        if (existingSlip) {
+          const earningsBreakup = Array.isArray(
+            existingSlip.earnings_breakup
+          )
+            ? existingSlip.earnings_breakup as Array<Record<string, unknown>>
+            : [];
 
-    const hasSavedRun = rows.some((r) => Boolean(r.payslip_id));
+          const deductionsBreakup = Array.isArray(
+            existingSlip.deductions_breakup
+          )
+            ? existingSlip.deductions_breakup as Array<Record<string, unknown>>
+            : [];
 
-    return NextResponse.json({
-      period: {
-        month,
-        year,
-        monthName: MONTH_NAMES[month - 1],
-        daysInMonth,
-        startDate: monthStart,
-        endDate: monthEnd,
-      },
-      hasSavedRun,
-      employeeCount: rows.length,
-      rows,
-      totals,
+          const arrearsItem = earningsBreakup.find(
+            (item) => item.code === "ARREARS" || item.name === "Arrears"
+          );
+
+          const advanceItem = deductionsBreakup.find(
+            (item) => item.code === "ADVANCE" || item.name === "Advance"
+          );
+
+          const tdsItem = deductionsBreakup.find(
+            (item) => item.code === "TDS" || item.name === "TDS"
+          );
+
+          const remarkItem = deductionsBreakup.find(
+            (item) => item.type === "remark" || item.code === "REMARK"
+          );
+
+          const hasRecoveredStatutory = deductionsBreakup.some(
+            (item) => item.code === "STATUTORY_RECOVERY"
+          );
+
+          adjustments = {
+            incentive: Number(existingSlip.incentive || 0),
+            arrears: Number(arrearsItem?.amount || 0),
+            advance: Number(advanceItem?.amount || 0),
+            tds: Number(tdsItem?.amount || 0),
+            lopDays:
+              existingSlip.lop_days !== undefined &&
+              Number(existingSlip.lop_days) > 0
+                ? Number(existingSlip.lop_days)
+                : calculatedLop,
+            remarks: String(
+              remarkItem?.text || existingSlip.remarks || ""
+            ),
+            recoverPendingStatutory: hasRecoveredStatutory,
+          };
+        }
+
+        const employeeDaysInPeriod = calculateEmployeePayrollDays(
+          emp.joining_date,
+          emp.exit_date,
+          monthStart,
+          monthEnd
+        );
+
+        return calculateMasterPayrollRow(
+          emp,
+          daysInMonth,
+          calculatedLop,
+          adjustments,
+          existingSlip,
+          pendingStatutory,
+          employeeDaysInPeriod
+        );
+      });
+
+      const totals = calculateRegisterTotals(rows);
+      const hasSavedRun = rows.some((row) => Boolean(row.payslip_id));
+
+      return NextResponse.json({
+        period: {
+          month,
+          year,
+          monthName: MONTH_NAMES[month - 1],
+          daysInMonth,
+          startDate: monthStart,
+          endDate: monthEnd,
+        },
+        hasSavedRun,
+        employeeCount: rows.length,
+        rows,
+        totals,
+      });
     });
   } catch (error) {
     console.error("[Master Register GET] Error:", error);
@@ -358,168 +402,276 @@ export async function GET(request: NextRequest) {
 
 export async function PATCH(request: NextRequest) {
   try {
-    const auth = await checkAdminAuth();
-    if (!auth.ok) {
-      return NextResponse.json({ error: auth.error }, { status: auth.status });
-    }
+    return await checkAdminAuth(request, async (client) => {
+      const body = await request.json();
 
-    const body = await request.json();
-    const {
-      employeeId,
-      month,
-      year,
-      incentive,
-      arrears,
-      advance,
-      tds,
-      lopDays,
-      remarks,
-      recoverPendingStatutory,
-    } = body;
+      const {
+        employeeId,
+        month,
+        year,
+        incentive,
+        arrears,
+        advance,
+        tds,
+        lopDays,
+        remarks,
+        recoverPendingStatutory,
+      } = body;
 
-    if (!employeeId || !month || !year) {
-      return NextResponse.json(
-        { error: "Employee ID, month, and year are required" },
-        { status: 400 }
+      if (!employeeId || !month || !year) {
+        return NextResponse.json(
+          { error: "Employee ID, month, and year are required" },
+          { status: 400 }
+        );
+      }
+
+      // Fetch employee.
+      const employeeResult = await client.query(
+        `SELECT * FROM public.employees WHERE id = $1 LIMIT 1`,
+        [employeeId]
       );
-    }
 
-    const admin = await createAdminClient();
+      const employee = employeeResult.rows[0];
 
-    // Fetch employee
-    const { data: employee, error: empError } = await admin
-      .from("employees")
-      .select("*")
-      .eq("id", employeeId)
-      .single();
+      if (!employee) {
+        return NextResponse.json(
+          { error: "Employee not found" },
+          { status: 404 }
+        );
+      }
 
-    if (empError || !employee) {
-      return NextResponse.json({ error: "Employee not found" }, { status: 404 });
-    }
+      const daysInMonth = new Date(year, month, 0).getDate();
 
-    const daysInMonth = new Date(year, month, 0).getDate();
+      // Previous month's pending statutory contributions.
+      const prevDate = new Date(year, month - 2, 1);
+      const prevMonth = prevDate.getMonth() + 1;
+      const prevYear = prevDate.getFullYear();
 
-    // Fetch previous month pending statutory
-    const prevDate = new Date(year, month - 2, 1);
-    const prevMonth = prevDate.getMonth() + 1;
-    const prevYear = prevDate.getFullYear();
+      const prevSlipResult = await client.query(
+        `SELECT pf_pending_amount, esi_pending_amount
+         FROM public.payslips
+         WHERE employee_id = $1
+           AND payroll_month = $2
+           AND payroll_year = $3
+           AND is_current = true
+         LIMIT 1`,
+        [employeeId, prevMonth, prevYear]
+      );
 
-    const { data: prevSlip } = await admin
-      .from("payslips")
-      .select("pf_pending_amount, esi_pending_amount")
-      .eq("employee_id", employeeId)
-      .eq("payroll_month", prevMonth)
-      .eq("payroll_year", prevYear)
-      .maybeSingle();
+      const prevSlip = prevSlipResult.rows[0];
 
-    const pendingStatutory = {
-      pf: Number(prevSlip?.pf_pending_amount || 0),
-      esi: Number(prevSlip?.esi_pending_amount || 0),
-    };
+      const pendingStatutory = {
+        pf: Number(prevSlip?.pf_pending_amount || 0),
+        esi: Number(prevSlip?.esi_pending_amount || 0),
+      };
 
-    // Fetch existing payslip
-    const { data: existingSlip } = await admin
-      .from("payslips")
-      .select("*")
-      .eq("employee_id", employeeId)
-      .eq("payroll_month", month)
-      .eq("payroll_year", year)
-      .maybeSingle();
+      // Existing payslip for the selected month.
+      const existingSlipResult = await client.query(
+        `SELECT *
+         FROM public.payslips
+         WHERE employee_id = $1
+           AND payroll_month = $2
+           AND payroll_year = $3
+           AND is_current = true
+         LIMIT 1`,
+        [employeeId, month, year]
+      );
 
-    const adjustments = {
-      incentive: incentive !== undefined ? Number(incentive) : Number(existingSlip?.incentive || 0),
-      arrears: arrears !== undefined ? Number(arrears) : 0,
-      advance: advance !== undefined ? Number(advance) : 0,
-      tds: tds !== undefined ? Number(tds) : 0,
-      lopDays: lopDays !== undefined ? Number(lopDays) : Number(existingSlip?.lop_days || 0),
-      remarks: remarks !== undefined ? String(remarks) : "",
-      recoverPendingStatutory: Boolean(recoverPendingStatutory),
-    };
+      const existingSlip = existingSlipResult.rows[0];
 
-    const row = calculateMasterPayrollRow(
-      employee as MasterPayrollEmployee,
-      daysInMonth,
-      0,
-      adjustments,
-      existingSlip,
-      pendingStatutory
-    );
+      const adjustments = {
+        incentive:
+          incentive !== undefined
+            ? Number(incentive)
+            : Number(existingSlip?.incentive || 0),
+        arrears: arrears !== undefined ? Number(arrears) : 0,
+        advance: advance !== undefined ? Number(advance) : 0,
+        tds: tds !== undefined ? Number(tds) : 0,
+        lopDays:
+          lopDays !== undefined
+            ? Number(lopDays)
+            : Number(existingSlip?.lop_days || 0),
+        remarks: remarks !== undefined ? String(remarks) : "",
+        recoverPendingStatutory: Boolean(recoverPendingStatutory),
+      };
 
-    // If payslip exists or is being saved, update it
-    if (existingSlip) {
-      const earningsBreakup = [
-        { code: "BASIC", name: "Basic Salary", type: "earning", amount: row.basic },
-        { code: "HRA", name: "House Rent Allowance", type: "earning", amount: row.hra },
-        { code: "CONVEYANCE", name: "Conveyance Allowance", type: "earning", amount: row.conveyance },
-        { code: "MEDICAL", name: "Medical Allowance", type: "earning", amount: row.medical_allowance },
-        { code: "LTA", name: "Leave Travel Allowance", type: "earning", amount: row.leave_travel_allowance },
-        { code: "EMPLOYER_PF", name: "Employer PF", type: "earning", amount: row.employer_pf },
-        { code: "SPECIAL_ALLOWANCE", name: "Special Allowance", type: "earning", amount: row.special_allowance },
-        ...(row.arrears > 0
-          ? [{ code: "ARREARS", name: "Arrears of Salary", type: "earning", amount: row.arrears }]
-          : []),
-        ...(row.incentive > 0
-          ? [{ code: "INCENTIVE", name: "Incentive", type: "earning", amount: row.incentive }]
-          : []),
-      ];
+      const row = calculateMasterPayrollRow(
+        employee as MasterPayrollEmployee,
+        daysInMonth,
+        0,
+        adjustments,
+        existingSlip,
+        pendingStatutory
+      );
 
-      const deductionsBreakup = [
-        ...(row.pt > 0 ? [{ code: "PT", name: "Professional Tax", type: "deduction", amount: row.pt }] : []),
-        ...(row.epf > 0 ? [{ code: "PF", name: "EPF", type: "deduction", amount: row.epf }] : []),
-        ...(row.tds > 0 ? [{ code: "TDS", name: "TDS", type: "deduction", amount: row.tds }] : []),
-        ...(row.advance > 0
-          ? [{ code: "ADVANCE", name: "Advance", type: "deduction", amount: row.advance }]
-          : []),
-        ...(row.other_deduction > 0
-          ? [
-              {
+      // Preserve original behaviour: update an existing payslip only.
+      if (existingSlip) {
+        const earningsBreakup = [
+          {
+            code: "BASIC",
+            name: "Basic Salary",
+            type: "earning",
+            amount: row.basic,
+          },
+          {
+            code: "HRA",
+            name: "House Rent Allowance",
+            type: "earning",
+            amount: row.hra,
+          },
+          {
+            code: "CONVEYANCE",
+            name: "Conveyance Allowance",
+            type: "earning",
+            amount: row.conveyance,
+          },
+          {
+            code: "MEDICAL",
+            name: "Medical Allowance",
+            type: "earning",
+            amount: row.medical_allowance,
+          },
+          {
+            code: "LTA",
+            name: "Leave Travel Allowance",
+            type: "earning",
+            amount: row.leave_travel_allowance,
+          },
+          {
+            code: "EMPLOYER_PF",
+            name: "Employer PF",
+            type: "earning",
+            amount: row.employer_pf,
+          },
+          {
+            code: "SPECIAL_ALLOWANCE",
+            name: "Special Allowance",
+            type: "earning",
+            amount: row.special_allowance,
+          },
+          ...(row.arrears > 0
+            ? [{
+                code: "ARREARS",
+                name: "Arrears of Salary",
+                type: "earning",
+                amount: row.arrears,
+              }]
+            : []),
+          ...(row.incentive > 0
+            ? [{
+                code: "INCENTIVE",
+                name: "Incentive",
+                type: "earning",
+                amount: row.incentive,
+              }]
+            : []),
+        ];
+
+        const deductionsBreakup = [
+          ...(row.pt > 0
+            ? [{
+                code: "PT",
+                name: "Professional Tax",
+                type: "deduction",
+                amount: row.pt,
+              }]
+            : []),
+          ...(row.epf > 0
+            ? [{
+                code: "PF",
+                name: "EPF",
+                type: "deduction",
+                amount: row.epf,
+              }]
+            : []),
+          ...(row.tds > 0
+            ? [{
+                code: "TDS",
+                name: "TDS",
+                type: "deduction",
+                amount: row.tds,
+              }]
+            : []),
+          ...(row.advance > 0
+            ? [{
+                code: "ADVANCE",
+                name: "Advance",
+                type: "deduction",
+                amount: row.advance,
+              }]
+            : []),
+          ...(row.other_deduction > 0
+            ? [{
                 code: "STATUTORY_RECOVERY",
                 name: "Pending Statutory Recovery",
                 type: "deduction",
                 amount: row.other_deduction,
-              },
-            ]
-          : []),
-        ...(row.remarks
-          ? [{ code: "REMARK", name: "Remarks", type: "remark", text: row.remarks }]
-          : []),
-      ];
+              }]
+            : []),
+          ...(row.remarks
+            ? [{
+                code: "REMARK",
+                name: "Remarks",
+                type: "remark",
+                text: row.remarks,
+              }]
+            : []),
+        ];
 
-      await admin
-        .from("payslips")
-        .update({
-          working_days: row.working_days,
-          present_days: row.pay_days,
-          lop_days: row.lop_days,
-          gross_salary: row.ctc + row.incentive + row.arrears,
-          lop_deduction: row.loss_of_pay,
-          total_earnings: row.ctc + row.incentive + row.arrears,
-          total_deductions: row.total_deductions,
-          net_salary: row.net_payout,
-          employer_pf: row.employer_pf,
-          incentive: row.incentive,
-          earnings_breakup: earningsBreakup,
-          deductions_breakup: deductionsBreakup,
-        })
-        .eq("id", existingSlip.id);
+        await client.query(
+          `UPDATE public.payslips
+           SET working_days = $1,
+               present_days = $2,
+               lop_days = $3,
+               gross_salary = $4,
+               lop_deduction = $5,
+               total_earnings = $6,
+               total_deductions = $7,
+               net_salary = $8,
+               employer_pf = $9,
+               incentive = $10,
+               earnings_breakup = $11::jsonb,
+               deductions_breakup = $12::jsonb
+           WHERE id = $13`,
+          [
+            row.working_days,
+            row.pay_days,
+            row.lop_days,
+            row.ctc + row.incentive + row.arrears,
+            row.loss_of_pay,
+            row.ctc + row.incentive + row.arrears,
+            row.total_deductions,
+            row.net_payout,
+            row.employer_pf,
+            row.incentive,
+            JSON.stringify(earningsBreakup),
+            JSON.stringify(deductionsBreakup),
+            existingSlip.id,
+          ]
+        );
 
-      // If pending statutory was recovered, clear the previous month's pending balance
-      if (recoverPendingStatutory && (pendingStatutory.pf > 0 || pendingStatutory.esi > 0)) {
-        await admin
-          .from("payslips")
-          .update({
-            pf_pending_amount: 0,
-            esi_pending_amount: 0,
-          })
-          .eq("employee_id", employeeId)
-          .eq("payroll_month", prevMonth)
-          .eq("payroll_year", prevYear);
+        // Clear previous pending balances only when recovery was requested.
+        if (
+          recoverPendingStatutory &&
+          (pendingStatutory.pf > 0 || pendingStatutory.esi > 0)
+        ) {
+          await client.query(
+            `UPDATE public.payslips
+             SET pf_pending_amount = 0,
+                 esi_pending_amount = 0
+             WHERE employee_id = $1
+               AND payroll_month = $2
+               AND payroll_year = $3
+               AND is_current = true`,
+            [employeeId, prevMonth, prevYear]
+          );
+        }
       }
-    }
 
-    return NextResponse.json({
-      success: true,
-      row,
+      return NextResponse.json({
+        success: true,
+        row,
+      });
     });
   } catch (error) {
     console.error("[Master Register PATCH] Error:", error);

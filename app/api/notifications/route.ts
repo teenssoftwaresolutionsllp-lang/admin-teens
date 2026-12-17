@@ -1,12 +1,10 @@
-
-import { NextResponse } from "next/server";
-import {
-  createAdminClient,
-  createClient,
-} from "@/lib/supabase-server";
+import { NextRequest, NextResponse } from "next/server";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
+export const runtime = "nodejs";
 
 const noCacheHeaders = {
   "Content-Type": "application/json; charset=utf-8",
@@ -25,79 +23,47 @@ function jsonResponse(
   });
 }
 
-async function getAuthenticatedUser() {
-  const supabase = await createClient();
+async function getEmployeeId(
+  client: import("pg").PoolClient,
+  actorId: string,
+  email: string | null
+): Promise<string | null> {
+  const byUserId = await client.query<{ id: string }>(
+    `
+      SELECT id
+      FROM public.employees
+      WHERE user_id = $1
+      LIMIT 1
+    `,
+    [actorId]
+  );
 
-  const {
-    data: { user },
-    error,
-  } = await supabase.auth.getUser();
+  if (byUserId.rows[0]?.id) {
+    return byUserId.rows[0].id;
+  }
 
-  if (error || !user) {
+  if (!email) {
     return null;
   }
 
-  return user;
+  const byEmail = await client.query<{ id: string }>(
+    `
+      SELECT id
+      FROM public.employees
+      WHERE email = $1
+      LIMIT 1
+    `,
+    [email]
+  );
+
+  return byEmail.rows[0]?.id ?? null;
 }
 
-async function getEmployeeId(
-  admin: Awaited<ReturnType<typeof createAdminClient>>,
-  userId: string,
-  email?: string | null
-): Promise<string | null> {
-  let employeeQuery = await admin
-    .from("employees")
-    .select("id")
-    .eq("user_id", userId)
-    .maybeSingle();
-
-  if (employeeQuery.error) {
-    throw new Error(employeeQuery.error.message);
-  }
-
-  if (!employeeQuery.data && email) {
-    employeeQuery = await admin
-      .from("employees")
-      .select("id")
-      .eq("email", email)
-      .maybeSingle();
-
-    if (employeeQuery.error) {
-      throw new Error(employeeQuery.error.message);
-    }
-  }
-
-  return employeeQuery.data?.id ?? null;
-}
-
-// Check whether the logged-in employee is a Reporting Manager.
-async function isReportingManager(
-  admin: Awaited<ReturnType<typeof createAdminClient>>,
-  employeeId: string | null
-): Promise<boolean> {
-  if (!employeeId) {
-    return false;
-  }
-
-  const { data, error } = await admin
-    .from("employees")
-    .select("is_reporting_manager")
-    .eq("id", employeeId)
-    .maybeSingle();
-
-  if (error) {
-    throw new Error(error.message);
-  }
-
-  return data?.is_reporting_manager === true;
-}
-
-// GET: Fetch notifications for the logged-in user.
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
-    const user = await getAuthenticatedUser();
+    const accessToken = request.cookies.get("hrms_access_token")?.value;
 
-    if (!user) {
+    if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
       return jsonResponse(
         {
           success: false,
@@ -109,105 +75,133 @@ export async function GET() {
       );
     }
 
-    const admin = await createAdminClient();
+    const result = await withCognitoTransaction(
+      accessToken,
+      async (client, actorId) => {
+        const profileResult = await client.query<{ email: string | null }>(
+          `
+            SELECT email
+            FROM public.profiles
+            WHERE id = $1
+            LIMIT 1
+          `,
+          [actorId]
+        );
 
-    const employeeId = await getEmployeeId(
-      admin,
-      user.id,
-      user.email
-    );
+        const email = profileResult.rows[0]?.email ?? null;
 
-    // Check Reporting Manager status.
-    const reportingManager = await isReportingManager(
-      admin,
-      employeeId
-    );
+        const employeeId = await getEmployeeId(
+          client,
+          actorId,
+          email
+        );
 
-    // Fetch notifications assigned directly to the logged-in user.
-    let recipientQuery = admin
-      .from("notifications")
-      .select(
-        "id, recipient_user_id, employee_id, title, message, type, is_read, created_at"
-      )
-      .eq("recipient_user_id", user.id)
-      .order("created_at", { ascending: false })
-      .limit(50);
+        let reportingManager = false;
 
-    // Normal employees should not receive manager-only notifications.
-    // Reporting Managers should receive manager_leave notifications.
-    if (!reportingManager) {
-      recipientQuery = recipientQuery.neq(
-        "type",
-        "manager_leave"
-      );
-    }
+        if (employeeId) {
+          const managerResult = await client.query<{
+            is_reporting_manager: boolean | null;
+          }>(
+            `
+              SELECT is_reporting_manager
+              FROM public.employees
+              WHERE id = $1
+              LIMIT 1
+            `,
+            [employeeId]
+          );
 
-    const {
-      data: recipientRows,
-      error: recipientError,
-    } = await recipientQuery;
+          reportingManager =
+            managerResult.rows[0]?.is_reporting_manager === true;
+        }
 
-    if (recipientError) {
-      throw new Error(recipientError.message);
-    }
+        const recipientResult = await client.query(
+          `
+            SELECT
+              id,
+              recipient_user_id,
+              employee_id,
+              title,
+              message,
+              type,
+              is_read,
+              created_at
+            FROM public.notifications
+            WHERE recipient_user_id = $1
+              AND ($2::boolean OR type <> 'manager_leave')
+            ORDER BY created_at DESC
+            LIMIT 50
+          `,
+          [actorId, reportingManager]
+        );
 
-    // Fetch employee-linked notifications.
-    let employeeRows: typeof recipientRows = [];
+        let employeeRows: typeof recipientResult.rows = [];
 
-    if (employeeId) {
-      const { data, error } = await admin
-        .from("notifications")
-        .select(
-          "id, recipient_user_id, employee_id, title, message, type, is_read, created_at"
-        )
-        .eq("employee_id", employeeId)
-        .is("recipient_user_id", null)
-        .order("created_at", { ascending: false })
-        .limit(50);
+        if (employeeId) {
+          const employeeResult = await client.query(
+            `
+              SELECT
+                id,
+                recipient_user_id,
+                employee_id,
+                title,
+                message,
+                type,
+                is_read,
+                created_at
+              FROM public.notifications
+              WHERE employee_id = $1
+                AND recipient_user_id IS NULL
+              ORDER BY created_at DESC
+              LIMIT 50
+            `,
+            [employeeId]
+          );
 
-      if (error) {
-        throw new Error(error.message);
+          employeeRows = employeeResult.rows;
+        }
+
+        const uniqueRows = new Map(
+          [
+            ...recipientResult.rows,
+            ...employeeRows,
+          ].map((item) => [item.id, item])
+        );
+
+        const notifications = [...uniqueRows.values()]
+          .sort(
+            (a, b) =>
+              new Date(b.created_at).getTime() -
+              new Date(a.created_at).getTime()
+          )
+          .slice(0, 50)
+          .map((item) => ({
+            id: item.id,
+            title: item.title,
+            message: item.message,
+            type: item.type ?? "info",
+            time: item.created_at,
+            created_at: item.created_at,
+            read: Boolean(item.is_read),
+            is_read: Boolean(item.is_read),
+          }));
+
+        const unreadCount = notifications.filter(
+          (item) => !item.read
+        ).length;
+
+        return {
+          status: 200,
+          body: {
+            success: true,
+            notifications,
+            unreadCount,
+          },
+        };
       }
-
-      employeeRows = data ?? [];
-    }
-
-    // Combine notifications and remove duplicates.
-    const uniqueRows = new Map(
-      [
-        ...(recipientRows ?? []),
-        ...(employeeRows ?? []),
-      ].map((item) => [item.id, item])
     );
 
-    // Sort newest first and format response.
-    const notifications = [...uniqueRows.values()]
-      .sort(
-        (a, b) =>
-          new Date(b.created_at).getTime() -
-          new Date(a.created_at).getTime()
-      )
-      .slice(0, 50)
-      .map((item) => ({
-        id: item.id,
-        title: item.title,
-        message: item.message,
-        type: item.type ?? "info",
-        time: item.created_at,
-        created_at: item.created_at,
-        read: Boolean(item.is_read),
-        is_read: Boolean(item.is_read),
-      }));
-
-    const unreadCount = notifications.filter(
-      (item) => !item.read
-    ).length;
-
-    return jsonResponse({
-      success: true,
-      notifications,
-      unreadCount,
-    });
+    return jsonResponse(result.body, result.status);
   } catch (error: unknown) {
     console.error("GET /api/notifications failed:", error);
 
@@ -226,12 +220,11 @@ export async function GET() {
   }
 }
 
-// PATCH: Mark one notification or all notifications as read.
-export async function PATCH(request: Request) {
+export async function PATCH(request: NextRequest) {
   try {
-    const user = await getAuthenticatedUser();
+    const accessToken = request.cookies.get("hrms_access_token")?.value;
 
-    if (!user) {
+    if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
       return jsonResponse(
         {
           success: false,
@@ -240,14 +233,6 @@ export async function PATCH(request: Request) {
         401
       );
     }
-
-    const admin = await createAdminClient();
-
-    const employeeId = await getEmployeeId(
-      admin,
-      user.id,
-      user.email
-    );
 
     const requestBody = await request.text();
 
@@ -271,145 +256,134 @@ export async function PATCH(request: Request) {
       }
     }
 
-    // Support notificationId and id.
-    const requestedId =
-      body.notificationId ?? body.id;
+    const requestedId = body.notificationId ?? body.id;
 
-    // Mark one notification as read.
-    if (
-      requestedId !== undefined &&
-      requestedId !== null
-    ) {
-      const notificationId = String(requestedId).trim();
-
-      if (!notificationId) {
-        return jsonResponse(
-          {
-            success: false,
-            error: "Invalid notification ID.",
-          },
-          400
+    const result = await withCognitoTransaction(
+      accessToken,
+      async (client, actorId) => {
+        const profileResult = await client.query<{ email: string | null }>(
+          `
+            SELECT email
+            FROM public.profiles
+            WHERE id = $1
+            LIMIT 1
+          `,
+          [actorId]
         );
-      }
 
-      // First check notifications assigned directly to the user.
-      const {
-        data: recipientNotification,
-        error: recipientError,
-      } = await admin
-        .from("notifications")
-        .update({ is_read: true })
-        .eq("id", notificationId)
-        .eq("recipient_user_id", user.id)
-        .eq("is_read", false)
-        .select("id")
-        .maybeSingle();
+        const employeeId = await getEmployeeId(
+          client,
+          actorId,
+          profileResult.rows[0]?.email ?? null
+        );
 
-      if (recipientError) {
-        throw new Error(recipientError.message);
-      }
+        if (
+          requestedId !== undefined &&
+          requestedId !== null
+        ) {
+          const notificationId = String(requestedId).trim();
 
-      let updatedNotification = recipientNotification;
-
-      // Then check employee-linked notifications.
-      if (!updatedNotification && employeeId) {
-        const { data, error } = await admin
-          .from("notifications")
-          .update({ is_read: true })
-          .eq("id", notificationId)
-          .eq("employee_id", employeeId)
-          .is("recipient_user_id", null)
-          .eq("is_read", false)
-          .select("id")
-          .maybeSingle();
-
-        if (error) {
-          throw new Error(error.message);
-        }
-
-        updatedNotification = data;
-      }
-
-      // Check whether the notification already exists and belongs to the user.
-      if (!updatedNotification) {
-        const { data: directExisting, error: directError } =
-          await admin
-            .from("notifications")
-            .select("id")
-            .eq("id", notificationId)
-            .eq("recipient_user_id", user.id)
-            .maybeSingle();
-
-        if (directError) {
-          throw new Error(directError.message);
-        }
-
-        let employeeExisting = null;
-
-        if (!directExisting && employeeId) {
-          const { data, error } = await admin
-            .from("notifications")
-            .select("id")
-            .eq("id", notificationId)
-            .eq("employee_id", employeeId)
-            .is("recipient_user_id", null)
-            .maybeSingle();
-
-          if (error) {
-            throw new Error(error.message);
+          if (!notificationId) {
+            return {
+              status: 400,
+              body: {
+                success: false,
+                error: "Invalid notification ID.",
+              },
+            };
           }
 
-          employeeExisting = data;
+          const updated = await client.query(
+            `
+              UPDATE public.notifications
+              SET is_read = true
+              WHERE id = $1
+                AND is_read = false
+                AND (
+                  recipient_user_id = $2
+                  OR (
+                    employee_id = $3
+                    AND recipient_user_id IS NULL
+                  )
+                )
+              RETURNING id
+            `,
+            [notificationId, actorId, employeeId]
+          );
+
+          if (updated.rows.length === 0) {
+            const existing = await client.query(
+              `
+                SELECT id
+                FROM public.notifications
+                WHERE id = $1
+                  AND (
+                    recipient_user_id = $2
+                    OR (
+                      employee_id = $3
+                      AND recipient_user_id IS NULL
+                    )
+                  )
+                LIMIT 1
+              `,
+              [notificationId, actorId, employeeId]
+            );
+
+            if (existing.rows.length === 0) {
+              return {
+                status: 404,
+                body: {
+                  success: false,
+                  error:
+                    "Notification not found or you do not have permission to update it.",
+                },
+              };
+            }
+          }
+
+          return {
+            status: 200,
+            body: {
+              success: true,
+              notificationId,
+            },
+          };
         }
 
-        if (!directExisting && !employeeExisting) {
-          return jsonResponse(
-            {
-              success: false,
-              error:
-                "Notification not found or you do not have permission to update it.",
-            },
-            404
+        await client.query(
+          `
+            UPDATE public.notifications
+            SET is_read = true
+            WHERE recipient_user_id = $1
+              AND is_read = false
+          `,
+          [actorId]
+        );
+
+        if (employeeId) {
+          await client.query(
+            `
+              UPDATE public.notifications
+              SET is_read = true
+              WHERE employee_id = $1
+                AND recipient_user_id IS NULL
+                AND is_read = false
+            `,
+            [employeeId]
           );
         }
+
+        return {
+          status: 200,
+          body: {
+            success: true,
+            message: "Notifications marked as read.",
+          },
+        };
       }
+    );
 
-      return jsonResponse({
-        success: true,
-        notificationId,
-      });
-    }
-
-    // Mark all direct notifications as read.
-    // This includes manager_leave notifications for Reporting Managers.
-    const { error: recipientError } = await admin
-      .from("notifications")
-      .update({ is_read: true })
-      .eq("recipient_user_id", user.id)
-      .eq("is_read", false);
-
-    if (recipientError) {
-      throw new Error(recipientError.message);
-    }
-
-    // Mark all employee-linked notifications as read.
-    if (employeeId) {
-      const { error } = await admin
-        .from("notifications")
-        .update({ is_read: true })
-        .eq("employee_id", employeeId)
-        .is("recipient_user_id", null)
-        .eq("is_read", false);
-
-      if (error) {
-        throw new Error(error.message);
-      }
-    }
-
-    return jsonResponse({
-      success: true,
-      message: "Notifications marked as read.",
-    });
+    return jsonResponse(result.body, result.status);
   } catch (error: unknown) {
     console.error("PATCH /api/notifications failed:", error);
 

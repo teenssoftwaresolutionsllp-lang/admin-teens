@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createAdminClient } from "@/lib/supabase-server";
+import { pool } from "@/lib/db";
 import {
   ONBOARDING_SESSION_COOKIE,
   verifyOnboardingSession,
@@ -546,70 +546,65 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 3. Create privileged database client.
-    const admin = await createAdminClient();
-    const now = new Date().toISOString();
+    // 3. Connect to PostgreSQL.
+    const now = new Date();
 
     // 4. Revalidate the onboarding token.
-    const { data: token, error: tokenError } = await admin
-      .from("joining_onboarding_tokens")
-      .select("id, candidate_id, expires_at, submission_id")
-      .eq("id", session.tokenId)
-      .eq("candidate_id", session.candidateId)
-      .is("used_at", null)
-      .is("revoked_at", null)
-      .gt("expires_at", now)
-      .maybeSingle();
-
-    if (tokenError) {
+    let token;
+    try {
+      const result = await pool.query(
+        `SELECT id, candidate_id, expires_at, submission_id
+         FROM public.joining_onboarding_tokens
+         WHERE id = $1::uuid
+           AND candidate_id = $2::uuid
+           AND used_at IS NULL
+           AND revoked_at IS NULL
+           AND expires_at > $3::timestamptz
+         LIMIT 1`,
+        [session.tokenId, session.candidateId, now]
+      );
+      token = result.rows[0] ?? null;
+    } catch (tokenError) {
       console.error(
         "[Candidate Onboarding Save] Token lookup failed:",
         tokenError
       );
-
-      return fail(
-        "Unable to verify your onboarding session.",
-        500
-      );
+      return fail("Unable to verify your onboarding session.", 500);
     }
 
     if (
-        !token ||
-        token.submission_id !== session.submissionId ||
-        token.expires_at !== session.expiresAt
+      !token ||
+      token.submission_id !== session.submissionId ||
+      new Date(token.expires_at).getTime() !==
+        Date.parse(session.expiresAt)
     ) {
-        return fail(
-            "Your onboarding link is no longer valid.",
-            401
-        );
+      return fail("Your onboarding link is no longer valid.", 401);
     }
 
     // 5. Confirm candidate eligibility.
-    const { data: candidate, error: candidateError } =
-      await admin
-        .from("joining_candidates")
-        .select(`
-          id,
-          status,
-          onboarding_verification_reopened_at,
-          onboarding_status,
-          onboarding_submission_id,
-          conversion_status,
-          employee_record_id
-        `)
-        .eq("id", session.candidateId)
-        .maybeSingle();
-
-    if (candidateError) {
+    let candidate;
+    try {
+      const result = await pool.query(
+        `SELECT
+           id,
+           status,
+           onboarding_verification_reopened_at,
+           onboarding_status,
+           onboarding_submission_id,
+           conversion_status,
+           employee_record_id
+         FROM public.joining_candidates
+         WHERE id = $1::uuid
+         LIMIT 1`,
+        [session.candidateId]
+      );
+      candidate = result.rows[0] ?? null;
+    } catch (candidateError) {
       console.error(
         "[Candidate Onboarding Save] Candidate lookup failed:",
         candidateError
       );
-
-      return fail(
-        "Unable to verify your onboarding details.",
-        500
-      );
+      return fail("Unable to verify your onboarding details.", 500);
     }
 
     const isReopenedVerification =
@@ -629,29 +624,25 @@ export async function POST(request: NextRequest) {
     }
 
         // 6. Load correction instructions for this exact submission.
-    const {
-      data: correctionEvent,
-      error: correctionEventError,
-    } = await admin
-      .from("joining_onboarding_events")
-      .select("id, event_details")
-      .eq("candidate_id", candidate.id)
-      .eq("submission_id", session.submissionId)
-      .eq("event_type", "onboarding_corrections_requested")
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (correctionEventError) {
+    let correctionEvent;
+    try {
+      const result = await pool.query(
+        `SELECT id, event_details
+         FROM public.joining_onboarding_events
+         WHERE candidate_id = $1::uuid
+           AND submission_id = $2::uuid
+           AND event_type = 'onboarding_corrections_requested'
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [candidate.id, session.submissionId]
+      );
+      correctionEvent = result.rows[0] ?? null;
+    } catch (correctionEventError) {
       console.error(
         "[Candidate Onboarding Save] Correction event lookup failed:",
         correctionEventError
       );
-
-      return fail(
-        "Unable to verify your correction permissions.",
-        500
-      );
+      return fail("Unable to verify your correction permissions.", 500);
     }
 
     const correctionEventDetails =
@@ -686,31 +677,29 @@ export async function POST(request: NextRequest) {
     }
 
     // Load the current candidate draft.
-    const { data: submission, error: submissionError } =
-      await admin
-        .from("joining_onboarding_submissions")
-        .select(`
-          id,
-          candidate_id,
-          version,
-          status,
-          submission_data,
-          updated_at
-        `)
-        .eq("id", session.submissionId)
-        .eq("candidate_id", session.candidateId)
-        .maybeSingle();
-
-    if (submissionError) {
+    let submission;
+    try {
+      const result = await pool.query(
+        `SELECT
+           id,
+           candidate_id,
+           version,
+           status,
+           submission_data,
+           updated_at
+         FROM public.joining_onboarding_submissions
+         WHERE id = $1::uuid
+           AND candidate_id = $2::uuid
+         LIMIT 1`,
+        [session.submissionId, session.candidateId]
+      );
+      submission = result.rows[0] ?? null;
+    } catch (submissionError) {
       console.error(
         "[Candidate Onboarding Save] Submission lookup failed:",
         submissionError
       );
-
-      return fail(
-        "Unable to load your onboarding form.",
-        500
-      );
+      return fail("Unable to load your onboarding form.", 500);
     }
 
     if (
@@ -820,109 +809,44 @@ export async function POST(request: NextRequest) {
     }
 
     // 9. Save with optimistic concurrency protection.
-    let updateQuery = admin
-      .from("joining_onboarding_submissions")
-      .update({
-        submission_data: encryptedData,
-        updated_at: now,
+    const reviewResetColumns: Record<string, string[]> = {'personal': ["personal_verification_status = 'pending'", 'personal_verified_at = NULL', 'personal_verified_by = NULL', 'personal_review_notes = NULL', 'personal_correction_instructions = NULL'], 'address': ["address_verification_status = 'pending'", 'address_verified_at = NULL', 'address_verified_by = NULL', 'address_review_notes = NULL', 'address_correction_instructions = NULL'], 'bank': ["bank_verification_status = 'pending'", 'bank_verified_at = NULL', 'bank_verified_by = NULL', 'bank_review_notes = NULL', 'bank_correction_instructions = NULL'], 'identity': ["identity_verification_status = 'pending'", 'identity_verified_at = NULL', 'identity_verified_by = NULL', 'identity_review_notes = NULL', 'identity_correction_instructions = NULL'], 'education': ["education_verification_status = 'pending'", 'education_verified_at = NULL', 'education_verified_by = NULL', 'education_review_notes = NULL', 'education_correction_instructions = NULL'], 'emergency': ["emergency_verification_status = 'pending'", 'emergency_verified_at = NULL', 'emergency_verified_by = NULL', 'emergency_review_notes = NULL', 'emergency_correction_instructions = NULL'], 'employment': ["employment_verification_status = 'pending'", 'employment_verified_at = NULL', 'employment_verified_by = NULL', 'employment_review_notes = NULL', 'employment_correction_instructions = NULL']};
 
-        ...(changedReviewKeys.has("personal")
-            ? {
-                personal_verification_status: "pending",
-                personal_verified_at: null,
-                personal_verified_by: null,
-                personal_review_notes: null,
-                personal_correction_instructions: null,
-            }
-            : {}),
+    const updateValues: unknown[] = [
+      JSON.stringify(encryptedData),
+      now,
+      session.submissionId,
+      session.candidateId,
+      submission.updated_at,
+    ];
 
-        ...(changedReviewKeys.has("address")
-            ? {
-                address_verification_status: "pending",
-                address_verified_at: null,
-                address_verified_by: null,
-                address_review_notes: null,
-                address_correction_instructions: null,
-            }
-            : {}),
+    const setClauses = [
+      "submission_data = $1::jsonb",
+      "updated_at = $2::timestamptz",
+    ];
 
-        ...(changedReviewKeys.has("bank")
-            ? {
-                bank_verification_status: "pending",
-                bank_verified_at: null,
-                bank_verified_by: null,
-                bank_review_notes: null,
-                bank_correction_instructions: null,
-            }
-            : {}),
-
-        ...(changedReviewKeys.has("identity")
-            ? {
-                identity_verification_status: "pending",
-                identity_verified_at: null,
-                identity_verified_by: null,
-                identity_review_notes: null,
-                identity_correction_instructions: null,
-            }
-            : {}),
-
-        ...(changedReviewKeys.has("education")
-            ? {
-                education_verification_status: "pending",
-                education_verified_at: null,
-                education_verified_by: null,
-                education_review_notes: null,
-                education_correction_instructions: null,
-            }
-            : {}),
-
-        ...(changedReviewKeys.has("emergency")
-            ? {
-                emergency_verification_status: "pending",
-                emergency_verified_at: null,
-                emergency_verified_by: null,
-                emergency_review_notes: null,
-                emergency_correction_instructions: null,
-            }
-            : {}),
-
-        ...(changedReviewKeys.has("employment")
-            ? {
-                employment_verification_status: "pending",
-                employment_verified_at: null,
-                employment_verified_by: null,
-                employment_review_notes: null,
-                employment_correction_instructions: null,
-            }
-            : {}),
-     })
-      .eq("id", session.submissionId)
-      .eq("candidate_id", session.candidateId)
-      .eq("status", "draft");
-
-    if (submission.updated_at) {
-      updateQuery = updateQuery.eq(
-        "updated_at",
-        submission.updated_at
-      );
-    } else {
-      updateQuery = updateQuery.is(
-        "updated_at",
-        null
-      );
+    for (const reviewKey of changedReviewKeys) {
+      const columns = reviewResetColumns[reviewKey];
+      if (columns) setClauses.push(...columns);
     }
 
-    const { data: saved, error: saveError } =
-      await updateQuery
-        .select("id, version, updated_at")
-        .maybeSingle();
-
-    if (saveError) {
+    let saved;
+    try {
+      const result = await pool.query(
+        `UPDATE public.joining_onboarding_submissions
+         SET ${setClauses.join(",\n             ")}
+         WHERE id = $3::uuid
+           AND candidate_id = $4::uuid
+           AND status = 'draft'
+           AND updated_at IS NOT DISTINCT FROM $5::timestamptz
+         RETURNING id, version, updated_at`,
+        updateValues
+      );
+      saved = result.rows[0] ?? null;
+    } catch (saveError) {
       console.error(
         "[Candidate Onboarding Save] Database update failed:",
         saveError
       );
-
       return fail(
         "Unable to save your onboarding details. Please try again.",
         500
@@ -937,19 +861,31 @@ export async function POST(request: NextRequest) {
     }
 
     // 10. Record the save in the audit trail.
-    const { error: eventError } = await admin
-      .from("joining_onboarding_events")
-      .insert({
-        candidate_id: session.candidateId,
-        submission_id: session.submissionId,
-        actor_type: "candidate",
-        actor_user_id: null,
-        event_type: "onboarding_draft_saved",
-        event_details: {
-          submission_version: saved.version,
-          updated_sections: incomingSections,
-        },
-      });
+    let eventError = null;
+    try {
+      await pool.query(
+        `INSERT INTO public.joining_onboarding_events (
+           candidate_id,
+           submission_id,
+           actor_type,
+           actor_user_id,
+           event_type,
+           event_details
+         )
+         VALUES ($1::uuid, $2::uuid, 'candidate', NULL,
+                 'onboarding_draft_saved', $3::jsonb)`,
+        [
+          session.candidateId,
+          session.submissionId,
+          JSON.stringify({
+            submission_version: saved.version,
+            updated_sections: incomingSections,
+          }),
+        ]
+      );
+    } catch (error) {
+      eventError = error;
+    }
 
     if (eventError) {
       console.error(

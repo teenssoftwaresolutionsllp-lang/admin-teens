@@ -1,11 +1,12 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 import { randomUUID } from "node:crypto";
 import { uploadToS3, deleteS3Object } from "@/lib/s3";
 import { Resend } from "resend";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { createClient, createAdminClient } from "@/lib/supabase-server";
 import { generateJoiningLetterPdf } from "@/lib/joining/joining-letter";
 
 export const dynamic = "force-dynamic";
@@ -27,28 +28,30 @@ async function uploadPrivatePdf(
   });
 }
 
-async function authorizeHr() {
-  const supabase = await createClient();
-
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
-
-  if (authError || !user) {
+async function authorizeHr(accessToken: string | undefined) {
+  if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
     return { error: "Unauthorized", status: 401 as const };
   }
 
-  const admin = await createAdminClient();
+  let profile: { role: string; actorId: string } | null;
 
-  const { data: profile, error } = await admin
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .maybeSingle();
+  try {
+    profile = await withCognitoTransaction(
+      accessToken,
+      async (client, actorId) => {
+        const result = await client.query<{ role: string }>(
+          `SELECT role
+           FROM public.profiles
+           WHERE id = $1
+           LIMIT 1`,
+          [actorId],
+        );
 
-  if (error) {
-    console.error("[Joining Letter] Role check failed:", error.message);
+        return result.rows[0] ? { ...result.rows[0], actorId } : null;
+      },
+    );
+  } catch (error) {
+    console.error("[Joining Letter] Role check failed:", error);
 
     return {
       error: "Unable to verify access",
@@ -63,7 +66,7 @@ async function authorizeHr() {
     };
   }
 
-  return { admin, user };
+  return { actorId: profile.actorId };
 }
 
 /**
@@ -98,7 +101,7 @@ function isValidCalendarDate(value: string): boolean {
 }
 
 export async function POST(
-  request: Request,
+  request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
   let uploadedS3Key: string | null = null;
@@ -106,10 +109,13 @@ export async function POST(
   let sendClaimed = false;
   let emailAttempted = false;
   let candidateId: string | null = null;
+  let accessToken: string | undefined;
+  let actorId: string | null = null;
 
   try {
     // 1. Authenticate and authorize HR.
-    const auth = await authorizeHr();
+    accessToken = request.cookies.get("hrms_access_token")?.value;
+    const auth = await authorizeHr(accessToken);
 
     if ("error" in auth) {
       return NextResponse.json(
@@ -117,6 +123,8 @@ export async function POST(
         { status: auth.status }
       );
     }
+
+    actorId = auth.actorId;
 
     // 2. Validate candidate ID.
     const { id } = await context.params;
@@ -203,17 +211,24 @@ export async function POST(
     const probationPeriodMonths = probationValue;
 
     // 4. Fetch candidate.
-    const { data: candidate, error: candidateError } = await auth.admin
-      .from("joining_candidates")
-      .select(
-        "id, first_name, last_name, personal_email, designation, joining_date, annual_ctc, status, department, employment_type, work_location, joining_letter_sent_at, joining_letter_send_status, onboarding_verified_at, onboarding_verified_by"
-      )
-      .eq("id", id)
-      .maybeSingle();
+    const candidate = await withCognitoTransaction(
+      accessToken!,
+      async (client) => {
+        const result = await client.query(
+          `SELECT
+             id, first_name, last_name, personal_email, designation,
+             joining_date, annual_ctc, status, department, employment_type,
+             work_location, joining_letter_sent_at, joining_letter_send_status,
+             onboarding_verified_at, onboarding_verified_by
+           FROM public.joining_candidates
+           WHERE id = $1
+           LIMIT 1`,
+          [id],
+        );
 
-    if (candidateError) {
-      throw candidateError;
-    }
+        return result.rows[0] ?? null;
+      },
+    );
 
     if (!candidate) {
       return NextResponse.json(
@@ -288,17 +303,24 @@ export async function POST(
     const resend = new Resend(apiKey);
 
     // 8. Atomically claim this candidate's joining-letter send.
-    const { data: claimed, error: claimError } = await auth.admin.rpc(
-      "claim_joining_letter_send",
-      {
-        p_candidate_id: candidate.id,
-      }
-    );
+    let claimed: boolean;
 
-    if (claimError) {
+    try {
+      claimed = await withCognitoTransaction(
+        accessToken!,
+        async (client) => {
+          const result = await client.query<{ claimed: boolean }>(
+            `SELECT public.claim_joining_letter_send($1::uuid) AS claimed`,
+            [candidate.id],
+          );
+
+          return result.rows[0]?.claimed === true;
+        },
+      );
+    } catch (claimError) {
       console.error(
         "[Joining Letter] Atomic claim failed:",
-        claimError.message
+        claimError
       );
 
       return NextResponse.json(
@@ -323,21 +345,22 @@ export async function POST(
     sendClaimed = true;
 
     // 9. Save the joining date and popup-selected probation duration.
-    const { data: updatedDateRecord, error: dateUpdateError } =
-      await auth.admin
-        .from("joining_candidates")
-        .update({
-          joining_date: joiningDate,
-          probation_period_months: probationPeriodMonths,
-        })
-        .eq("id", candidate.id)
-        .eq("status", "offer_accepted")
-        .select("id")
-        .maybeSingle();
+    const updatedDateRecord = await withCognitoTransaction(
+      accessToken!,
+      async (client) => {
+        const result = await client.query(
+          `UPDATE public.joining_candidates
+           SET joining_date = $1,
+               probation_period_months = $2
+           WHERE id = $3
+             AND status = 'offer_accepted'
+           RETURNING id`,
+          [joiningDate, probationPeriodMonths, candidate.id],
+        );
 
-    if (dateUpdateError) {
-      throw dateUpdateError;
-    }
+        return result.rows[0] ?? null;
+      },
+    );
 
     if (!updatedDateRecord) {
       throw new Error(
@@ -346,20 +369,24 @@ export async function POST(
     }
 
     // 10. Calculate the next document version.
-    const { data: previousDocuments, error: versionError } =
-      await auth.admin
-        .from("joining_documents")
-        .select("version")
-        .eq("candidate_id", candidate.id)
-        .eq("document_type", "joining_letter")
-        .order("version", { ascending: false })
-        .limit(1);
+    const previousDocument = await withCognitoTransaction(
+      accessToken!,
+      async (client) => {
+        const result = await client.query<{ version: number }>(
+          `SELECT version
+           FROM public.joining_documents
+           WHERE candidate_id = $1
+             AND document_type = 'joining_letter'
+           ORDER BY version DESC
+           LIMIT 1`,
+          [candidate.id],
+        );
 
-    if (versionError) {
-      throw versionError;
-    }
+        return result.rows[0] ?? null;
+      },
+    );
 
-    const version = (previousDocuments?.[0]?.version ?? 0) + 1;
+    const version = Number(previousDocument?.version ?? 0) + 1;
 
     // 11. Generate the PDF using the popup-selected values.
     const pdf = await generateJoiningLetterPdf({
@@ -383,20 +410,29 @@ export async function POST(
     uploadedS3Key = uploaded.key;
 
     // 13. Save the document before sending the email.
-    const { data: documentRecord, error: insertError } = await auth.admin
-      .from("joining_documents")
-      .insert({
-        candidate_id: candidate.id,
-        document_type: "joining_letter",
-        version,
-        storage_path: uploaded.key,
-        created_by: auth.user.id,
-      })
-      .select("id, candidate_id, document_type, version, generated_at")
-      .single();
+    const documentRecord = await withCognitoTransaction(
+      accessToken!,
+      async (client) => {
+        const result = await client.query(
+          `INSERT INTO public.joining_documents (
+             candidate_id,
+             document_type,
+             version,
+             storage_path,
+             created_by
+           )
+           VALUES ($1, 'joining_letter', $2, $3, $4)
+           RETURNING
+             id, candidate_id, document_type, version, generated_at`,
+          [candidate.id, version, uploaded.key, actorId],
+        );
 
-    if (insertError) {
-      throw insertError;
+        return result.rows[0] ?? null;
+      },
+    );
+
+    if (!documentRecord) {
+      throw new Error("Joining-letter document record was not created.");
     }
 
     documentSaved = true;
@@ -525,19 +561,21 @@ export async function POST(
     // 16. Record that Resend accepted the email.
     const sentAt = new Date().toISOString();
 
-    const { error: sendStatusError } = await auth.admin
-      .from("joining_candidates")
-      .update({
-        joining_letter_send_status: "sent",
-        joining_letter_email_provider_id: emailData.id,
-      })
-      .eq("id", candidate.id)
-      .eq("joining_letter_send_status", "sending");
-
-    if (sendStatusError) {
+    try {
+      await withCognitoTransaction(accessToken!, async (client) => {
+        await client.query(
+          `UPDATE public.joining_candidates
+           SET joining_letter_send_status = 'sent',
+               joining_letter_email_provider_id = $1
+           WHERE id = $2
+             AND joining_letter_send_status = 'sending'`,
+          [emailData.id, candidate.id],
+        );
+      });
+    } catch (sendStatusError) {
       console.error(
         "[Joining Letter] Email accepted, but send status update failed:",
-        sendStatusError.message
+        sendStatusError
       );
 
       return NextResponse.json(
@@ -553,18 +591,20 @@ export async function POST(
     }
 
     // 17. Update the document's delivery tracking.
-    const { error: documentUpdateError } = await auth.admin
-      .from("joining_documents")
-      .update({
-        sent_at: sentAt,
-        email_provider_id: emailData.id,
-      })
-      .eq("id", documentRecord.id);
-
-    if (documentUpdateError) {
+    try {
+      await withCognitoTransaction(accessToken!, async (client) => {
+        await client.query(
+          `UPDATE public.joining_documents
+           SET sent_at = $1,
+               email_provider_id = $2
+           WHERE id = $3`,
+          [sentAt, emailData.id, documentRecord.id],
+        );
+      });
+    } catch (documentUpdateError) {
       console.error(
         "[Joining Letter] Email accepted, but document tracking failed:",
-        documentUpdateError.message
+        documentUpdateError
       );
 
       return NextResponse.json(
@@ -580,22 +620,29 @@ export async function POST(
     }
 
     // 18. Update candidate workflow status after email acceptance.
-    const { data: updatedCandidate, error: candidateUpdateError } =
-      await auth.admin
-        .from("joining_candidates")
-        .update({
-          status: "joining_letter_sent",
-          joining_letter_sent_at: sentAt,
-        })
-        .eq("id", candidate.id)
-        .eq("status", "offer_accepted")
-        .select("id")
-        .maybeSingle();
+    let updatedCandidate: { id: string } | null;
 
-    if (candidateUpdateError) {
+    try {
+      updatedCandidate = await withCognitoTransaction(
+        accessToken!,
+        async (client) => {
+          const result = await client.query<{ id: string }>(
+            `UPDATE public.joining_candidates
+             SET status = 'joining_letter_sent',
+                 joining_letter_sent_at = $1
+             WHERE id = $2
+               AND status = 'offer_accepted'
+             RETURNING id`,
+            [sentAt, candidate.id],
+          );
+
+          return result.rows[0] ?? null;
+        },
+      );
+    } catch (candidateUpdateError) {
       console.error(
         "[Joining Letter] Email accepted, but candidate update failed:",
-        candidateUpdateError.message
+        candidateUpdateError
       );
 
       return NextResponse.json(
@@ -653,22 +700,19 @@ export async function POST(
     // After an email attempt begins, the provider outcome may be uncertain.
     if (sendClaimed && !emailAttempted && candidateId) {
       try {
-        const admin = await createAdminClient();
-
-        const { error: failureUpdateError } = await admin
-          .from("joining_candidates")
-          .update({
-            joining_letter_send_status: "failed",
-          })
-          .eq("id", candidateId)
-          .eq("joining_letter_send_status", "sending");
-
-        if (failureUpdateError) {
-          console.error(
-            "[Joining Letter] Failed to record pre-email failure:",
-            failureUpdateError.message
-          );
+        if (!accessToken) {
+          throw new Error("Access token unavailable for failure tracking.");
         }
+
+        await withCognitoTransaction(accessToken, async (client) => {
+          await client.query(
+            `UPDATE public.joining_candidates
+             SET joining_letter_send_status = 'failed'
+             WHERE id = $1
+               AND joining_letter_send_status = 'sending'`,
+            [candidateId],
+          );
+        });
       } catch (failureTrackingError) {
         console.error(
           "[Joining Letter] Failure tracking threw an error:",

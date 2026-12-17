@@ -1,32 +1,43 @@
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+
 import ResignationForm from "@/components/portal/ResignationForm";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
 export default async function ResignationPage() {
-  const supabase = await createClient();
+  const cookieStore = await cookies();
+  const accessToken = cookieStore.get("hrms_access_token")?.value;
 
-  const {
-    data: { user },
-    error,
-  } = await supabase.auth.getUser();
-
-  if (error || !user) {
+  if (!accessToken) {
     redirect("/login");
   }
 
-  const admin = await createAdminClient();
+  const claims = await verifyCognitoAccessToken(accessToken);
 
-  // Match the authenticated user exactly; never fall back to another employee.
-  const { data: employee, error: employeeError } = await admin
-    .from("employees")
-    .select("id")
-    .eq("user_id", user.id)
-    .maybeSingle();
-
-  if (employeeError) {
-    throw new Error("Unable to load your employee record.");
+  if (!claims) {
+    redirect("/login");
   }
+
+  const employee = await withCognitoTransaction(
+    accessToken,
+    async (client, actorId) => {
+      const result = await client.query(
+        `
+          SELECT id
+          FROM public.employees
+          WHERE user_id = $1
+          LIMIT 1
+        `,
+        [actorId]
+      );
+
+      return result.rows[0] as { id: string } | undefined;
+    }
+  );
 
   if (!employee) {
     return (

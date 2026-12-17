@@ -1,39 +1,23 @@
-import { NextResponse } from "next/server";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { NextRequest, NextResponse } from "next/server";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 
 const monthNames = [
   "January", "February", "March", "April", "May", "June",
   "July", "August", "September", "October", "November", "December",
 ];
 
-export async function GET(request: Request) {
+export async function GET(request: NextRequest) {
   try {
-    const supabase = await createClient();
+    const accessToken = request.cookies.get("hrms_access_token")?.value;
 
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
+    if (
+      !accessToken ||
+      !(await verifyCognitoAccessToken(accessToken))
+    ) {
       return NextResponse.json(
         { error: "Unauthorized" },
         { status: 401 }
-      );
-    }
-
-    // Only HR and CEO can view statutory pending amounts.
-    const adminSupabase = await createAdminClient();
-
-    const { data: profile, error: profileError } = await adminSupabase
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (profileError || !["hr", "ceo"].includes(profile?.role || "")) {
-      return NextResponse.json(
-        { error: "You are not authorized to view pending contributions." },
-        { status: 403 }
       );
     }
 
@@ -61,53 +45,82 @@ export async function GET(request: Request) {
     const previousMonth = previousDate.getMonth() + 1;
     const previousYear = previousDate.getFullYear();
 
-    const { data: payslip, error } = await adminSupabase
-      .from("payslips")
-      .select(`
-        employee_id,
-        payroll_month,
-        payroll_year,
-        pf_eligible_amount,
-        pf_deducted_amount,
-        pf_pending_amount,
-        esi_eligible_amount,
-        esi_deducted_amount,
-        esi_pending_amount
-      `)
-      .eq("employee_id", employeeId)
-      .eq("payroll_month", previousMonth)
-      .eq("payroll_year", previousYear)
-      .maybeSingle();
+    const result = await withCognitoTransaction(
+      accessToken,
+      async (client, actorId) => {
+        // Only HR and CEO can view statutory pending amounts.
+        const profileResult = await client.query(
+          `SELECT role
+           FROM public.profiles
+           WHERE id = $1
+           LIMIT 1`,
+          [actorId]
+        );
 
-    if (error) {
-      console.error("Pending contribution lookup failed:", error);
+        const role = String(
+          profileResult.rows[0]?.role || ""
+        ).toLowerCase();
 
-      return NextResponse.json(
-        { error: "Failed to fetch pending contributions." },
-        { status: 500 }
-      );
-    }
+        if (!["hr", "ceo"].includes(role)) {
+          return {
+            status: 403,
+            body: {
+              error: "You are not authorized to view pending contributions.",
+            },
+          };
+        }
 
-    const pfPending = Number(payslip?.pf_pending_amount || 0);
-    const esiPending = Number(payslip?.esi_pending_amount || 0);
+        const payslipResult = await client.query(
+          `SELECT
+             employee_id,
+             payroll_month,
+             payroll_year,
+             pf_eligible_amount,
+             pf_deducted_amount,
+             pf_pending_amount,
+             esi_eligible_amount,
+             esi_deducted_amount,
+             esi_pending_amount
+           FROM public.payslips
+           WHERE employee_id = $1
+             AND payroll_month = $2
+             AND payroll_year = $3
+             AND is_current = true
+           LIMIT 1`,
+          [employeeId, previousMonth, previousYear]
+        );
 
-    return NextResponse.json({
-      hasPending: pfPending > 0 || esiPending > 0,
-      employeeId,
-      previousMonth,
-      previousYear,
-      previousMonthName: monthNames[previousMonth - 1],
-      pf: {
-        eligible: Number(payslip?.pf_eligible_amount || 0),
-        deducted: Number(payslip?.pf_deducted_amount || 0),
-        pending: pfPending,
-      },
-      esi: {
-        eligible: Number(payslip?.esi_eligible_amount || 0),
-        deducted: Number(payslip?.esi_deducted_amount || 0),
-        pending: esiPending,
-      },
-      totalPending: Number((pfPending + esiPending).toFixed(2)),
+        const payslip = payslipResult.rows[0];
+
+        const pfPending = Number(payslip?.pf_pending_amount || 0);
+        const esiPending = Number(payslip?.esi_pending_amount || 0);
+
+        return {
+          status: 200,
+          body: {
+            hasPending: pfPending > 0 || esiPending > 0,
+            employeeId,
+            previousMonth,
+            previousYear,
+            previousMonthName: monthNames[previousMonth - 1],
+            pf: {
+              eligible: Number(payslip?.pf_eligible_amount || 0),
+              deducted: Number(payslip?.pf_deducted_amount || 0),
+              pending: pfPending,
+            },
+            esi: {
+              eligible: Number(payslip?.esi_eligible_amount || 0),
+              deducted: Number(payslip?.esi_deducted_amount || 0),
+              pending: esiPending,
+            },
+            totalPending: Number((pfPending + esiPending).toFixed(2)),
+          },
+        };
+      }
+    );
+
+    return NextResponse.json(result.body, {
+      status: result.status,
     });
   } catch (error) {
     console.error("Pending contributions API error:", error);

@@ -1,166 +1,206 @@
-import { createClient, createAdminClient } from "@/lib/supabase-server";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 
-export async function POST(request: Request) {
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function POST(request: NextRequest) {
   try {
-    const supabase = await createClient();
+    const accessToken = request.cookies.get("hrms_access_token")?.value;
 
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
+    if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
       return NextResponse.json(
-        { error: "Unauthorized." },
+        { error: "Your session has expired. Please log in again." },
         { status: 401 }
       );
     }
 
-    const admin = await createAdminClient();
+    const body = await request.json().catch(() => null);
 
-    const { data: profile, error: profileError } = await admin
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (profileError) throw profileError;
-
-    if (!profile || !["hr", "ceo"].includes(profile.role)) {
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
       return NextResponse.json(
-        { error: "Only HR and CEO can update attendance settings." },
-        { status: 403 }
+        { error: "Invalid request body." },
+        { status: 400 }
       );
     }
 
-    const body = await request.json();
-
-    // GLOBAL SETTING
-    if (body.scope === "global") {
-      const enabled =
-        body.countApprovedLeavesTowardWeeklyMinimum;
-
-      if (typeof enabled !== "boolean") {
-        return NextResponse.json(
-          { error: "Invalid global attendance setting value." },
-          { status: 400 }
+    const result = await withCognitoTransaction(
+      accessToken,
+      async (client, actorId) => {
+        const profileResult = await client.query(
+          `
+            SELECT role
+            FROM public.profiles
+            WHERE id = $1
+            LIMIT 1
+          `,
+          [actorId]
         );
+
+        const profile = profileResult.rows[0];
+
+        if (!profile || !["hr", "ceo"].includes(profile.role)) {
+          return {
+            status: 403,
+            body: {
+              error: "Only HR and CEO can update attendance settings.",
+            },
+          };
+        }
+
+        // GLOBAL SETTING
+        if (body.scope === "global") {
+          const enabled =
+            body.countApprovedLeavesTowardWeeklyMinimum;
+
+          if (typeof enabled !== "boolean") {
+            return {
+              status: 400,
+              body: { error: "Invalid global attendance setting value." },
+            };
+          }
+
+          await client.query(
+            `
+              INSERT INTO public.attendance_settings (
+                setting_key,
+                employee_id,
+                count_approved_leaves_toward_weekly_minimum,
+                updated_by,
+                updated_at
+              )
+              VALUES ('global', NULL, $1, $2, now())
+              ON CONFLICT (setting_key)
+              DO UPDATE SET
+                employee_id = NULL,
+                count_approved_leaves_toward_weekly_minimum = EXCLUDED.count_approved_leaves_toward_weekly_minimum,
+                updated_by = EXCLUDED.updated_by,
+                updated_at = now()
+            `,
+            [enabled, actorId]
+          );
+
+          return {
+            status: 200,
+            body: {
+              success: true,
+              scope: "global",
+              settingKey: "global",
+              countApprovedLeavesTowardWeeklyMinimum: enabled,
+            },
+          };
+        }
+
+        // EMPLOYEE SETTING
+        if (body.scope === "employee") {
+          const employeeId = body.employeeId;
+
+          if (
+            typeof employeeId !== "string" ||
+            !UUID_REGEX.test(employeeId)
+          ) {
+            return {
+              status: 400,
+              body: { error: "Invalid employee ID." },
+            };
+          }
+
+          const employeeResult = await client.query(
+            `
+              SELECT id
+              FROM public.employees
+              WHERE id = $1
+              LIMIT 1
+            `,
+            [employeeId]
+          );
+
+          if (!employeeResult.rows[0]) {
+            return {
+              status: 404,
+              body: { error: "Employee not found." },
+            };
+          }
+
+          const settingKey = `employee:${employeeId}`;
+
+          // RESET EMPLOYEE OVERRIDE
+          if (body.reset === true) {
+            await client.query(
+              `
+                DELETE FROM public.attendance_settings
+                WHERE setting_key = $1
+              `,
+              [settingKey]
+            );
+
+            return {
+              status: 200,
+              body: {
+                success: true,
+                scope: "employee",
+                reset: true,
+                settingKey,
+                employeeId,
+                message: "Employee now uses the global setting.",
+              },
+            };
+          }
+
+          const enabled =
+            body.countApprovedLeavesTowardWeeklyMinimum;
+
+          if (typeof enabled !== "boolean") {
+            return {
+              status: 400,
+              body: { error: "Invalid employee attendance setting value." },
+            };
+          }
+
+          await client.query(
+            `
+              INSERT INTO public.attendance_settings (
+                setting_key,
+                employee_id,
+                count_approved_leaves_toward_weekly_minimum,
+                updated_by,
+                updated_at
+              )
+              VALUES ($1, $2, $3, $4, now())
+              ON CONFLICT (setting_key)
+              DO UPDATE SET
+                employee_id = EXCLUDED.employee_id,
+                count_approved_leaves_toward_weekly_minimum = EXCLUDED.count_approved_leaves_toward_weekly_minimum,
+                updated_by = EXCLUDED.updated_by,
+                updated_at = now()
+            `,
+            [settingKey, employeeId, enabled, actorId]
+          );
+
+          return {
+            status: 200,
+            body: {
+              success: true,
+              scope: "employee",
+              settingKey,
+              employeeId,
+              countApprovedLeavesTowardWeeklyMinimum: enabled,
+            },
+          };
+        }
+
+        return {
+          status: 400,
+          body: { error: "Invalid setting scope." },
+        };
       }
-
-      const { error: saveError } = await admin
-        .from("attendance_settings")
-        .upsert(
-          {
-            setting_key: "global",
-            employee_id: null,
-            count_approved_leaves_toward_weekly_minimum: enabled,
-            updated_by: user.id,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "setting_key" }
-        );
-
-      if (saveError) throw saveError;
-
-      return NextResponse.json({
-        success: true,
-        scope: "global",
-        settingKey: "global",
-        countApprovedLeavesTowardWeeklyMinimum: enabled,
-      });
-    }
-
-    // EMPLOYEE SETTING
-    if (body.scope === "employee") {
-      const employeeId = body.employeeId;
-
-      if (
-        typeof employeeId !== "string" ||
-        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-          employeeId
-        )
-      ) {
-        return NextResponse.json(
-          { error: "Invalid employee ID." },
-          { status: 400 }
-        );
-      }
-
-      const { data: employee, error: employeeError } = await admin
-        .from("employees")
-        .select("id")
-        .eq("id", employeeId)
-        .maybeSingle();
-
-      if (employeeError) throw employeeError;
-
-      if (!employee) {
-        return NextResponse.json(
-          { error: "Employee not found." },
-          { status: 404 }
-        );
-      }
-
-      const settingKey = `employee:${employeeId}`;
-
-      // RESET EMPLOYEE OVERRIDE: restore global inheritance
-      if (body.reset === true) {
-        const { error: deleteError } = await admin
-          .from("attendance_settings")
-          .delete()
-          .eq("setting_key", settingKey);
-
-        if (deleteError) throw deleteError;
-
-        return NextResponse.json({
-          success: true,
-          scope: "employee",
-          reset: true,
-          settingKey,
-          employeeId,
-          message: "Employee now uses the global setting.",
-        });
-      }
-
-      const enabled =
-        body.countApprovedLeavesTowardWeeklyMinimum;
-
-      if (typeof enabled !== "boolean") {
-        return NextResponse.json(
-          { error: "Invalid employee attendance setting value." },
-          { status: 400 }
-        );
-      }
-
-      const { error: saveError } = await admin
-        .from("attendance_settings")
-        .upsert(
-          {
-            setting_key: settingKey,
-            employee_id: employeeId,
-            count_approved_leaves_toward_weekly_minimum: enabled,
-            updated_by: user.id,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "setting_key" }
-        );
-
-      if (saveError) throw saveError;
-
-      return NextResponse.json({
-        success: true,
-        scope: "employee",
-        settingKey,
-        employeeId,
-        countApprovedLeavesTowardWeeklyMinimum: enabled,
-      });
-    }
-
-    return NextResponse.json(
-      { error: "Invalid setting scope." },
-      { status: 400 }
     );
+
+    return NextResponse.json(result.body, { status: result.status });
   } catch (error) {
     console.error("Attendance settings update failed:", error);
 

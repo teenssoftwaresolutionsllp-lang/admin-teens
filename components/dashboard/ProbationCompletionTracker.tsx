@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
 import Link from "next/link";
-import { Employee } from "@/lib/types";
+import type { DashboardEmployee } from "@/lib/types";
 import {
   Star,
   ArrowRight,
@@ -13,12 +13,8 @@ import {
 } from "lucide-react";
 
 interface ProbationCompletionTrackerProps {
-  employees: Employee[];
+  employees: DashboardEmployee[];
 }
-
-type DashboardEmployee = Employee & {
-  probation_end_date?: string | null;
-};
 
 const MONTHS = [
   "January", "February", "March", "April",
@@ -75,7 +71,7 @@ export default function ProbationCompletionTracker({
   const [selectedYear, setSelectedYear] = useState<number | "all">(currentYear);
   const [selectedDepartment, setSelectedDepartment] = useState<string>("all");
 
-  const typedEmployees = employees as DashboardEmployee[];
+  const typedEmployees = employees;
 
   // Collect distinct departments
   const departments = useMemo(() => {

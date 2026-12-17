@@ -1,12 +1,13 @@
 
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 import { Resend } from "resend";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { uploadToS3, deleteS3Object } from "@/lib/s3";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
-import { generateOfferLetterPdf } from "@/lib/joining/offer-letter";
+ import { generateOfferLetterPdf } from "@/lib/joining/offer-letter";
 import {
   calculateMasterPayrollRow,
   type MasterPayrollEmployee,
@@ -150,15 +151,11 @@ function getAppBaseUrl() {
   return configuredUrl.replace(/\/+$/, "");
 }
 
-async function authorizeHr() {
-  const supabase = await createClient();
-
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
-
-  if (authError || !user) {
+async function authorizeHr(accessToken: string | undefined) {
+  if (
+    !accessToken ||
+    !(await verifyCognitoAccessToken(accessToken))
+  ) {
     return {
       ok: false as const,
       error: "Unauthorized",
@@ -166,16 +163,38 @@ async function authorizeHr() {
     };
   }
 
-  const admin = await createAdminClient();
+  try {
+    const profile = await withCognitoTransaction(
+      accessToken,
+      async (client, actorId) => {
+        const result = await client.query<{ role: string }>(
+          `SELECT role
+           FROM public.profiles
+           WHERE id = $1
+           LIMIT 1`,
+          [actorId]
+        );
 
-  const { data: profile, error } = await admin
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .maybeSingle();
+        const row = result.rows[0];
 
-  if (error) {
-    console.error("Offer role check failed:", error.message);
+        return row ? { role: row.role, actorId } : null;
+      }
+    );
+
+    if (profile?.role !== "hr") {
+      return {
+        ok: false as const,
+        error: "HR access required",
+        status: 403,
+      };
+    }
+
+    return {
+      ok: true as const,
+      actorId: profile.actorId,
+    };
+  } catch (error) {
+    console.error("Offer role check failed:", error);
 
     return {
       ok: false as const,
@@ -183,20 +202,6 @@ async function authorizeHr() {
       status: 500,
     };
   }
-
-  if (profile?.role !== "hr") {
-    return {
-      ok: false as const,
-      error: "HR access required",
-      status: 403,
-    };
-  }
-
-  return {
-    ok: true as const,
-    admin,
-    user,
-  };
 }
 
 async function uploadPrivatePdf(
@@ -298,11 +303,12 @@ function escapeHtml(value: string): string {
 // ============================================================
 
 export async function PATCH(
-  request: Request,
+  request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const auth = await authorizeHr();
+    const accessToken = request.cookies.get("hrms_access_token")?.value;
+    const auth = await authorizeHr(accessToken);
 
     if (!auth.ok) {
       return NextResponse.json(
@@ -340,13 +346,20 @@ export async function PATCH(
       );
     }
 
-    const { data: candidate, error: fetchError } = await auth.admin
-      .from("joining_candidates")
-      .select("id, status")
-      .eq("id", id)
-      .maybeSingle();
+    const candidate = await withCognitoTransaction(
+      accessToken!,
+      async (client) => {
+        const result = await client.query<{ id: string; status: string }>(
+          `SELECT id, status
+           FROM public.joining_candidates
+           WHERE id = $1
+           LIMIT 1`,
+          [id]
+        );
 
-    if (fetchError) throw fetchError;
+        return result.rows[0] ?? null;
+      }
+    );
 
     if (!candidate) {
       return NextResponse.json(
@@ -600,15 +613,56 @@ export async function PATCH(
       updatePayload.mobile_number = mobile_number.trim();
     }
 
-    const { data: updatedCandidate, error: updateError } =
-      await auth.admin
-        .from("joining_candidates")
-        .update(updatePayload)
-        .eq("id", id)
-        .select("*")
-        .single();
+    const updatedCandidate = await withCognitoTransaction(
+      accessToken!,
+      async (client) => {
+        const allowedColumns = new Set([
+          "gender",
+          "designation",
+          "department",
+          "employment_type",
+          "work_location",
+          "annual_ctc",
+          "experience_level",
+          "total_experience_years",
+          "total_experience_months",
+          "pf_eligible",
+          "esi_eligible",
+          "pt_eligible",
+          "tds_eligible",
+          "first_name",
+          "last_name",
+          "personal_email",
+          "mobile_number",
+        ]);
 
-    if (updateError) throw updateError;
+        const entries = Object.entries(updatePayload);
+
+        if (entries.some(([column]) => !allowedColumns.has(column))) {
+          throw new Error("Unexpected offer update column.");
+        }
+
+        const setClause = entries
+          .map(([column], index) => `"${column}" = $${index + 1}`)
+          .join(", ");
+
+        const values = entries.map(([, value]) => value);
+
+        const result = await client.query(
+          `UPDATE public.joining_candidates
+           SET ${setClause}
+           WHERE id = $${values.length + 1}
+           RETURNING *`,
+          [...values, id]
+        );
+
+        if (!result.rows[0]) {
+          throw new Error("Joining candidate update returned no row.");
+        }
+
+        return result.rows[0];
+      }
+    );
 
     return NextResponse.json({
       message: "Offer details updated successfully.",
@@ -892,15 +946,16 @@ function buildOfferSalaryBreakdown(
 // ============================================================
 
 export async function POST(
-  _request: Request,
+  request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
   let uploadedS3Key: string | null = null;
   let documentSaved = false;
 
   try {
-    // 1. Authenticate HR.
-    const auth = await authorizeHr();
+    // 1. Authenticate HR with the Cognito access-token cookie.
+    const accessToken = request.cookies.get("hrms_access_token")?.value;
+    const auth = await authorizeHr(accessToken);
 
     if (!auth.ok) {
       return NextResponse.json(
@@ -942,21 +997,25 @@ export async function POST(
       joining_date: string | null;
     };
 
-    const {
-      data: candidateData,
-      error: candidateError,
-    } = await auth.admin
-      .from("joining_candidates")
-      .select(
-        "id, first_name, last_name, personal_email, designation, annual_ctc, status, gender, department, employment_type, work_location, experience_level, total_experience_years, total_experience_months, pf_eligible, esi_eligible, pt_eligible, tds_eligible, joining_date"
-      )
-      .eq("id", id)
-      .maybeSingle();
+    const candidate = await withCognitoTransaction(
+      accessToken!,
+      async (client) => {
+        const result = await client.query<OfferCandidate>(
+          `SELECT
+             id, first_name, last_name, personal_email, designation,
+             annual_ctc, status, gender, department, employment_type,
+             work_location, experience_level, total_experience_years,
+             total_experience_months, pf_eligible, esi_eligible,
+             pt_eligible, tds_eligible, joining_date
+           FROM public.joining_candidates
+           WHERE id = $1
+           LIMIT 1`,
+          [id]
+        );
 
-    if (candidateError) throw candidateError;
-
-    const candidate =
-      candidateData as unknown as OfferCandidate | null;
+        return result.rows[0] ?? null;
+      }
+    );
 
     if (!candidate) {
       return NextResponse.json(
@@ -1101,19 +1160,24 @@ export async function POST(
     const resend = new Resend(apiKey);
 
     // 7. Calculate next offer version.
-    const { data: previousDocuments, error: versionError } =
-      await auth.admin
-        .from("joining_documents")
-        .select("version")
-        .eq("candidate_id", id)
-        .eq("document_type", "offer_letter")
-        .order("version", { ascending: false })
-        .limit(1);
+    const previousDocument = await withCognitoTransaction(
+      accessToken!,
+      async (client) => {
+        const result = await client.query<{ version: number }>(
+          `SELECT version
+           FROM public.joining_documents
+           WHERE candidate_id = $1
+             AND document_type = 'offer_letter'
+           ORDER BY version DESC
+           LIMIT 1`,
+          [id]
+        );
 
-    if (versionError) throw versionError;
+        return result.rows[0] ?? null;
+      }
+    );
 
-    const version =
-      (previousDocuments?.[0]?.version ?? 0) + 1;
+    const version = Number(previousDocument?.version ?? 0) + 1;
 
     // 8. Calculate the salary structure using the Master Payroll Engine.
     const salaryBreakdown = buildOfferSalaryBreakdown(
@@ -1164,16 +1228,17 @@ export async function POST(
 
     // 11. Prepare this revision.
     // This revokes older unused offer-response links.
-    const {
-      data: prepareResult,
-      error: prepareError,
-    } = await auth.admin.rpc("prepare_joining_offer_revision", {
-      p_candidate_id: candidate.id,
-    });
+    const prepareResult = await withCognitoTransaction(
+      accessToken!,
+      async (client) => {
+        const result = await client.query<{ result: { success?: boolean; error?: string } | null }>(
+          `SELECT public.prepare_joining_offer_revision($1::uuid) AS result`,
+          [candidate.id]
+        );
 
-    if (prepareError) {
-      throw prepareError;
-    }
+        return result.rows[0]?.result ?? null;
+      }
+    );
 
     if (!prepareResult || prepareResult.success !== true) {
       throw new Error(
@@ -1209,25 +1274,36 @@ export async function POST(
     };
 
     // 13. Save the offer document and immutable salary snapshot.
-    const {
-      data: documentRecord,
-      error: insertError,
-    } = await auth.admin
-      .from("joining_documents")
-      .insert({
-        candidate_id: candidate.id,
-        document_type: "offer_letter",
-        version,
-        storage_path: uploaded.key,
-        created_by: auth.user.id,
-        offer_snapshot: offerSnapshot,
-      })
-      .select(
-        "id, candidate_id, document_type, version, generated_at"
-      )
-      .single();
+    const documentRecord = await withCognitoTransaction(
+      accessToken!,
+      async (client) => {
+        const result = await client.query(
+          `INSERT INTO public.joining_documents (
+             candidate_id,
+             document_type,
+             version,
+             storage_path,
+             created_by,
+             offer_snapshot
+           )
+           VALUES ($1, 'offer_letter', $2, $3, $4, $5::jsonb)
+           RETURNING id, candidate_id, document_type, version, generated_at`,
+          [
+            candidate.id,
+            version,
+            uploaded.key,
+            auth.actorId,
+            JSON.stringify(offerSnapshot),
+          ]
+        );
 
-    if (insertError) throw insertError;
+        if (!result.rows[0]) {
+          throw new Error("Offer document insert returned no row.");
+        }
+
+        return result.rows[0];
+      }
+    );
 
     documentSaved = true;
 
@@ -1244,24 +1320,29 @@ export async function POST(
       Date.now() + 7 * 24 * 60 * 60 * 1000
     ).toISOString();
 
-    const { error: tokenInsertError } = await auth.admin
-      .from("joining_action_tokens")
-      .insert([
-        {
-          candidate_id: candidate.id,
-          document_id: documentRecord.id,
-          token_hash: acceptToken.tokenHash,
-          action: "accept_offer",
-          expires_at: tokenExpiry,
-        },
-        {
-          candidate_id: candidate.id,
-          document_id: documentRecord.id,
-          token_hash: declineToken.tokenHash,
-          action: "decline_offer",
-          expires_at: tokenExpiry,
-        },
-      ]);
+    let tokenInsertError: unknown = null;
+
+    try {
+      await withCognitoTransaction(accessToken!, async (client) => {
+        await client.query(
+          `INSERT INTO public.joining_action_tokens (
+             candidate_id, document_id, token_hash, action, expires_at
+           )
+           VALUES
+             ($1, $2, $3, 'accept_offer', $5),
+             ($1, $2, $4, 'decline_offer', $5)`,
+          [
+            candidate.id,
+            documentRecord.id,
+            acceptToken.tokenHash,
+            declineToken.tokenHash,
+            tokenExpiry,
+          ]
+        );
+      });
+    } catch (error) {
+      tokenInsertError = error;
+    }
 
     if (tokenInsertError) {
       console.error(
@@ -1492,16 +1573,18 @@ export async function POST(
     if (emailError || !emailData?.id) {
       console.error("[Joining Offer] Resend failed:", emailError);
 
-      const { error: revokeError } = await auth.admin
-        .from("joining_action_tokens")
-        .update({
-          revoked_at: new Date().toISOString(),
-        })
-        .eq("document_id", documentRecord.id)
-        .is("used_at", null)
-        .is("revoked_at", null);
-
-      if (revokeError) {
+      try {
+        await withCognitoTransaction(accessToken!, async (client) => {
+          await client.query(
+            `UPDATE public.joining_action_tokens
+             SET revoked_at = $1
+             WHERE document_id = $2
+               AND used_at IS NULL
+               AND revoked_at IS NULL`,
+            [new Date().toISOString(), documentRecord.id]
+          );
+        });
+      } catch (revokeError) {
         console.error(
           "[Joining Offer] Failed to revoke inactive response tokens:",
           revokeError
@@ -1530,16 +1613,30 @@ export async function POST(
     // - Set the candidate status to offer_sent.
     //
     // Do not separately update joining_documents or joining_candidates here.
-    const {
-      data: finalizeResult,
-      error: finalizeError,
-    } = await auth.admin.rpc("finalize_joining_offer_send", {
-      p_candidate_id: candidate.id,
-      p_document_id: documentRecord.id,
-      p_email_provider_id: emailData.id,
-    });
+    let finalizeResult: FinalizeOfferResult | null = null;
+    let finalizeError: unknown = null;
 
-    const finalized = finalizeResult as FinalizeOfferResult | null;
+    try {
+      finalizeResult = await withCognitoTransaction(
+        accessToken!,
+        async (client) => {
+          const result = await client.query<{
+            result: FinalizeOfferResult | null;
+          }>(
+            `SELECT public.finalize_joining_offer_send(
+               $1::uuid, $2::uuid, $3::text
+             ) AS result`,
+            [candidate.id, documentRecord.id, emailData.id]
+          );
+
+          return result.rows[0]?.result ?? null;
+        }
+      );
+    } catch (error) {
+      finalizeError = error;
+    }
+
+    const finalized = finalizeResult;
 
     if (
       finalizeError ||
@@ -1565,16 +1662,38 @@ export async function POST(
 
     // 19. Read the finalized document so the response uses the
     // database's actual sent_at and email_provider_id values.
-    const {
-      data: finalizedDocument,
-      error: finalizedDocumentError,
-    } = await auth.admin
-      .from("joining_documents")
-      .select(
-        "id, candidate_id, document_type, version, generated_at, sent_at, email_provider_id"
-      )
-      .eq("id", documentRecord.id)
-      .single();
+    let finalizedDocument: {
+      id: string;
+      candidate_id: string;
+      document_type: string;
+      version: number;
+      generated_at: string;
+      sent_at: string | null;
+      email_provider_id: string | null;
+    } | null = null;
+
+    let finalizedDocumentError: unknown = null;
+
+    try {
+      finalizedDocument = await withCognitoTransaction(
+        accessToken!,
+        async (client) => {
+          const result = await client.query(
+            `SELECT
+               id, candidate_id, document_type, version,
+               generated_at, sent_at, email_provider_id
+             FROM public.joining_documents
+             WHERE id = $1
+             LIMIT 1`,
+            [documentRecord.id]
+          );
+
+          return result.rows[0] ?? null;
+        }
+      );
+    } catch (error) {
+      finalizedDocumentError = error;
+    }
 
     if (finalizedDocumentError || !finalizedDocument) {
       console.error(
@@ -1611,7 +1730,7 @@ export async function POST(
       error
     );
 
-    // Clean up only if the document was not saved to Supabase.
+    // Clean up only if the document was not saved to RDS.
     if (uploadedS3Key && !documentSaved) {
       try {
         await deleteS3Object(uploadedS3Key);

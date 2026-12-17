@@ -119,6 +119,33 @@ export interface AttendanceLog {
   work_mode: "WFO" | "WFH" | null;
 }
 
+export interface DashboardEmployee {
+  id: string;
+  employee_id: string;
+  first_name: string;
+  last_name: string;
+  department_id: string | null;
+  designation: string | null;
+  joining_date: string | null;
+  probation_end_date: string | null;
+  confirmation_date: string | null;
+  profile_photo_url: string | null;
+  status:
+    | "active"
+    | "inactive"
+    | "terminated"
+    | "resigned"
+    | "on_notice"
+    | "laid_off";
+  notice_status: string | null;
+  department: {
+    id: string;
+    name: string;
+  } | null;
+}
+
+
+
 export interface Employee {
   // ==============================
   // Basic Employee Information
@@ -425,7 +452,7 @@ export interface LeaveRequest {
   total_days: number;
   is_half_day?: boolean;
   reason: string;
-  status: 'pending' | 'approved' | 'rejected' | 'cancelled';
+  status: 'pending' | 'pending_manager' | 'pending_hr' | 'approved' | 'rejected' | 'cancelled';
   rejection_reason?: string | null;
   reviewed_by?: string | null;
   reviewed_at?: string | null;

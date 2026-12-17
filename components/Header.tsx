@@ -20,6 +20,7 @@ import { Profile } from "@/lib/types";
 
 interface HeaderProps {
   profile: Profile;
+  isReportingManager?: boolean;
 }
 
 interface NotificationItem {
@@ -32,7 +33,10 @@ interface NotificationItem {
   read?: boolean;
 }
 
-export default function Header({ profile }: HeaderProps) {
+export default function Header({
+  profile,
+  isReportingManager = false,
+}: HeaderProps) {
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -51,6 +55,8 @@ export default function Header({ profile }: HeaderProps) {
   ).length;
 
   const getPageTitle = () => {
+    if (pathname === "/manager") return "Manager Overview";
+
     if (pathname === "/dashboard") {
       return profile.role === "ceo"
         ? "Executive CEO Overview"
@@ -451,7 +457,12 @@ export default function Header({ profile }: HeaderProps) {
     }
   };
 
-  const badge = getRoleBadge(profile.role);
+  const badge = isReportingManager
+    ? {
+        label: "Reporting Manager",
+        color: "bg-purple-100 text-purple-800",
+      }
+    : getRoleBadge(profile.role);
 
   return (
     <header className="relative sticky top-0 z-30 flex h-auto flex-shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:h-16 sm:px-6 sm:py-0">
@@ -742,7 +753,7 @@ export default function Header({ profile }: HeaderProps) {
                 </p>
 
                 <p className="text-xs capitalize text-slate-400">
-                  {profile.role}
+                  {isReportingManager ? "Reporting Manager" : profile.role}
                 </p>
               </div>
             </div>

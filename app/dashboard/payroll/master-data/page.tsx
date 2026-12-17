@@ -1,33 +1,35 @@
-import { createClient } from "@/lib/supabase-server";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 import PayrollMasterData from "@/components/admin/PayrollMasterData";
 
 export const dynamic = "force-dynamic";
 
 export default async function MasterDataPage() {
-  const supabase = await createClient();
+  const cookieStore = await cookies();
+  const accessToken = cookieStore.get("hrms_access_token")?.value;
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
+  if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
     redirect("/login");
   }
 
-  // Get logged-in user's role
-  const { data: profile, error: profileError } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .single();
+  const role = await withCognitoTransaction(
+    accessToken,
+    async (client, actorId) => {
+      const result = await client.query<{ role: string | null }>(
+        `SELECT role
+         FROM public.profiles
+         WHERE id = $1
+         LIMIT 1`,
+        [actorId]
+      );
 
-  if (profileError || !profile) {
-    console.error("Failed to load user profile:", profileError);
-    redirect("/login");
-  }
+      return String(result.rows[0]?.role ?? "").toLowerCase();
+    }
+  );
 
-  if (!["ceo", "hr"].includes(profile.role)) {
+  if (role !== "ceo" && role !== "hr") {
     redirect("/dashboard");
   }
 

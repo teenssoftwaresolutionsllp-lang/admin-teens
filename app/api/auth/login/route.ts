@@ -1,215 +1,99 @@
-import { NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase-server';
+import { NextResponse } from "next/server";
+import { authenticateWithCognito } from "@/lib/cognito-client";
+import { createCognitoLoginSession } from "@/lib/cognito-login-session";
+
+export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
+  let stage = "request";
+
   try {
-    const { email, password } = await request.json();
+    const body = await request.json();
+    const email =
+      typeof body.email === "string" ? body.email.trim() : "";
+    const password =
+      typeof body.password === "string" ? body.password : "";
 
     if (!email || !password) {
       return NextResponse.json(
-        { error: 'Email and password are required' },
-        { status: 400 }
+        { error: "Email and password are required." },
+        { status: 400 },
       );
     }
 
-    const supabase = await createClient();
+    stage = "cognito_authentication";
+    const authData = await authenticateWithCognito(email, password);
 
-    const { data: authData, error: authError } =
-      await supabase.auth.signInWithPassword({
-        email,
-        password,
-      });
-
-    if (authError || !authData.user) {
-      return NextResponse.json(
-        { error: authError?.message || 'Invalid login credentials' },
-        { status: 401 }
-      );
-    }
-
-    const { data: profile, error: profileError } = await supabase
-      .from('profiles')
-      .select('*')
-      .eq('id', authData.user.id)
-      .maybeSingle();
-
-    if (profileError) {
-      await supabase.auth.signOut();
-
-      return NextResponse.json(
-        { error: 'Unable to verify your account. Please contact HR.' },
-        { status: 500 }
-      );
-    }
-
-    const temporaryLoginStatuses = [
-      'pending',
-      'probation',
-      'resigned',
-      'laid_off',
-    ];
-
-    const { data: employee, error: employeeError } = await supabase
-      .from('employees')
-      .select(
-        'id, status, notice_status, user_id, temporary_login_expires_at, planned_last_working_date, is_reporting_manager'
-      )
-      .eq('user_id', authData.user.id)
-      .maybeSingle();
-
-    if (employeeError) {
-      console.error('Employee lookup error:', employeeError);
-
-      await supabase.auth.signOut();
-
-      return NextResponse.json(
-        { error: 'Unable to verify employee login eligibility.' },
-        { status: 500 }
-      );
-    }
-
-    if (employee) {
-      const employeeStatus = employee.status?.trim().toLowerCase();
-      const noticeStatus = employee.notice_status?.trim().toLowerCase();
-
-      // Active employees retain permanent login access.
-      if (employeeStatus === 'active') {
-        // No expiry check required.
-      }
-
-      // Employees serving their notice period can log in
-      // until the end of their planned last working date.
-      // Supports both legacy on_notice and new resigned + notice_period.
-      else if (
-        employeeStatus === 'on_notice' ||
-        (
-          employeeStatus === 'resigned' &&
-          noticeStatus === 'notice_period'
-        )
+    if (authData.ChallengeName) {
+      if (
+        authData.ChallengeName !== "NEW_PASSWORD_REQUIRED" ||
+        !authData.Session
       ) {
-        const lastWorkingDate = employee.planned_last_working_date;
-
-        // Interpret the planned last working date in IST.
-        const expiry = lastWorkingDate
-          ? new Date(`${lastWorkingDate}T23:59:59.999+05:30`)
-          : null;
-
-        if (
-          !expiry ||
-          Number.isNaN(expiry.getTime()) ||
-          new Date() > expiry
-        ) {
-          await supabase.auth.signOut();
-
-          return NextResponse.json(
-            {
-              error:
-                'Your notice-period login access has expired. Please contact HR.',
-            },
-            { status: 403 }
-          );
-        }
-      }
-
-      // Resigned employees who completed notice or were
-      // released early must use temporary login expiry.
-      else if (
-        employeeStatus === 'resigned' &&
-        ['notice_completed', 'early_release'].includes(noticeStatus ?? '')
-      ) {
-        const expiry = employee.temporary_login_expires_at
-          ? new Date(employee.temporary_login_expires_at)
-          : null;
-
-        if (
-          !expiry ||
-          Number.isNaN(expiry.getTime()) ||
-          new Date() > expiry
-        ) {
-          await supabase.auth.signOut();
-
-          return NextResponse.json(
-            {
-              error:
-                'Your temporary login credentials have expired. Please contact HR.',
-            },
-            { status: 403 }
-          );
-        }
-      }
-
-      // Existing temporary login statuses.
-      // Also handles legacy resigned records without a recognized notice_status.
-      else if (temporaryLoginStatuses.includes(employeeStatus ?? '')) {
-        const expiry = employee.temporary_login_expires_at
-          ? new Date(employee.temporary_login_expires_at)
-          : null;
-
-        if (
-          !expiry ||
-          Number.isNaN(expiry.getTime()) ||
-          new Date() > expiry
-        ) {
-          await supabase.auth.signOut();
-
-          return NextResponse.json(
-            {
-              error:
-                'Your temporary login credentials have expired. Please contact HR.',
-            },
-            { status: 403 }
-          );
-        }
-      }
-
-      // Terminated, inactive, and unsupported statuses remain blocked.
-      else {
-        await supabase.auth.signOut();
-
         return NextResponse.json(
-          {
-            error:
-              'Your account is not currently eligible for login. Please contact HR.',
-          },
-          { status: 403 }
+          { error: "This account requires an unsupported sign-in challenge. Please contact HR." },
+          { status: 409 },
         );
       }
+
+      return NextResponse.json(
+        {
+          challengeName: authData.ChallengeName,
+          challengeSession: authData.Session,
+          email,
+        },
+        { status: 409 },
+      );
     }
 
-    // Preserve existing role detection.
-    const role =
-      profile?.role ||
-      authData.user.user_metadata?.role ||
-      'employee';
+    const authentication = authData.AuthenticationResult;
+    const accessToken = authentication?.AccessToken;
+    const idToken = authentication?.IdToken;
 
-    // Preserve existing redirects.
-    // Preserve HR/CEO routing.
-    // Designated reporting managers get a workspace selector.
-    const isReportingManager = role === 'employee' && employee?.is_reporting_manager === true;
-    const mustChangePassword = role === 'employee' && profile?.must_change_password === true;
+    if (!accessToken || !idToken) {
+      return NextResponse.json(
+        { error: "Cognito did not return the required authentication tokens." },
+        { status: 401 },
+      );
+    }
 
-    const redirectTo = mustChangePassword
-      ? '/change-password'
-      : role === 'employee'
-        ? isReportingManager
-          ? '/workspace'
-          : '/portal'
-        : '/dashboard';
-
-    return NextResponse.json({
-      user: authData.user,
-      profile: profile || null,
-      role,
-      isReportingManager,
-      mustChangePassword,
-      redirectTo,
-    });
+    stage = "profile_mapping_and_session";
+    return await createCognitoLoginSession(
+      accessToken,
+      idToken,
+      authentication?.RefreshToken,
+      authentication?.ExpiresIn ?? 3600,
+    );
   } catch (error) {
-    console.error('Login error:', error);
+    const err = error instanceof Error ? error : new Error("Unknown error");
+    const errorName = err.name;
+    const safeMessage = err.message.slice(0, 300);
+
+    if (
+      errorName === "NotAuthorizedException" ||
+      errorName === "UserNotFoundException"
+    ) {
+      return NextResponse.json(
+        { error: "Invalid login credentials." },
+        { status: 401 },
+      );
+    }
+
+    if (errorName === "UserNotConfirmedException") {
+      return NextResponse.json(
+        { error: "Your Cognito account is not confirmed. Please contact HR." },
+        { status: 403 },
+      );
+    }
+
+    console.error("Cognito login diagnostic:", {
+      stage,
+      errorName,
+      safeMessage,
+    });
 
     return NextResponse.json(
-      { error: 'An unexpected error occurred during login' },
-      { status: 500 }
+      { error: "Unable to complete login. Please try again." },
+      { status: 500 },
     );
   }
 }

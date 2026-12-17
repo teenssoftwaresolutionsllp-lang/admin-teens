@@ -51,11 +51,13 @@ interface SidebarProps {
   currentPath?: string;
   avatarUrl?: string | null;
   designation?: string | null;
+  isReportingManager?: boolean;
 }
 
 export default function Sidebar({
   role,
   designation,
+  isReportingManager = false,
 }: SidebarProps) {
   const pathname = usePathname();
   const router = useRouter();
@@ -437,10 +439,21 @@ export default function Sidebar({
   // VISIBLE SIDEBAR ITEMS
   // ==========================================
 
+  const managerNavItems: SidebarNavItem[] = [
+    {
+      name: "Overview",
+      href: "/manager",
+      icon: LayoutDashboard,
+      roles: ["employee"],
+    },
+  ];
+
   const visibleItems = (
-    role === "employee"
-      ? employeeNavItems
-      : adminNavItems
+    isReportingManager
+      ? managerNavItems
+      : role === "employee"
+        ? employeeNavItems
+        : adminNavItems
   ).filter((item) => item.roles.includes(role));
 
   // ==========================================
@@ -615,9 +628,11 @@ export default function Sidebar({
           </span>
 
           <span className="text-[10px] font-medium uppercase tracking-wide text-slate-400">
-            {role === "employee"
-              ? "Employee Portal"
-              : `${role?.toUpperCase() || "USER"} Workspace`}
+            {isReportingManager
+              ? "Manager Workspace"
+              : role === "employee"
+                ? "Employee Portal"
+                : `${role?.toUpperCase() || "USER"} Workspace`}
           </span>
         </div>
       </div>

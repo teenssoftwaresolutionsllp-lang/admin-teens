@@ -1,6 +1,8 @@
-import { createClient, createAdminClient } from "@/lib/supabase-server";
-import { DataStore } from "@/lib/data-store";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
+import type { Department, Employee, UserRole } from "@/lib/types";
 // import Link from "next/link";
 import EmployeeTable from "@/components/EmployeeTable";
 import JoiningEmployeesView from "@/components/admin/JoiningEmployeesView";
@@ -41,36 +43,159 @@ function normalizeStatus(value: unknown): string {
 export default async function EmployeesPage({
   searchParams,
 }: EmployeesPageProps) {
-  const supabase = await createClient();
+  const cookieStore = await cookies();
+  const accessToken = cookieStore.get("hrms_access_token")?.value;
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
+  if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
     redirect("/login");
   }
-
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .single();
-
-  const role =
-    profile?.role || user.user_metadata?.role || "hr";
 
   const params = await searchParams;
 
   const selectedStatus = normalizeStatus(params.status);
   const selectedNotice = normalizeStatus(params.notice);
-  const selectedDepartment = String(
-    params.department ?? ""
-  ).trim();
+  const selectedDepartment = String(params.department ?? "").trim();
 
-  const employees = await DataStore.getEmployees();
+  type EmployeeRow = Record<string, unknown>;
+  type HistoryRow = Record<string, unknown>;
 
-  // Keep existing Joining page behavior.
+  const result = await withCognitoTransaction(
+    accessToken,
+    async (client, actorId) => {
+      const profileResult = await client.query<{ role: string | null }>(
+        `SELECT role
+         FROM public.profiles
+         WHERE id = $1
+         LIMIT 1`,
+        [actorId]
+      );
+
+      const role = String(profileResult.rows[0]?.role || "").toLowerCase();
+
+      if (role !== "hr" && role !== "ceo") {
+        return {
+          authorized: false as const,
+          role,
+          employees: [] as Employee[],
+          departments: [] as Department[],
+          educationByEmployee: {} as Record<string, HistoryRow[]>,
+          previousEmploymentByEmployee: {} as Record<string, HistoryRow[]>,
+        };
+      }
+
+      // The Joining view has its own API workflow and does not need
+      // the employee directory queries.
+      if (selectedStatus === "joining") {
+        return {
+          authorized: true as const,
+          role,
+          employees: [] as Employee[],
+          departments: [] as Department[],
+          educationByEmployee: {} as Record<string, HistoryRow[]>,
+          previousEmploymentByEmployee: {} as Record<string, HistoryRow[]>,
+        };
+      }
+
+      const [employeesResult, departmentsResult] = await Promise.all([
+        client.query<EmployeeRow>(
+          `SELECT
+             e.*,
+             CASE
+               WHEN d.id IS NULL THEN NULL
+               ELSE jsonb_build_object('id', d.id, 'name', d.name)
+             END AS department,
+             CASE
+               WHEN p.id IS NULL THEN NULL
+               ELSE
+                 to_jsonb(p) ||
+                 jsonb_build_object(
+                   'calendar',
+                   CASE
+                     WHEN hc.id IS NULL THEN NULL
+                     ELSE to_jsonb(hc)
+                   END
+                 )
+             END AS project
+           FROM public.employees e
+           LEFT JOIN public.departments d
+             ON d.id = e.department_id
+           LEFT JOIN public.projects p
+             ON p.id = e.project_id
+           LEFT JOIN public.holiday_calendars hc
+             ON hc.id = p.calendar_id
+           ORDER BY e.created_at DESC`
+        ),
+        client.query<Department>(
+          `SELECT id, name, description, created_at
+           FROM public.departments
+           ORDER BY name ASC`
+        ),
+      ]);
+
+      const employees = employeesResult.rows.map(
+        ({ project, ...employee }) =>
+          project ? { ...employee, project } : employee
+      ) as unknown as Employee[];
+
+      const departments = departmentsResult.rows;
+      const employeeIds = employees.map((employee) => employee.id);
+
+      const educationByEmployee: Record<string, HistoryRow[]> = {};
+      const previousEmploymentByEmployee: Record<string, HistoryRow[]> = {};
+
+      if (employeeIds.length > 0) {
+        const [educationResult, previousEmploymentResult] = await Promise.all([
+          client.query<HistoryRow>(
+            `SELECT *
+             FROM public.employee_education
+             WHERE employee_id = ANY($1::uuid[])
+             ORDER BY year_of_passing DESC`,
+            [employeeIds]
+          ),
+          client.query<HistoryRow>(
+            `SELECT *
+             FROM public.employee_previous_employment
+             WHERE employee_id = ANY($1::uuid[])
+             ORDER BY employment_start_date DESC`,
+            [employeeIds]
+          ),
+        ]);
+
+        for (const record of educationResult.rows) {
+          const employeeId = record.employee_id;
+          if (typeof employeeId !== "string") continue;
+
+          educationByEmployee[employeeId] ??= [];
+          educationByEmployee[employeeId].push(record);
+        }
+
+        for (const record of previousEmploymentResult.rows) {
+          const employeeId = record.employee_id;
+          if (typeof employeeId !== "string") continue;
+
+          previousEmploymentByEmployee[employeeId] ??= [];
+          previousEmploymentByEmployee[employeeId].push(record);
+        }
+      }
+
+      return {
+        authorized: true as const,
+        role,
+        employees,
+        departments,
+        educationByEmployee,
+        previousEmploymentByEmployee,
+      };
+    }
+  );
+
+  if (!result.authorized) {
+    redirect("/portal");
+  }
+
+  const role = result.role as UserRole;
+
+  // Keep the existing Joining page UI and behavior.
   if (selectedStatus === "joining") {
     return (
       <div className="flex-1 space-y-6 p-8">
@@ -85,78 +210,42 @@ export default async function EmployeesPage({
     );
   }
 
-  // Load departments for EmployeeTable and department filtering.
-  const adminClient = await createAdminClient();
+  const { employees, departments } = result;
 
-  const {
-    data: dbDepartments,
-    error: departmentsError,
-  } = await adminClient
-    .from("departments")
-    .select("id, name, description, created_at")
-    .order("name", { ascending: true });
+  const employeeDateFields = [
+  "joining_date",
+  "planned_last_working_date",
+  "exit_date",
+  "appointment_date",
+  "confirmation_date",
+  "probation_end_date",
+  "resignation_date",
+  "date_of_birth",
+] as const;
 
-  if (departmentsError) {
-    console.error(
-      "Failed to load departments:",
-      departmentsError
-    );
-  }
+const enrichedEmployees = employees.map((employee) => {
+  const normalizedEmployee = { ...employee } as typeof employee &
+    Record<string, unknown>;
 
-  const departments = dbDepartments ?? [];
+  for (const field of employeeDateFields) {
+    const value: unknown = (normalizedEmployee as Record<string, unknown>)[field];
 
-  // Batch-fetch education and previous employment records for all employees
-  const employeeIds = employees.map((emp) => emp.id);
-  const educationByEmployee: Record<string, Record<string, unknown>[]> = {};
-  const previousEmploymentByEmployee: Record<string, Record<string, unknown>[]> = {};
+    if (value instanceof Date) {
+      (normalizedEmployee as Record<string, unknown>)[field] =
+  value.toISOString().slice(0, 10);
 
-  if (employeeIds.length > 0) {
-    const [educationRes, previousEmploymentRes] = await Promise.all([
-      adminClient
-        .from("employee_education")
-        .select("*")
-        .in("employee_id", employeeIds)
-        .order("year_of_passing", { ascending: false }),
-      adminClient
-        .from("employee_previous_employment")
-        .select("*")
-        .in("employee_id", employeeIds)
-        .order("employment_start_date", { ascending: false }),
-    ]);
-
-    if (educationRes.error) {
-      console.error("Failed to load employee education:", educationRes.error);
-    } else if (educationRes.data) {
-      educationRes.data.forEach((rec) => {
-        const empId = rec.employee_id as string;
-        if (!educationByEmployee[empId]) {
-          educationByEmployee[empId] = [];
-        }
-        educationByEmployee[empId].push(rec);
-      });
-    }
-
-    if (previousEmploymentRes.error) {
-      console.error(
-        "Failed to load employee previous employment:",
-        previousEmploymentRes.error
-      );
-    } else if (previousEmploymentRes.data) {
-      previousEmploymentRes.data.forEach((rec) => {
-        const empId = rec.employee_id as string;
-        if (!previousEmploymentByEmployee[empId]) {
-          previousEmploymentByEmployee[empId] = [];
-        }
-        previousEmploymentByEmployee[empId].push(rec);
-      });
+    } else if (value != null && typeof value !== "string") {
+      (normalizedEmployee as Record<string, unknown>)[field] = String(value);
     }
   }
 
-  const enrichedEmployees = employees.map((emp) => ({
-    ...emp,
-    education_records: educationByEmployee[emp.id] || [],
-    previous_employment_records: previousEmploymentByEmployee[emp.id] || [],
-  }));
+  return {
+    ...normalizedEmployee,
+    education_records: result.educationByEmployee[employee.id] || [],
+    previous_employment_records:
+      result.previousEmploymentByEmployee[employee.id] || [],
+  };
+});
 
   const today = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Kolkata",

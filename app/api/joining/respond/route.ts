@@ -1,7 +1,6 @@
-
 import { NextResponse } from "next/server";
 import { createHash } from "node:crypto";
-import { createAdminClient } from "@/lib/supabase-server";
+import { pool } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -49,19 +48,27 @@ export async function GET(request: Request) {
       return invalidLink();
     }
 
-    const admin = await createAdminClient();
+    const tokenHash = hashToken(token);
 
     // 1. Find the exact response token.
-    const { data: tokenRecord, error: tokenError } = await admin
-      .from("joining_action_tokens")
-      .select(
-        "candidate_id, document_id, activated_at, expires_at, used_at, revoked_at"
-      )
-      .eq("token_hash", hashToken(token))
-      .eq("action", action)
-      .maybeSingle();
+    const tokenResult = await pool.query(
+      `
+        SELECT
+          candidate_id,
+          document_id,
+          activated_at,
+          expires_at,
+          used_at,
+          revoked_at
+        FROM public.joining_action_tokens
+        WHERE token_hash = $1
+          AND action = $2
+        LIMIT 1
+      `,
+      [tokenHash, action]
+    );
 
-    if (tokenError) throw tokenError;
+    const tokenRecord = tokenResult.rows[0];
 
     // Only activated tokens linked to an exact offer document are valid.
     if (
@@ -77,13 +84,21 @@ export async function GET(request: Request) {
     }
 
     // 2. Candidate must still be awaiting an offer decision.
-    const { data: candidate, error: candidateError } = await admin
-      .from("joining_candidates")
-      .select("id, first_name, status, accepted_offer_document_id")
-      .eq("id", tokenRecord.candidate_id)
-      .maybeSingle();
+    const candidateResult = await pool.query(
+      `
+        SELECT
+          id,
+          first_name,
+          status,
+          accepted_offer_document_id
+        FROM public.joining_candidates
+        WHERE id = $1
+        LIMIT 1
+      `,
+      [tokenRecord.candidate_id]
+    );
 
-    if (candidateError) throw candidateError;
+    const candidate = candidateResult.rows[0];
 
     if (
       !candidate ||
@@ -94,15 +109,19 @@ export async function GET(request: Request) {
     }
 
     // 3. Verify the exact document belongs to this candidate.
-    const { data: offerDocument, error: documentError } = await admin
-      .from("joining_documents")
-      .select("id, version, sent_at, offer_snapshot")
-      .eq("id", tokenRecord.document_id)
-      .eq("candidate_id", tokenRecord.candidate_id)
-      .eq("document_type", "offer_letter")
-      .maybeSingle();
+    const documentResult = await pool.query(
+      `
+        SELECT id, version, sent_at, offer_snapshot
+        FROM public.joining_documents
+        WHERE id = $1
+          AND candidate_id = $2
+          AND document_type = 'offer_letter'
+        LIMIT 1
+      `,
+      [tokenRecord.document_id, tokenRecord.candidate_id]
+    );
 
-    if (documentError) throw documentError;
+    const offerDocument = documentResult.rows[0];
 
     if (
       !offerDocument ||
@@ -117,21 +136,24 @@ export async function GET(request: Request) {
     // 4. Only the latest offer revision can be accepted or declined.
     // Include unsent revisions so an older sent offer cannot remain valid
     // when a newer revision has already been created.
-    const { data: latestOffer, error: latestOfferError } = await admin
-      .from("joining_documents")
-      .select("id, version")
-      .eq("candidate_id", tokenRecord.candidate_id)
-      .eq("document_type", "offer_letter")
-      .order("version", { ascending: false })
-      .limit(1)
-      .maybeSingle();
+    const latestOfferResult = await pool.query(
+      `
+        SELECT id, version
+        FROM public.joining_documents
+        WHERE candidate_id = $1
+          AND document_type = 'offer_letter'
+        ORDER BY version DESC
+        LIMIT 1
+      `,
+      [tokenRecord.candidate_id]
+    );
 
-    if (latestOfferError) throw latestOfferError;
+    const latestOffer = latestOfferResult.rows[0];
 
     if (
       !latestOffer ||
       latestOffer.id !== offerDocument.id ||
-      latestOffer.version !== offerDocument.version
+      Number(latestOffer.version) !== Number(offerDocument.version)
     ) {
       return invalidLink();
     }
@@ -176,19 +198,23 @@ export async function POST(request: Request) {
       return invalidLink();
     }
 
-    const admin = await createAdminClient();
     const tokenHash = hashToken(token);
 
-    // Find the candidate before the atomic RPC consumes the token.
-    // The RPC remains responsible for all authoritative validation.
-    const { data: tokenOwner, error: tokenOwnerError } = await admin
-      .from("joining_action_tokens")
-      .select("candidate_id")
-      .eq("token_hash", tokenHash)
-      .eq("action", action)
-      .maybeSingle();
+    // Find the candidate before the atomic database function consumes
+    // the token. The function remains responsible for authoritative
+    // validation and recording the decision.
+    const tokenOwnerResult = await pool.query(
+      `
+        SELECT candidate_id
+        FROM public.joining_action_tokens
+        WHERE token_hash = $1
+          AND action = $2
+        LIMIT 1
+      `,
+      [tokenHash, action]
+    );
 
-    if (tokenOwnerError) throw tokenOwnerError;
+    const tokenOwner = tokenOwnerResult.rows[0];
 
     let candidateOwner: {
       id: string;
@@ -198,41 +224,32 @@ export async function POST(request: Request) {
     } | null = null;
 
     if (tokenOwner?.candidate_id) {
-      const { data: candidateData, error: candidateLookupError } =
-        await admin
-          .from("joining_candidates")
-          .select("id, first_name, last_name, created_by")
-          .eq("id", tokenOwner.candidate_id)
-          .maybeSingle();
+      const candidateLookup = await pool.query(
+        `
+          SELECT id, first_name, last_name, created_by
+          FROM public.joining_candidates
+          WHERE id = $1
+          LIMIT 1
+        `,
+        [tokenOwner.candidate_id]
+      );
 
-      if (candidateLookupError) throw candidateLookupError;
-
-      candidateOwner = candidateData;
+      candidateOwner = candidateLookup.rows[0] ?? null;
     }
 
-    // The database function atomically validates and consumes the token,
-    // checks the exact offer version, and records the candidate decision.
-    const { data, error } = await admin.rpc(
-      "respond_to_joining_offer",
-      {
-        p_token_hash: tokenHash,
-        p_action: action,
-      }
+    // The existing database function atomically validates and consumes
+    // the token, checks the exact offer version, and records the decision.
+    const responseResult = await pool.query(
+      `
+        SELECT public.respond_to_joining_offer(
+          $1::text,
+          $2::text
+        ) AS result
+      `,
+      [tokenHash, action]
     );
 
-    if (error) {
-      console.error("[Offer Response] Decision failed:", error);
-
-      return NextResponse.json(
-        {
-          error: "Unable to record your decision. Please contact HR.",
-        },
-        {
-          status: 500,
-          headers: noStoreHeaders(),
-        }
-      );
-    }
+    const data = responseResult.rows[0]?.result;
 
     if (!data?.success) {
       return NextResponse.json(
@@ -250,31 +267,41 @@ export async function POST(request: Request) {
     }
 
     // Notify the HR user who created the candidate.
+    // Notification failure must not undo the recorded candidate decision.
     if (candidateOwner?.created_by) {
       const accepted = action === "accept_offer";
 
       const candidateName =
         `${candidateOwner.first_name} ${candidateOwner.last_name}`.trim();
 
-      const { error: notificationError } = await admin
-        .from("notifications")
-        .insert({
-          recipient_user_id: candidateOwner.created_by,
-          employee_id: null,
-          title: accepted
-            ? "Joining Offer Accepted"
-            : "Joining Offer Declined",
-          message: `${candidateName} has ${
-            accepted ? "accepted" : "declined"
-          } the joining offer.`,
-          type: "joining",
-          is_read: false,
-        });
-
-      if (notificationError) {
+      try {
+        await pool.query(
+          `
+            INSERT INTO public.notifications (
+              recipient_user_id,
+              employee_id,
+              title,
+              message,
+              type,
+              is_read
+            )
+            VALUES ($1, NULL, $2, $3, $4, false)
+          `,
+          [
+            candidateOwner.created_by,
+            accepted
+              ? "Joining Offer Accepted"
+              : "Joining Offer Declined",
+            `${candidateName} has ${
+              accepted ? "accepted" : "declined"
+            } the joining offer.`,
+            "joining",
+          ]
+        );
+      } catch (notificationError) {
         console.error(
           "[Offer Response] HR notification insert failed:",
-          notificationError.message
+          notificationError
         );
       }
     }

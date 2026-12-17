@@ -1,8 +1,8 @@
-import { NextResponse } from "next/server";
-import {
-  createAdminClient,
-  createClient,
-} from "@/lib/supabase-server";
+import { NextRequest, NextResponse } from "next/server";
+import type { PoolClient } from "pg";
+
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 
 export const dynamic = "force-dynamic";
 
@@ -14,65 +14,62 @@ const MAX_CATEGORY_LENGTH = 100;
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-async function authorizePolicyManager() {
-  const supabase = await createClient();
+const ALLOWED_DOCUMENT_TYPES = [
+  "application/pdf",
+  "application/msword",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+];
 
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
+type PolicyAction = (
+  client: PoolClient,
+  actorId: string
+) => Promise<NextResponse>;
 
-  if (authError || !user) {
-    return {
-      user: null,
-      response: NextResponse.json(
-        { error: "Unauthorized." },
-        { status: 401 }
-      ),
-    };
+async function withPolicyManager(
+  request: NextRequest,
+  action: PolicyAction
+) {
+  const accessToken = request.cookies.get("hrms_access_token")?.value;
+
+  if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
+    return NextResponse.json(
+      { error: "Unauthorized." },
+      { status: 401 }
+    );
   }
 
-  const admin = await createAdminClient();
+  return withCognitoTransaction(accessToken, async (client, actorId) => {
+    const profileResult = await client.query<{ role: string | null }>(
+      `SELECT role
+       FROM public.profiles
+       WHERE id = $1
+       LIMIT 1`,
+      [actorId]
+    );
 
-  const { data: profile, error } = await admin
-    .from("profiles")
-    .select("id, role")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  if (error || !profile) {
-    return {
-      user: null,
-      response: NextResponse.json(
+    if (!profileResult.rows[0]) {
+      return NextResponse.json(
         { error: "Unable to verify user permissions." },
         { status: 403 }
-      ),
-    };
-  }
+      );
+    }
 
-  const role = String(profile.role || "").toLowerCase();
+    const role = String(profileResult.rows[0].role || "").toLowerCase();
 
-  if (role !== "hr" && role !== "ceo") {
-    return {
-      user: null,
-      response: NextResponse.json(
-        {
-          error:
-            "Only HR and CEO can manage company policies.",
-        },
+    if (role !== "hr" && role !== "ceo") {
+      return NextResponse.json(
+        { error: "Only HR and CEO can manage company policies." },
         { status: 403 }
-      ),
-    };
-  }
+      );
+    }
 
-  return { user, response: null };
+    return action(client, actorId);
+  });
 }
 
 function getDocumentFields(body: Record<string, unknown>) {
   const s3Key =
-    typeof body.s3_key === "string"
-      ? body.s3_key.trim()
-      : null;
+    typeof body.s3_key === "string" ? body.s3_key.trim() : null;
 
   const name =
     typeof body.document_name === "string"
@@ -92,13 +89,7 @@ function getDocumentFields(body: Record<string, unknown>) {
     throw new Error("Document filename is too long.");
   }
 
-  const allowedTypes = [
-    "application/pdf",
-    "application/msword",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  ];
-
-  if (contentType && !allowedTypes.includes(contentType)) {
+  if (contentType && !ALLOWED_DOCUMENT_TYPES.includes(contentType)) {
     throw new Error("Unsupported policy document type.");
   }
 
@@ -110,37 +101,80 @@ function getDocumentFields(body: Record<string, unknown>) {
   };
 }
 
-export async function GET() {
+function readBody(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+
+  return value as Record<string, unknown>;
+}
+
+function getValidationError(
+  body: Record<string, unknown>,
+  isUpdate: boolean
+): string | null {
+  const title =
+    typeof body.title === "string" ? body.title.trim() : "";
+
+  const category =
+    typeof body.category === "string"
+      ? body.category.trim()
+      : isUpdate
+        ? ""
+        : "General";
+
+  const description =
+    typeof body.description === "string"
+      ? body.description.trim()
+      : "";
+
+  const status = body.status ?? (isUpdate ? undefined : "Draft");
+
+  if (!title || title.length > MAX_TITLE_LENGTH) {
+    return "Please provide a valid policy title.";
+  }
+
+  if (!category || category.length > MAX_CATEGORY_LENGTH) {
+    return "Please provide a valid policy category.";
+  }
+
+  if (description.length > MAX_DESCRIPTION_LENGTH) {
+    return "Policy description is too long.";
+  }
+
+  if (
+    typeof status !== "string" ||
+    !VALID_STATUSES.includes(status)
+  ) {
+    return "Invalid policy status.";
+  }
+
+  return null;
+}
+
+function getDocumentValidationError(body: Record<string, unknown>) {
   try {
-    const supabase = await createClient();
+    getDocumentFields(body);
+    return null;
+  } catch (error) {
+    return error instanceof Error
+      ? error.message
+      : "Invalid document details.";
+  }
+}
 
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: "Unauthorized." },
-        { status: 401 }
+export async function GET(request: NextRequest) {
+  try {
+    return await withPolicyManager(request, async (client) => {
+      const result = await client.query(
+        `SELECT *
+         FROM public.policies
+         ORDER BY created_at DESC`
       );
-    }
 
-    const { data, error } = await supabase
-      .from("policies")
-      .select("*")
-      .order("created_at", { ascending: false });
-
-    if (error) {
-      console.error("Fetch policies error:", error);
-      return NextResponse.json(
-        { error: "Failed to fetch policies." },
-        { status: 500 }
-      );
-    }
-
-    return NextResponse.json({
-      policies: data || [],
+      return NextResponse.json({
+        policies: result.rows,
+      });
     });
   } catch (error) {
     console.error("GET policies error:", error);
@@ -151,102 +185,86 @@ export async function GET() {
   }
 }
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
   try {
-    const { user, response } = await authorizePolicyManager();
+    return await withPolicyManager(request, async (client, actorId) => {
+      const body = readBody(await request.json());
 
-    if (response || !user) return response!;
+      if (!body) {
+        return NextResponse.json(
+          { error: "Invalid request body." },
+          { status: 400 }
+        );
+      }
 
-    const body = await request.json();
+      const validationError = getValidationError(body, false);
 
-    const title =
-      typeof body.title === "string" ? body.title.trim() : "";
+      if (validationError) {
+        return NextResponse.json(
+          { error: validationError },
+          { status: 400 }
+        );
+      }
 
-    const category =
-      typeof body.category === "string"
-        ? body.category.trim()
-        : "General";
+      const documentError = getDocumentValidationError(body);
 
-    const description =
-      typeof body.description === "string"
-        ? body.description.trim()
-        : "";
+      if (documentError) {
+        return NextResponse.json(
+          { error: documentError },
+          { status: 400 }
+        );
+      }
 
-    const effective_date = body.effective_date || null;
-    const status = body.status || "Draft";
+      const title = (body.title as string).trim();
+      const category =
+        typeof body.category === "string" && body.category.trim()
+          ? body.category.trim()
+          : "General";
+      const description =
+        typeof body.description === "string"
+          ? body.description.trim()
+          : "";
+      const effectiveDate =
+        typeof body.effective_date === "string" && body.effective_date
+          ? body.effective_date
+          : null;
+      const status = body.status ?? "Draft";
+      const documentFields = getDocumentFields(body);
 
-    if (!title || title.length > MAX_TITLE_LENGTH) {
-      return NextResponse.json(
-        { error: "Please provide a valid policy title." },
-        { status: 400 }
+      const result = await client.query(
+        `INSERT INTO public.policies (
+           title,
+           category,
+           description,
+           effective_date,
+           status,
+           created_by,
+           s3_key,
+           document_name,
+           document_content_type,
+           document_url
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         RETURNING *`,
+        [
+          title,
+          category,
+          description || null,
+          effectiveDate,
+          status,
+          actorId,
+          documentFields.s3_key,
+          documentFields.document_name,
+          documentFields.document_content_type,
+          null,
+        ]
       );
-    }
 
-    if (!category || category.length > MAX_CATEGORY_LENGTH) {
       return NextResponse.json(
-        { error: "Please provide a valid policy category." },
-        { status: 400 }
+        { policy: result.rows[0] },
+        { status: 201 }
       );
-    }
-
-    if (description.length > MAX_DESCRIPTION_LENGTH) {
-      return NextResponse.json(
-        { error: "Policy description is too long." },
-        { status: 400 }
-      );
-    }
-
-    if (!VALID_STATUSES.includes(status)) {
-      return NextResponse.json(
-        { error: "Invalid policy status." },
-        { status: 400 }
-      );
-    }
-
-    let documentFields;
-
-    try {
-      documentFields = getDocumentFields(body);
-    } catch (error) {
-      return NextResponse.json(
-        {
-          error:
-            error instanceof Error
-              ? error.message
-              : "Invalid document details.",
-        },
-        { status: 400 }
-      );
-    }
-
-    const admin = await createAdminClient();
-
-    const { data, error } = await admin
-      .from("policies")
-      .insert({
-        title,
-        category,
-        description: description || null,
-        effective_date,
-        status,
-        created_by: user.id,
-        ...documentFields,
-      })
-      .select()
-      .single();
-
-    if (error) {
-      console.error("Create policy error:", error);
-      return NextResponse.json(
-        { error: "Failed to create policy." },
-        { status: 500 }
-      );
-    }
-
-    return NextResponse.json(
-      { policy: data },
-      { status: 201 }
-    );
+    });
   } catch (error) {
     console.error("POST policies error:", error);
     return NextResponse.json(
@@ -256,109 +274,88 @@ export async function POST(request: Request) {
   }
 }
 
-export async function PUT(request: Request) {
+export async function PUT(request: NextRequest) {
   try {
-    const { user, response } = await authorizePolicyManager();
+    return await withPolicyManager(request, async (client) => {
+      const body = readBody(await request.json());
 
-    if (response || !user) return response!;
+      if (!body) {
+        return NextResponse.json(
+          { error: "Invalid request body." },
+          { status: 400 }
+        );
+      }
 
-    const body = await request.json();
+      const id = body.id;
 
-    const id = body.id;
+      if (typeof id !== "string" || !UUID_REGEX.test(id)) {
+        return NextResponse.json(
+          { error: "A valid policy ID is required." },
+          { status: 400 }
+        );
+      }
 
-    if (typeof id !== "string" || !UUID_REGEX.test(id)) {
-      return NextResponse.json(
-        { error: "A valid policy ID is required." },
-        { status: 400 }
+      const validationError = getValidationError(body, true);
+
+      if (validationError) {
+        return NextResponse.json(
+          { error: validationError },
+          { status: 400 }
+        );
+      }
+
+      const documentError = getDocumentValidationError(body);
+
+      if (documentError) {
+        return NextResponse.json(
+          { error: documentError },
+          { status: 400 }
+        );
+      }
+
+      const documentFields = getDocumentFields(body);
+
+      const result = await client.query(
+        `UPDATE public.policies
+         SET title = $1,
+             category = $2,
+             description = $3,
+             effective_date = $4,
+             status = $5,
+             s3_key = $6,
+             document_name = $7,
+             document_content_type = $8,
+             document_url = $9,
+             updated_at = NOW()
+         WHERE id = $10
+         RETURNING *`,
+        [
+          (body.title as string).trim(),
+          (body.category as string).trim(),
+          typeof body.description === "string"
+            ? body.description.trim() || null
+            : null,
+          typeof body.effective_date === "string" && body.effective_date
+            ? body.effective_date
+            : null,
+          body.status,
+          documentFields.s3_key,
+          documentFields.document_name,
+          documentFields.document_content_type,
+          null,
+          id,
+        ]
       );
-    }
 
-    const title =
-      typeof body.title === "string" ? body.title.trim() : "";
+      if (result.rowCount === 0) {
+        return NextResponse.json(
+          { error: "Policy not found." },
+          { status: 404 }
+        );
+      }
 
-    const category =
-      typeof body.category === "string"
-        ? body.category.trim()
-        : "";
-
-    const description =
-      typeof body.description === "string"
-        ? body.description.trim()
-        : "";
-
-    const effective_date = body.effective_date || null;
-    const status = body.status;
-
-    if (!title || title.length > MAX_TITLE_LENGTH) {
-      return NextResponse.json(
-        { error: "Please provide a valid policy title." },
-        { status: 400 }
-      );
-    }
-
-    if (!category || category.length > MAX_CATEGORY_LENGTH) {
-      return NextResponse.json(
-        { error: "Please provide a valid policy category." },
-        { status: 400 }
-      );
-    }
-
-    if (description.length > MAX_DESCRIPTION_LENGTH) {
-      return NextResponse.json(
-        { error: "Policy description is too long." },
-        { status: 400 }
-      );
-    }
-
-    if (!VALID_STATUSES.includes(status)) {
-      return NextResponse.json(
-        { error: "Invalid policy status." },
-        { status: 400 }
-      );
-    }
-
-    let documentFields;
-
-    try {
-      documentFields = getDocumentFields(body);
-    } catch (error) {
-      return NextResponse.json(
-        {
-          error:
-            error instanceof Error
-              ? error.message
-              : "Invalid document details.",
-        },
-        { status: 400 }
-      );
-    }
-
-    const admin = await createAdminClient();
-
-    const { data, error } = await admin
-      .from("policies")
-      .update({
-        title,
-        category,
-        description: description || null,
-        effective_date,
-        status,
-        ...documentFields,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", id)
-      .select()
-      .single();
-
-    if (error) {
-      console.error("Update policy error:", error);
-      return NextResponse.json(
-        { error: "Failed to update policy." },
-        { status: 500 }
-      );
-    }
-
-    return NextResponse.json({ policy: data });
+      return NextResponse.json({ policy: result.rows[0] });
+    });
   } catch (error) {
     console.error("PUT policies error:", error);
     return NextResponse.json(
@@ -368,46 +365,40 @@ export async function PUT(request: Request) {
   }
 }
 
-// PATCH: Archive a policy without deleting its history.
-export async function PATCH(request: Request) {
+// Archive a policy without deleting its history.
+export async function PATCH(request: NextRequest) {
   try {
-    const { user, response } = await authorizePolicyManager();
+    return await withPolicyManager(request, async (client) => {
+      const body = readBody(await request.json());
+      const id = body?.id;
 
-    if (response || !user) return response!;
+      if (typeof id !== "string" || !UUID_REGEX.test(id)) {
+        return NextResponse.json(
+          { error: "A valid policy ID is required." },
+          { status: 400 }
+        );
+      }
 
-    const body = await request.json();
-    const id = body.id;
-
-    if (typeof id !== "string" || !UUID_REGEX.test(id)) {
-      return NextResponse.json(
-        { error: "A valid policy ID is required." },
-        { status: 400 }
+      const result = await client.query(
+        `UPDATE public.policies
+         SET status = 'Inactive',
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING *`,
+        [id]
       );
-    }
 
-    const admin = await createAdminClient();
+      if (result.rowCount === 0) {
+        return NextResponse.json(
+          { error: "Policy not found." },
+          { status: 404 }
+        );
+      }
 
-    const { data, error } = await admin
-      .from("policies")
-      .update({
-        status: "Inactive",
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", id)
-      .select()
-      .single();
-
-    if (error) {
-      console.error("Archive policy error:", error);
-      return NextResponse.json(
-        { error: "Failed to archive policy." },
-        { status: 500 }
-      );
-    }
-
-    return NextResponse.json({
-      success: true,
-      policy: data,
+      return NextResponse.json({
+        success: true,
+        policy: result.rows[0],
+      });
     });
   } catch (error) {
     console.error("PATCH policies error:", error);
@@ -418,19 +409,40 @@ export async function PATCH(request: Request) {
   }
 }
 
-// Backward compatibility: DELETE now archives instead of deleting.
-export async function DELETE(request: Request) {
+// Backward compatibility: DELETE archives instead of deleting.
+export async function DELETE(request: NextRequest) {
   try {
-    const { searchParams } = new URL(request.url);
-    const id = searchParams.get("id");
+    return await withPolicyManager(request, async (client) => {
+      const id = request.nextUrl.searchParams.get("id");
 
-    return PATCH(
-      new Request(request.url, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id }),
-      })
-    );
+      if (!id || !UUID_REGEX.test(id)) {
+        return NextResponse.json(
+          { error: "A valid policy ID is required." },
+          { status: 400 }
+        );
+      }
+
+      const result = await client.query(
+        `UPDATE public.policies
+         SET status = 'Inactive',
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING *`,
+        [id]
+      );
+
+      if (result.rowCount === 0) {
+        return NextResponse.json(
+          { error: "Policy not found." },
+          { status: 404 }
+        );
+      }
+
+      return NextResponse.json({
+        success: true,
+        policy: result.rows[0],
+      });
+    });
   } catch (error) {
     console.error("DELETE policies error:", error);
     return NextResponse.json(

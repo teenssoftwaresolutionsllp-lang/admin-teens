@@ -198,6 +198,8 @@ export default function TimesheetView({
   const [storageError, setStorageError] = useState("");
   const [hasLoaded, setHasLoaded] = useState(false);
   const [canSave, setCanSave] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [submittedDates, setSubmittedDates] = useState<string[]>([]);
 
   const storageKey = `employee-timesheet-v${STORAGE_VERSION}:${employeeId}`;
 
@@ -267,6 +269,99 @@ export default function TimesheetView({
 
     return () => window.clearTimeout(timer);
   }, [storageKey]);
+
+  useEffect(() => {
+    if (!hasLoaded) return;
+
+    let active = true;
+
+    async function loadServerTimesheet() {
+      try {
+        const response = await fetch(
+          `/api/employees/timesheets?weekStartDate=${encodeURIComponent(selectedWeek)}`,
+          { cache: "no-store" }
+        );
+
+        const result = await response.json();
+
+        if (!response.ok) {
+          throw new Error(result.error || "Unable to load server timesheet.");
+        }
+
+        if (!active) return;
+
+        const serverData = result.timesheet?.timesheet_data;
+
+        if (serverData && Array.isArray(serverData.entries)) {
+          setEntries((current) => {
+            const merged = new Map(
+              current.map((entry) => [entry.id, entry])
+            );
+
+            for (const serverEntry of serverData.entries) {
+              const localEntry = merged.get(serverEntry.id);
+
+              merged.set(serverEntry.id, {
+                ...localEntry,
+                ...serverEntry,
+                hours: {
+                  ...(localEntry?.hours ?? {}),
+                  ...(serverEntry.hours ?? {}),
+                },
+                statusByWeek: {
+                  ...(localEntry?.statusByWeek ?? {}),
+                  ...(serverEntry.statusByWeek ?? {}),
+                },
+              });
+            }
+
+            return Array.from(merged.values());
+          });
+
+          if (
+            serverData.comments &&
+            typeof serverData.comments === "object" &&
+            !Array.isArray(serverData.comments)
+          ) {
+            const validComments = Object.entries(
+              serverData.comments
+            ).reduce<Record<string, string>>((valid, [key, value]) => {
+              if (typeof value === "string") {
+                valid[key] = value;
+              }
+              return valid;
+            }, {});
+
+            setComments((current) => ({
+              ...current,
+              ...validComments,
+            }));
+          }
+        }
+
+        setSubmittedDates(
+          Array.isArray(result.submittedDates)
+            ? result.submittedDates
+            : []
+        );
+      } catch (error) {
+        if (!active) return;
+
+        console.error("Unable to load server timesheet:", error);
+        setStorageError(
+          error instanceof Error
+            ? error.message
+            : "Unable to load timesheet from the company database."
+        );
+      }
+    }
+
+    loadServerTimesheet();
+
+    return () => {
+      active = false;
+    };
+  }, [hasLoaded, selectedWeek]);
 
   useEffect(() => {
     if (!hasLoaded || !canSave) return;
@@ -403,7 +498,11 @@ export default function TimesheetView({
       : `${CUSTOM_PROJECT_PREFIX}${projectName}`;
 
     const entry: TimesheetEntry = {
-      id: crypto.randomUUID(),
+      id:
+        typeof crypto !== "undefined" &&
+        typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `entry-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
       task,
       projectId,
       billable: newEntryBillable,
@@ -437,52 +536,124 @@ export default function TimesheetView({
     setNotice("Time entry removed.");
   };
 
-  const saveDraft = () => {
-    setEntries((current) =>
-      current.map((entry) => ({
-        ...entry,
-        statusByWeek: {
-          ...entry.statusByWeek,
-          [selectedWeek]: "draft",
-        },
-      }))
-    );
+  const saveTimesheet = async (action: "save" | "submit") => {
+    if (isSaving) return;
 
-    setNotice("Timesheet saved as a draft in this browser.");
-  };
-
-  const submitForApproval = () => {
     const hasHours = entries.some((entry) =>
       weekDates.some((date) => hoursForDate(entry, date) > 0)
     );
 
-    if (!hasHours) {
+    if (action === "submit" && !hasHours) {
       setNotice("Add hours to at least one task before submitting.");
       return;
     }
 
-    setEntries((current) =>
-      current.map((entry) => {
+    setIsSaving(true);
+    setStorageError("");
+    setNotice("");
+
+    try {
+      const timesheetEntries = entries.map((entry) => {
         const hasEntryHours = weekDates.some(
           (date) => hoursForDate(entry, date) > 0
         );
 
-        return hasEntryHours
+        return action === "submit" && hasEntryHours
           ? {
               ...entry,
               statusByWeek: {
                 ...entry.statusByWeek,
-                [selectedWeek]: "submitted",
+                [selectedWeek]: "submitted" as const,
               },
             }
-          : entry;
-      })
-    );
+          : {
+              ...entry,
+              statusByWeek: {
+                ...entry.statusByWeek,
+                [selectedWeek]: "draft" as const,
+              },
+            };
+      });
 
-    setNotice(
-      "Timesheet marked as submitted on this device. It has not been sent to HR."
-    );
+      const response = await fetch("/api/employees/timesheets", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          weekStartDate: selectedWeek,
+          viewMode: "week",
+          action,
+          timesheetData: {
+            version: STORAGE_VERSION,
+            entries: timesheetEntries,
+            comments: {
+              [selectedWeek]: comments[selectedWeek] ?? "",
+            },
+          },
+        }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(result.error || "Unable to save timesheet.");
+      }
+
+      setEntries((current) =>
+        current.map((entry) => {
+          const hasEntryHours = weekDates.some(
+            (date) => hoursForDate(entry, date) > 0
+          );
+
+          return action === "submit" && hasEntryHours
+            ? {
+                ...entry,
+                statusByWeek: {
+                  ...entry.statusByWeek,
+                  [selectedWeek]: "submitted",
+                },
+              }
+            : {
+                ...entry,
+                statusByWeek: {
+                  ...entry.statusByWeek,
+                  [selectedWeek]: "draft",
+                },
+              };
+        })
+      );
+
+      setSubmittedDates(
+        Array.isArray(result.submittedDates)
+          ? result.submittedDates
+          : []
+      );
+
+      setNotice(
+        action === "submit"
+          ? "Timesheet submitted successfully."
+          : "Timesheet saved to the company database."
+      );
+
+      if (result.warning) {
+        setStorageError(result.warning);
+      }
+    } catch (error) {
+      console.error("Timesheet save failed:", error);
+      setStorageError(
+        error instanceof Error
+          ? error.message
+          : "Unable to save timesheet to the company database."
+      );
+    } finally {
+      setIsSaving(false);
+    }
   };
+
+  const saveDraft = () => saveTimesheet("save");
+
+  const submitForApproval = () => saveTimesheet("submit");
 
   const movePeriod = (direction: -1 | 1) => {
     if (viewMode === "week") {
@@ -965,8 +1136,9 @@ export default function TimesheetView({
 
                       {visibleDates.map((date) => {
                         const isSubmitted =
+                          submittedDates.includes(date) ||
                           entry.statusByWeek[weekStart(date)] ===
-                          "submitted";
+                            "submitted";
 
                         return (
                           <td
@@ -988,7 +1160,7 @@ export default function TimesheetView({
                                   event.target.value
                                 )
                               }
-                              disabled={isSubmitted}
+                              disabled={isSubmitted || isSaving}
                               aria-label={`${entry.task}, ${dateLabel(
                                 date,
                                 {
@@ -1088,19 +1260,21 @@ export default function TimesheetView({
                 <button
                   type="button"
                   onClick={saveDraft}
-                  className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+                  disabled={isSaving}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   <Save className="h-4 w-4" />
-                  Save as Draft
+                  {isSaving ? "Saving..." : "Save as Draft"}
                 </button>
 
                 <button
                   type="button"
                   onClick={submitForApproval}
-                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700"
+                  disabled={isSaving}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   <Send className="h-4 w-4" />
-                  Submit for Approval
+                  {isSaving ? "Saving..." : "Submit for Approval"}
                 </button>
               </div>
             </div>
@@ -1112,8 +1286,8 @@ export default function TimesheetView({
             )}
 
             <p className="mt-3 text-xs text-slate-400">
-              Timesheets are stored in this browser only. Submission is
-              not sent to HR.
+              Timesheets are saved in the company database. Submitted
+              timesheets are sent to your reporting manager when configured.
             </p>
           </div>
         )}

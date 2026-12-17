@@ -7,7 +7,8 @@ import {
   uploadToS3,
   deleteS3Object,
 } from "@/lib/s3";
-import { createAdminClient } from "@/lib/supabase-server";
+
+import { getCandidatePool } from "@/lib/candidate-db";
 import {
   ONBOARDING_SESSION_COOKIE,
   verifyOnboardingSession,
@@ -161,60 +162,39 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // 2. Revalidate the onboarding token.
-    const admin = await createAdminClient();
-    const now = new Date().toISOString();
+    // 2. Validate the token, candidate eligibility, submission ancestry,
+    // and document metadata through the restricted candidate context function.
+    const candidatePool = getCandidatePool();
 
-    const { data: token, error: tokenError } = await admin
-      .from("joining_onboarding_tokens")
-      .select("id, submission_id, expires_at")
-      .eq("id", session.tokenId)
-      .eq("candidate_id", session.candidateId)
-      .is("used_at", null)
-      .is("revoked_at", null)
-      .gt("expires_at", now)
-      .maybeSingle();
+    const contextResult = await candidatePool.query(
+      `SELECT public.get_candidate_onboarding_document_context(
+         $1::uuid,
+         $2::uuid,
+         $3::uuid,
+         $4::timestamptz,
+         $5::boolean
+       ) AS context`,
+      [
+        session.candidateId,
+        session.submissionId,
+        session.tokenId,
+        session.expiresAt,
+        true,
+      ]
+    );
 
-    if (tokenError) {
-      console.error(
-        "[Candidate Onboarding] Document-list token lookup failed:",
-        tokenError
-      );
+    const context = contextResult.rows[0]?.context;
 
-      return fail("Unable to verify your onboarding session.", 500);
-    }
-
+    // 3. Preserve invalid or expired onboarding-link behavior.
     if (
-        !token ||
-        token.submission_id !== session.submissionId ||
-        token.expires_at !== session.expiresAt
+      !context?.token ||
+      context.token.submission_id !== session.submissionId
     ) {
-        return fail("Your onboarding link is no longer valid.", 401);
+      return fail("Your onboarding link is no longer valid.", 401);
     }
 
-    // 3. Confirm that this is still the candidate's active submission.
-    const { data: candidate, error: candidateError } = await admin
-      .from("joining_candidates")
-      .select(`
-        id,
-        status,
-        onboarding_verification_reopened_at,
-        onboarding_status,
-        onboarding_submission_id,
-        conversion_status,
-        employee_record_id
-      `)
-      .eq("id", session.candidateId)
-      .maybeSingle();
-
-    if (candidateError) {
-      console.error(
-        "[Candidate Onboarding] Document-list candidate lookup failed:",
-        candidateError
-      );
-
-      return fail("Unable to verify your onboarding details.", 500);
-    }
+    // 4. Preserve the existing candidate editability checks.
+    const candidate = context.candidate;
 
     console.log("[Onboarding Documents] GET authorization diagnostic:", {
       candidateFound: Boolean(candidate),
@@ -229,9 +209,15 @@ export async function GET(request: NextRequest) {
       sessionSubmissionId: session.submissionId,
     });
 
-    if (!candidate ||!(
+    if (
+      !candidate ||
+      !(
         candidate.status === "offer_accepted" ||
-        (candidate.status === "joining_letter_sent" && Boolean(candidate.onboarding_verification_reopened_at))) ||
+        (
+          candidate.status === "joining_letter_sent" &&
+          Boolean(candidate.onboarding_verification_reopened_at)
+        )
+      ) ||
       !["in_progress", "submitted"].includes(candidate.onboarding_status) ||
       candidate.onboarding_submission_id !== session.submissionId ||
       candidate.conversion_status === "processing" ||
@@ -241,84 +227,29 @@ export async function GET(request: NextRequest) {
       return fail("Your onboarding form is no longer editable.", 403);
     }
 
-        // 4. Find the active submission and its previous submission history.
-    const { data: submissions, error: submissionsError } = await admin
-      .from("joining_onboarding_submissions")
-      .select("id, supersedes_submission_id")
-      .eq("candidate_id", session.candidateId);
+    // 5. The database function returns only the active submission's
+    // ancestry and its documents.
+    const submissions = Array.isArray(context.submissions)
+      ? context.submissions
+      : [];
 
-    if (submissionsError) {
-      console.error(
-        "[Candidate Onboarding] Submission-history lookup failed:",
-        submissionsError
-      );
-
-      return fail("Unable to load your onboarding history.", 500);
-    }
-
-    const submissionMap = new Map(
-      (submissions ?? []).map((submission) => [
-        submission.id,
-        submission.supersedes_submission_id,
-      ])
+    const submissionIds = submissions.map(
+      (submission: { id: string }) => submission.id
     );
 
-    if (!submissionMap.has(session.submissionId)) {
+    if (!submissionIds.includes(session.submissionId)) {
       return fail("Your onboarding submission could not be found.", 404);
     }
 
-    // Follow only the active submission's ancestry.
-    // This prevents unrelated or future submissions from being included.
-    const submissionIds: string[] = [];
-    const visited = new Set<string>();
+    const documents = Array.isArray(context.documents)
+      ? context.documents
+      : [];
 
-    let currentSubmissionId: string | null = session.submissionId;
-
-    while (
-      currentSubmissionId &&
-      !visited.has(currentSubmissionId) &&
-      submissionMap.has(currentSubmissionId)
-    ) {
-      visited.add(currentSubmissionId);
-      submissionIds.push(currentSubmissionId);
-
-      currentSubmissionId =
-        submissionMap.get(currentSubmissionId) ?? null;
-    }
-
-    // 5. Return safe document metadata from the active and previous
-    // submissions. New uploads remain attached to the active submission.
-    const { data: documents, error: documentsError } = await admin
-      .from("joining_onboarding_documents")
-      .select(`
-        id,
-        document_type,
-        employment_record_id,
-        version,
-        original_file_name,
-        mime_type,
-        file_size_bytes,
-        verification_status,
-        uploaded_at,
-        reviewed_at
-      `)
-      .eq("candidate_id", session.candidateId)
-      .in("submission_id", submissionIds)
-      .order("uploaded_at", { ascending: false });
-
-    if (documentsError) {
-      console.error(
-        "[Candidate Onboarding] Document-list query failed:",
-        documentsError
-      );
-
-      return fail("Unable to load your uploaded documents.", 500);
-    }
-
+    // 6. Return safe document metadata only.
     return NextResponse.json(
       {
         success: true,
-        documents: documents ?? [],
+        documents,
       },
       {
         status: 200,
@@ -429,68 +360,40 @@ export async function POST(request: NextRequest) {
       .update(buffer)
       .digest("hex");
 
-    // 5. Revalidate the token and candidate using the database.
-    const admin = await createAdminClient();
-    const now = new Date().toISOString();
 
-    const { data: token, error: tokenError } = await admin
-      .from("joining_onboarding_tokens")
-      .select("id, candidate_id, expires_at, submission_id")
-      .eq("id", session.tokenId)
-      .eq("candidate_id", session.candidateId)
-      .is("used_at", null)
-      .is("revoked_at", null)
-      .gt("expires_at", now)
-      .maybeSingle();
+    // 5. Revalidate the token and candidate through the restricted context function.
+    const candidatePool = getCandidatePool();
 
-    if (tokenError) {
-      console.error(
-        "Onboarding token lookup failed:",
-        tokenError
-      );
+    const contextResult = await candidatePool.query(
+      `SELECT public.get_candidate_onboarding_document_context(
+         $1::uuid,
+         $2::uuid,
+         $3::uuid,
+         $4::timestamptz,
+         $5::boolean
+       ) AS context`,
+      [
+        session.candidateId,
+        session.submissionId,
+        session.tokenId,
+        session.expiresAt,
+        false,
+      ]
+    );
 
-      return fail(
-        "Unable to verify your onboarding session.",
-        500
-      );
-    }
+    const context = contextResult.rows[0]?.context;
 
     if (
-        !token ||
-        token.submission_id !== session.submissionId ||
-        token.expires_at !== session.expiresAt
+      !context?.token ||
+      context.token.submission_id !== session.submissionId
     ) {
-        return fail(
-            "Your onboarding link is no longer valid.",
-            401
-        );
-    }
-
-    const { data: candidate, error: candidateError } = await admin
-      .from("joining_candidates")
-      .select(`
-        id,
-        status,
-        onboarding_verification_reopened_at,
-        onboarding_status,
-        onboarding_submission_id,
-        conversion_status,
-        employee_record_id
-      `)
-      .eq("id", session.candidateId)
-      .maybeSingle();
-
-    if (candidateError) {
-      console.error(
-        "Candidate lookup failed:",
-        candidateError
-      );
-
       return fail(
-        "Unable to verify your onboarding details.",
-        500
+        "Your onboarding link is no longer valid.",
+        401
       );
     }
+
+    const candidate = context.candidate;
 
     if (
       !candidate ||
@@ -535,23 +438,43 @@ export async function POST(request: NextRequest) {
 
 uploadedKey = storagePath;
 
+
     // 8. Atomically register metadata and assign version number.
-    const { data: registered, error: registerError } =
-      await admin.rpc(
-        "register_candidate_onboarding_document",
-        {
-          p_candidate_id: session.candidateId,
-          p_submission_id: session.submissionId,
-          p_token_id: session.tokenId,
-          p_document_type: documentType,
-          p_original_file_name: safeName,
-          p_storage_path: storagePath,
-          p_mime_type: mimeType,
-          p_file_size_bytes: file.size,
-          p_sha256_hash: hash,
-          p_employment_record_id: employmentRecordId || null,
-        }
+    let registered: any = null;
+    let registerError: unknown = null;
+
+    try {
+      const registrationResult = await candidatePool.query(
+        `SELECT public.register_candidate_onboarding_document(
+           $1::uuid,
+           $2::uuid,
+           $3::uuid,
+           $4::text,
+           $5::text,
+           $6::text,
+           $7::text,
+           $8::bigint,
+           $9::text,
+           $10::uuid
+         ) AS registered`,
+        [
+          session.candidateId,
+          session.submissionId,
+          session.tokenId,
+          documentType,
+          safeName,
+          storagePath,
+          mimeType,
+          file.size,
+          hash,
+          employmentRecordId || null,
+        ]
       );
+
+      registered = registrationResult.rows[0]?.registered ?? null;
+    } catch (error) {
+      registerError = error;
+    }
 
     if (registerError || !registered) {
       console.error(

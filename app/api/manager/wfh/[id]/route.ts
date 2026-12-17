@@ -1,71 +1,50 @@
+import { NextRequest, NextResponse } from "next/server";
 
-import { NextResponse } from "next/server";
-import {
-  createClient,
-  createAdminClient,
-} from "@/lib/supabase-server";
-import {
-  getAuthFailureStatus,
-  getAuthFailureMessage,
-} from "@/lib/supabase-auth-error";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
 type RouteContext = {
   params: Promise<{ id: string }>;
 };
 
+type ApiResult = {
+  status: number;
+  body: Record<string, unknown>;
+};
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function PATCH(
-  request: Request,
+  request: NextRequest,
   { params }: RouteContext
 ) {
   try {
-    // =========================================
-    // 1. AUTHENTICATE MANAGER
-    // =========================================
+    // 1. Authenticate using the Cognito access token.
+    const accessToken = request.cookies.get("hrms_access_token")?.value;
 
-    const supabase = await createClient();
-
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      const status = getAuthFailureStatus(authError);
-
+    if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
       return NextResponse.json(
-        { error: getAuthFailureMessage(status) },
-        { status }
+        { error: "Unauthorized. Please log in again." },
+        { status: 401 }
       );
     }
 
-    const admin = await createAdminClient();
-
-    // =========================================
-    // 2. GET AND VALIDATE WFH REQUEST ID
-    // =========================================
-
+    // 2. Validate the WFH request ID.
     const { id } = await params;
 
-    if (
-      !id ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
-    ) {
+    if (!UUID_REGEX.test(id)) {
       return NextResponse.json(
         { error: "Invalid WFH request ID." },
         { status: 400 }
       );
     }
 
-    // =========================================
-    // 3. READ MANAGER ACTION
-    // =========================================
-
-    let body: {
-      status?: string;
-      rejectionReason?: string;
-    };
+    // 3. Validate the manager's decision.
+    let body: unknown;
 
     try {
       body = await request.json();
@@ -76,9 +55,24 @@ export async function PATCH(
       );
     }
 
-    const newStatus = body.status?.trim().toLowerCase();
+    if (typeof body !== "object" || body === null) {
+      return NextResponse.json(
+        { error: "Invalid request body." },
+        { status: 400 }
+      );
+    }
 
-    if (!["approved", "rejected"].includes(newStatus ?? "")) {
+    const payload = body as {
+      status?: unknown;
+      rejectionReason?: unknown;
+    };
+
+    const newStatus =
+      typeof payload.status === "string"
+        ? payload.status.trim().toLowerCase()
+        : "";
+
+    if (!["approved", "rejected"].includes(newStatus)) {
       return NextResponse.json(
         { error: "Invalid WFH review status." },
         { status: 400 }
@@ -86,8 +80,8 @@ export async function PATCH(
     }
 
     const rejectionReason =
-      typeof body.rejectionReason === "string"
-        ? body.rejectionReason.trim()
+      typeof payload.rejectionReason === "string"
+        ? payload.rejectionReason.trim()
         : "";
 
     if (newStatus === "rejected" && !rejectionReason) {
@@ -104,272 +98,241 @@ export async function PATCH(
       );
     }
 
-    // =========================================
-    // 4. FIND MANAGER EMPLOYEE RECORD
-    // =========================================
-
-    const { data: manager, error: managerError } = await admin
-      .from("employees")
-      .select(
-        "id, user_id, first_name, last_name, is_reporting_manager"
-      )
-      .eq("user_id", user.id)
-      .maybeSingle();
-
-    if (managerError) {
-      console.error("WFH manager lookup error:", managerError);
-
-      return NextResponse.json(
-        { error: "Unable to verify manager account." },
-        { status: 500 }
-      );
-    }
-
-    if (!manager) {
-      return NextResponse.json(
-        { error: "Manager employee record not found." },
-        { status: 403 }
-      );
-    }
-
-    if (manager.is_reporting_manager !== true) {
-      return NextResponse.json(
-        { error: "You are not authorized to review WFH requests." },
-        { status: 403 }
-      );
-    }
-
-    // =========================================
-    // 5. FIND WFH REQUEST
-    // =========================================
-
-    const { data: wfhRequest, error: requestError } = await admin
-      .from("wfh_requests")
-      .select("id, employee_id, request_date, reason, status")
-      .eq("id", id)
-      .maybeSingle();
-
-    if (requestError) {
-      console.error("WFH request lookup error:", requestError);
-
-      return NextResponse.json(
-        { error: "Unable to find WFH request." },
-        { status: 500 }
-      );
-    }
-
-    if (!wfhRequest) {
-      return NextResponse.json(
-        { error: "WFH request not found." },
-        { status: 404 }
-      );
-    }
-
-    // =========================================
-    // 6. VERIFY ASSIGNED REPORTING MANAGER
-    // =========================================
-
-    const { data: employee, error: employeeError } = await admin
-      .from("employees")
-      .select(
-        "id, user_id, first_name, last_name, reporting_manager_id"
-      )
-      .eq("id", wfhRequest.employee_id)
-      .maybeSingle();
-
-    if (employeeError) {
-      console.error("WFH employee lookup error:", employeeError);
-
-      return NextResponse.json(
-        { error: "Unable to verify employee." },
-        { status: 500 }
-      );
-    }
-
-    if (!employee) {
-      return NextResponse.json(
-        { error: "Employee record not found." },
-        { status: 404 }
-      );
-    }
-
-    if (employee.reporting_manager_id !== manager.id) {
-      return NextResponse.json(
-        {
-          error:
-            "You are not the assigned reporting manager for this employee.",
-        },
-        { status: 403 }
-      );
-    }
-
-    // =========================================
-    // 7. CHECK CURRENT REQUEST STATUS
-    // =========================================
-
-    if (wfhRequest.status !== "pending_manager") {
-      return NextResponse.json(
-        {
-          error:
-            "This WFH request has already been reviewed or is no longer pending manager approval.",
-        },
-        { status: 409 }
-      );
-    }
-
-    // =========================================
-    // 8. UPDATE WFH REQUEST
-    //
-    // Manager approves -> pending (HR review)
-    // Manager rejects  -> rejected
-    // =========================================
-
-    const nextStatus =
-      newStatus === "approved" ? "pending" : "rejected";
-
-    const { data: updatedRequest, error: updateError } = await admin
-      .from("wfh_requests")
-      .update({
-        status: nextStatus,
-      })
-      .eq("id", id)
-      .eq("status", "pending_manager")
-      .select("*")
-      .maybeSingle();
-
-    if (updateError) {
-      console.error("WFH update error:", updateError);
-
-      return NextResponse.json(
-        { error: "Unable to update WFH request." },
-        { status: 500 }
-      );
-    }
-
-    if (!updatedRequest) {
-      return NextResponse.json(
-        {
-          error:
-            "This WFH request was already processed. Please refresh the page.",
-        },
-        { status: 409 }
-      );
-    }
-
-    // =========================================
-    // 9. PREPARE EMPLOYEE DETAILS
-    // =========================================
-
-    const employeeName =
-      `${employee.first_name ?? ""} ${employee.last_name ?? ""}`.trim() ||
-      "Employee";
-
-    const requestDate = wfhRequest.request_date;
-
-    // =========================================
-    // 10. MANAGER REJECTS
-    // Notify employee only.
-    // =========================================
-
-    if (newStatus === "rejected") {
-      if (!employee.user_id) {
-        console.error(
-          "Employee has no linked user account:",
-          employee.id
+    // 4. Perform the review using the trusted Cognito identity.
+    const result = await withCognitoTransaction(
+      accessToken,
+      async (client, actorId): Promise<ApiResult> => {
+        // Resolve the manager from the existing HRMS profile UUID.
+        const managerResult = await client.query<{
+          id: string;
+          user_id: string | null;
+          is_reporting_manager: boolean | null;
+        }>(
+          `SELECT id, user_id, is_reporting_manager
+           FROM public.employees
+           WHERE user_id = $1
+           LIMIT 1`,
+          [actorId]
         );
 
-        return NextResponse.json({
-          success: true,
-          message:
-            "WFH request rejected, but employee notification could not be sent because the employee account is not linked.",
-          request: updatedRequest,
-        });
-      }
+        const manager = managerResult.rows[0];
 
-      const { error: notificationError } = await admin
-        .from("notifications")
-        .insert({
-          recipient_user_id: employee.user_id,
-          employee_id: employee.id,
-          title: "WFH Request Rejected",
-          message: `Your WFH request for ${requestDate} was rejected by your reporting manager. Reason: ${rejectionReason}`,
-          type: "wfh",
-          is_read: false,
-        });
+        if (!manager || manager.is_reporting_manager !== true) {
+          return {
+            status: 403,
+            body: {
+              error: "You are not authorized to review WFH requests.",
+            },
+          };
+        }
 
-      if (notificationError) {
-        console.error(
-          "WFH employee notification error:",
-          notificationError
+        // Lock the request so concurrent reviews cannot both proceed.
+        const requestResult = await client.query<{
+          id: string;
+          employee_id: string;
+          request_date: string;
+          reason: string | null;
+          status: string;
+        }>(
+          `SELECT id, employee_id, request_date, reason, status
+           FROM public.wfh_requests
+           WHERE id = $1
+           FOR UPDATE`,
+          [id]
         );
+
+        const wfhRequest = requestResult.rows[0];
+
+        if (!wfhRequest) {
+          return {
+            status: 404,
+            body: { error: "WFH request not found." },
+          };
+        }
+
+        // Verify that this manager is assigned to the employee.
+        const employeeResult = await client.query<{
+          id: string;
+          user_id: string | null;
+          first_name: string | null;
+          last_name: string | null;
+          reporting_manager_id: string | null;
+        }>(
+          `SELECT id, user_id, first_name, last_name, reporting_manager_id
+           FROM public.employees
+           WHERE id = $1
+           LIMIT 1`,
+          [wfhRequest.employee_id]
+        );
+
+        const employee = employeeResult.rows[0];
+
+        if (!employee) {
+          return {
+            status: 404,
+            body: { error: "Employee record not found." },
+          };
+        }
+
+        if (employee.reporting_manager_id !== manager.id) {
+          return {
+            status: 403,
+            body: {
+              error:
+                "You are not the assigned reporting manager for this employee.",
+            },
+          };
+        }
+
+        // Only requests awaiting manager review can be processed.
+        if (wfhRequest.status !== "pending_manager") {
+          return {
+            status: 409,
+            body: {
+              error:
+                "This WFH request has already been reviewed or is no longer pending manager approval.",
+            },
+          };
+        }
+
+        // Manager approval -> pending HR review.
+        // Manager rejection -> rejected.
+        const nextStatus =
+          newStatus === "approved" ? "pending" : "rejected";
+
+        const updateResult = await client.query(
+          `UPDATE public.wfh_requests
+           SET status = $1
+           WHERE id = $2
+             AND status = 'pending_manager'
+           RETURNING *`,
+          [nextStatus, id]
+        );
+
+        if (updateResult.rowCount !== 1) {
+          return {
+            status: 409,
+            body: {
+              error:
+                "This WFH request was already processed. Please refresh the page.",
+            },
+          };
+        }
+
+        const updatedRequest = updateResult.rows[0];
+
+        const employeeName =
+          `${employee.first_name ?? ""} ${employee.last_name ?? ""}`.trim() ||
+          "Employee";
+
+        const requestDate = wfhRequest.request_date;
+
+        // 5. Notifications are best-effort.
+        // A notification failure must not undo the completed review.
+        let notificationMessage = "";
+
+        try {
+          await client.query("SAVEPOINT manager_wfh_notifications");
+
+          if (newStatus === "rejected") {
+            if (!employee.user_id) {
+              notificationMessage =
+                "WFH request rejected, but employee notification could not be sent because the employee account is not linked.";
+            } else {
+              await client.query(
+                `INSERT INTO public.notifications (
+                   recipient_user_id,
+                   employee_id,
+                   title,
+                   message,
+                   type,
+                   is_read
+                 )
+                 VALUES ($1, $2, $3, $4, 'wfh', false)`,
+                [
+                  employee.user_id,
+                  employee.id,
+                  "WFH Request Rejected",
+                  `Your WFH request for ${requestDate} was rejected by your reporting manager. Reason: ${rejectionReason}`,
+                ]
+              );
+
+              notificationMessage =
+                "WFH request rejected successfully. Employee has been notified.";
+            }
+          } else {
+            // Preserve the existing HR and CEO notification recipients.
+            const hrUsersResult = await client.query<{ id: string }>(
+              `SELECT id
+               FROM public.profiles
+               WHERE role IN ('hr', 'ceo')`
+            );
+
+            const hrUsers = hrUsersResult.rows;
+
+            if (hrUsers.length === 0) {
+              notificationMessage =
+                "WFH request moved to HR approval, but no HR users were found for notification.";
+            } else {
+              for (const hrUser of hrUsers) {
+                await client.query(
+                  `INSERT INTO public.notifications (
+                     recipient_user_id,
+                     employee_id,
+                     title,
+                     message,
+                     type,
+                     is_read
+                   )
+                   VALUES ($1, $2, $3, $4, 'wfh', false)`,
+                  [
+                    hrUser.id,
+                    employee.id,
+                    "New WFH Request - HR Approval",
+                    `${employeeName}'s WFH request for ${requestDate} has been approved by the reporting manager and is waiting for your final approval.`,
+                  ]
+                );
+              }
+
+              notificationMessage =
+                "WFH request approved by manager and sent to HR for final approval.";
+            }
+          }
+
+          await client.query(
+            "RELEASE SAVEPOINT manager_wfh_notifications"
+          );
+        } catch (notificationError) {
+          await client.query(
+            "ROLLBACK TO SAVEPOINT manager_wfh_notifications"
+          );
+          await client.query(
+            "RELEASE SAVEPOINT manager_wfh_notifications"
+          );
+
+          console.error(
+            "Manager WFH notification error:",
+            notificationError
+          );
+
+          notificationMessage =
+            newStatus === "rejected"
+              ? "WFH request rejected, but the employee notification could not be sent."
+              : "WFH request moved to HR approval, but HR notifications could not be prepared.";
+        }
+
+        return {
+          status: 200,
+          body: {
+            success: true,
+            message: notificationMessage,
+            request: updatedRequest,
+          },
+        };
       }
+    );
 
-      return NextResponse.json({
-        success: true,
-        message: notificationError
-          ? "WFH request rejected, but the employee notification could not be sent."
-          : "WFH request rejected successfully. Employee has been notified.",
-        request: updatedRequest,
-      });
-    }
-
-    // =========================================
-    // 11. MANAGER APPROVES
-    // Move request to HR approval.
-    // =========================================
-
-    const { data: hrUsers, error: hrError } = await admin
-      .from("profiles")
-      .select("id")
-      .in("role", ["hr", "ceo"]);
-
-    if (hrError) {
-      console.error("HR users lookup error:", hrError);
-
-      return NextResponse.json({
-        success: true,
-        message:
-          "WFH request moved to HR approval, but HR notifications could not be prepared.",
-        request: updatedRequest,
-      });
-    }
-
-    if (!hrUsers || hrUsers.length === 0) {
-      return NextResponse.json({
-        success: true,
-        message:
-          "WFH request moved to HR approval, but no HR users were found for notification.",
-        request: updatedRequest,
-      });
-    }
-
-    const hrNotifications = hrUsers.map((hrUser) => ({
-      recipient_user_id: hrUser.id,
-      employee_id: employee.id,
-      title: "New WFH Request - HR Approval",
-      message: `${employeeName}'s WFH request for ${requestDate} has been approved by the reporting manager and is waiting for your final approval.`,
-      type: "wfh",
-      is_read: false,
-    }));
-
-    const { error: hrNotificationError } = await admin
-      .from("notifications")
-      .insert(hrNotifications);
-
-    if (hrNotificationError) {
-      console.error(
-        "HR WFH notification error:",
-        hrNotificationError
-      );
-    }
-
-    return NextResponse.json({
-      success: true,
-      message: hrNotificationError
-        ? "WFH request moved to HR approval, but HR notification could not be sent."
-        : "WFH request approved by manager and sent to HR for final approval.",
-      request: updatedRequest,
-    });
+    return NextResponse.json(result.body, { status: result.status });
   } catch (error) {
     console.error("Manager WFH PATCH error:", error);
 

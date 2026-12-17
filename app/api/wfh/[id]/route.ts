@@ -1,67 +1,60 @@
-import { NextResponse } from "next/server";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { NextRequest, NextResponse } from "next/server";
+
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
 type RouteContext = {
   params: Promise<{ id: string }>;
 };
 
+type ApiResult = {
+  status: number;
+  body: Record<string, unknown>;
+};
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function PATCH(
-  request: Request,
+  request: NextRequest,
   { params }: RouteContext
 ) {
   try {
-    const supabase = await createClient();
+    const accessToken =
+      request.cookies.get("hrms_access_token")?.value;
 
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
+    if (
+      !accessToken ||
+      !(await verifyCognitoAccessToken(accessToken))
+    ) {
       return NextResponse.json(
         { error: "Unauthorized." },
         { status: 401 }
       );
     }
 
-    // Verify HR/CEO permission.
-    const { data: profile, error: profileError } = await supabase
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (profileError) {
-      console.error("WFH reviewer role lookup failed:", profileError);
-      return NextResponse.json(
-        { error: "Unable to verify permissions." },
-        { status: 500 }
-      );
-    }
-
-    const role = String(profile?.role ?? "").toLowerCase();
-
-    if (role !== "hr" && role !== "ceo") {
-      return NextResponse.json(
-        { error: "Only HR or CEO can review WFH requests." },
-        { status: 403 }
-      );
-    }
-
     const { id } = await params;
 
-    if (
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-        id
-      )
-    ) {
+    if (!UUID_REGEX.test(id)) {
       return NextResponse.json(
         { error: "Invalid WFH request ID." },
         { status: 400 }
       );
     }
 
-    const body = await request.json();
+    let body: Record<string, unknown>;
+
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json(
+        { error: "Invalid request body." },
+        { status: 400 }
+      );
+    }
 
     const status =
       typeof body.status === "string"
@@ -73,7 +66,7 @@ export async function PATCH(
         ? body.rejection_reason.trim()
         : "";
 
-    if (!["approved", "rejected"].includes(status)) {
+    if (status !== "approved" && status !== "rejected") {
       return NextResponse.json(
         { error: "Select approve or reject." },
         { status: 400 }
@@ -94,106 +87,180 @@ export async function PATCH(
       );
     }
 
-    const admin = await createAdminClient();
-
-    // Load the request and confirm it is still pending.
-    const { data: wfhRequest, error: requestError } = await admin
-      .from("wfh_requests")
-      .select("id, employee_id, status, request_date")
-      .eq("id", id)
-      .maybeSingle();
-
-    if (requestError) {
-      console.error("WFH request lookup failed:", requestError);
-      return NextResponse.json(
-        { error: "Unable to load WFH request." },
-        { status: 500 }
-      );
-    }
-
-    if (!wfhRequest) {
-      return NextResponse.json(
-        { error: "WFH request not found." },
-        { status: 404 }
-      );
-    }
-
-    if (wfhRequest.status !== "pending") {
-      return NextResponse.json(
-        { error: "This WFH request has already been reviewed." },
-        { status: 409 }
-      );
-    }
-
-    const reviewedAt = new Date().toISOString();
-
-    // Conditional update prevents two reviewers from reviewing the same request.
-    const { data: updatedRequest, error: updateError } = await admin
-      .from("wfh_requests")
-      .update({
-        status,
-        rejection_reason:
-          status === "rejected" ? rejectionReason : null,
-        reviewed_by: user.id,
-        reviewed_at: reviewedAt,
-      })
-      .eq("id", id)
-      .eq("status", "pending")
-      .select("*")
-      .maybeSingle();
-
-    if (updateError) {
-      console.error("WFH review update failed:", updateError);
-      return NextResponse.json(
-        { error: "Unable to review WFH request." },
-        { status: 500 }
-      );
-    }
-
-    if (!updatedRequest) {
-      return NextResponse.json(
-        { error: "This WFH request was already reviewed by another reviewer." },
-        { status: 409 }
-      );
-    }
-
-    // Notify the employee. Notification failure must not undo the review.
-    const { data: employee, error: employeeError } = await admin
-      .from("employees")
-      .select("id, user_id, first_name")
-      .eq("id", wfhRequest.employee_id)
-      .maybeSingle();
-
-    if (employeeError) {
-      console.error("WFH notification employee lookup failed:", employeeError);
-    } else if (employee?.user_id) {
-      const approved = status === "approved";
-
-      const { error: notificationError } = await admin
-        .from("notifications")
-        .insert({
-          employee_id: employee.id,
-          recipient_user_id: employee.user_id,
-          title: approved ? "WFH Request Approved" : "WFH Request Rejected",
-          message: approved
-            ? `Your WFH request for ${wfhRequest.request_date} has been approved.`
-            : `Your WFH request for ${wfhRequest.request_date} was rejected. Reason: ${rejectionReason}`,
-          type: "wfh_request",
-          is_read: false,
-        });
-
-      if (notificationError) {
-        console.error(
-          "WFH review notification failed:",
-          notificationError
+    const result = await withCognitoTransaction(
+      accessToken,
+      async (client, actorId): Promise<ApiResult> => {
+        const profileResult = await client.query<{
+          role: string | null;
+        }>(
+          `
+            SELECT role
+            FROM public.profiles
+            WHERE id = $1
+            LIMIT 1
+          `,
+          [actorId]
         );
-      }
-    }
 
-    return NextResponse.json({
-      success: true,
-      message: `WFH request ${status} successfully.`,
-      request: updatedRequest,
+        const role = String(
+          profileResult.rows[0]?.role ?? ""
+        ).toLowerCase();
+
+        if (role !== "hr" && role !== "ceo") {
+          return {
+            status: 403,
+            body: {
+              error: "Only HR or CEO can review WFH requests.",
+            },
+          };
+        }
+
+        const requestResult = await client.query<{
+          id: string;
+          employee_id: string;
+          status: string;
+          request_date: string;
+          employee_user_id: string | null;
+        }>(
+          `
+            SELECT
+              wr.id::text AS id,
+              wr.employee_id::text AS employee_id,
+              wr.status,
+              wr.request_date::text AS request_date,
+              e.user_id::text AS employee_user_id
+            FROM public.wfh_requests wr
+            LEFT JOIN public.employees e
+              ON e.id = wr.employee_id
+            WHERE wr.id = $1
+            LIMIT 1
+          `,
+          [id]
+        );
+
+        const wfhRequest = requestResult.rows[0];
+
+        if (!wfhRequest) {
+          return {
+            status: 404,
+            body: { error: "WFH request not found." },
+          };
+        }
+
+        if (wfhRequest.status !== "pending") {
+          return {
+            status: 409,
+            body: {
+              error: "This WFH request has already been reviewed.",
+            },
+          };
+        }
+
+        // Conditional update prevents concurrent reviewers
+        // from reviewing the same request.
+        const updateResult = await client.query<
+          Record<string, unknown>
+        >(
+          `
+            UPDATE public.wfh_requests
+            SET
+              status = $2,
+              rejection_reason = $3,
+              reviewed_by = $4,
+              reviewed_at = NOW()
+            WHERE id = $1
+              AND status = 'pending'
+            RETURNING *
+          `,
+          [
+            id,
+            status,
+            status === "rejected" ? rejectionReason : null,
+            actorId,
+          ]
+        );
+
+        const updatedRequest = updateResult.rows[0];
+
+        if (!updatedRequest) {
+          return {
+            status: 409,
+            body: {
+              error:
+                "This WFH request was already reviewed by another reviewer.",
+            },
+          };
+        }
+
+        // Notification failure must not undo the review.
+        if (wfhRequest.employee_user_id) {
+          await client.query(
+            "SAVEPOINT wfh_review_notification"
+          );
+
+          try {
+            const approved = status === "approved";
+
+            await client.query(
+              `
+                INSERT INTO public.notifications (
+                  employee_id,
+                  recipient_user_id,
+                  title,
+                  message,
+                  type,
+                  is_read
+                )
+                VALUES ($1, $2, $3, $4, 'wfh_request', false)
+              `,
+              [
+                wfhRequest.employee_id,
+                wfhRequest.employee_user_id,
+                approved
+                  ? "WFH Request Approved"
+                  : "WFH Request Rejected",
+                approved
+                  ? `Your WFH request for ${wfhRequest.request_date} has been approved.`
+                  : `Your WFH request for ${wfhRequest.request_date} was rejected. Reason: ${rejectionReason}`,
+              ]
+            );
+
+            await client.query(
+              "RELEASE SAVEPOINT wfh_review_notification"
+            );
+          } catch (notificationError) {
+            await client.query(
+              "ROLLBACK TO SAVEPOINT wfh_review_notification"
+            );
+            await client.query(
+              "RELEASE SAVEPOINT wfh_review_notification"
+            );
+
+            console.error(
+              "WFH review notification failed:",
+              notificationError
+            );
+          }
+        } else {
+          console.error(
+            "WFH review notification skipped: employee has no linked user account.",
+            wfhRequest.employee_id
+          );
+        }
+
+        return {
+          status: 200,
+          body: {
+            success: true,
+            message: `WFH request ${status} successfully.`,
+            request: updatedRequest,
+          },
+        };
+      }
+    );
+
+    return NextResponse.json(result.body, {
+      status: result.status,
     });
   } catch (error) {
     console.error("WFH review API error:", error);

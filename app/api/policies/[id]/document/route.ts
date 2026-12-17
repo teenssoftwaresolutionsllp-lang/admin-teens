@@ -1,9 +1,8 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 import { getS3Object } from "@/lib/s3";
-import {
-  createAdminClient,
-  createClient,
-} from "@/lib/supabase-server";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -18,19 +17,22 @@ const MIME_TYPES: Record<string, string> = {
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 };
 
+type PolicyDocument = {
+  id: string;
+  status: string;
+  s3_key: string | null;
+  document_name: string | null;
+  document_content_type: string | null;
+};
+
 export async function GET(
-  _request: Request,
+  request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const supabase = await createClient();
+    const accessToken = request.cookies.get("hrms_access_token")?.value;
 
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
+    if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
       return NextResponse.json(
         { error: "Unauthorized." },
         { status: 401 }
@@ -46,55 +48,77 @@ export async function GET(
       );
     }
 
-    const admin = await createAdminClient();
+    const result = await withCognitoTransaction(
+      accessToken,
+      async (client, actorId) => {
+        const profileResult = await client.query<{ role: string | null }>(
+          `SELECT role
+           FROM public.profiles
+           WHERE id = $1
+           LIMIT 1`,
+          [actorId]
+        );
 
-    const { data: profile, error: profileError } = await admin
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
+        const profile = profileResult.rows[0];
 
-    if (profileError || !profile) {
+        if (!profile) {
+          return { kind: "forbidden" as const };
+        }
+
+        const role = String(profile.role || "").toLowerCase();
+        const isManager = role === "hr" || role === "ceo";
+
+        const policyResult = await client.query<PolicyDocument>(
+          `SELECT
+             id,
+             status,
+             s3_key,
+             document_name,
+             document_content_type
+           FROM public.policies
+           WHERE id = $1
+           LIMIT 1`,
+          [id]
+        );
+
+        const policy = policyResult.rows[0];
+
+        if (!policy) {
+          return { kind: "not_found" as const };
+        }
+
+        if (!isManager && policy.status !== "Active") {
+          return { kind: "unavailable" as const };
+        }
+
+        return { kind: "ok" as const, policy };
+      }
+    );
+
+    if (result.kind === "forbidden") {
       return NextResponse.json(
         { error: "Unable to verify access." },
         { status: 403 }
       );
     }
 
-    const role = String(profile.role || "").toLowerCase();
-    const isManager = role === "hr" || role === "ceo";
-
-    const { data: policy, error } = await admin
-      .from("policies")
-      .select(
-        "id, status, s3_key, document_name, document_content_type"
-      )
-      .eq("id", id)
-      .maybeSingle();
-
-    if (error) {
-      console.error("[Policy Document] Lookup failed:", error);
-      return NextResponse.json(
-        { error: "Unable to retrieve policy." },
-        { status: 500 }
-      );
-    }
-
-    if (!policy) {
+    if (result.kind === "not_found") {
       return NextResponse.json(
         { error: "Policy not found." },
         { status: 404 }
       );
     }
 
-    if (!isManager && policy.status !== "Active") {
+    if (result.kind === "unavailable") {
       return NextResponse.json(
         { error: "This policy document is not available." },
         { status: 403 }
       );
     }
 
-   if (!policy.s3_key || !policy.document_name) {
+    const policy = result.policy;
+
+    if (!policy.s3_key || !policy.document_name) {
       return NextResponse.json(
         { error: "No AWS S3 document is attached to this policy." },
         { status: 404 }
@@ -111,7 +135,7 @@ export async function GET(
     const extension =
       policy.document_name.split(".").pop()?.toLowerCase() || "";
 
-    if (!["pdf", "doc", "docx"].includes(extension)) {
+    if (!Object.hasOwn(MIME_TYPES, extension)) {
       return NextResponse.json(
         { error: "Unsupported document format." },
         { status: 400 }
@@ -144,14 +168,9 @@ export async function GET(
     const responseBody = new ArrayBuffer(fileBytes.byteLength);
     new Uint8Array(responseBody).set(fileBytes);
 
-    const safeName = policy.document_name.replace(
-      /["\r\n]/g,
-      "_"
-    );
-
+    const safeName = policy.document_name.replace(/["\r\n]/g, "_");
     const encodedName = encodeURIComponent(safeName);
-    const disposition =
-      extension === "pdf" ? "inline" : "attachment";
+    const disposition = extension === "pdf" ? "inline" : "attachment";
 
     return new Response(responseBody, {
       status: 200,

@@ -1,13 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
-import {
-  createClient,
-  createAdminClient,
-} from "@/lib/supabase-server";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
 const ALLOWED_STATUSES = ["present", "absent", "half_day"] as const;
 
 type DecisionStatus = (typeof ALLOWED_STATUSES)[number];
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function indiaToday(): string {
   return new Intl.DateTimeFormat("en-CA", {
@@ -46,51 +49,33 @@ function getTimeInMinutes(value: string): number {
 function getISTDateAtMinutes(date: string, minutes: number): Date {
   const [year, month, day] = date.split("-").map(Number);
 
-  return new Date(
-    Date.UTC(year, month - 1, day, 0, minutes - 330)
-  );
+  return new Date(Date.UTC(year, month - 1, day, 0, minutes - 330));
 }
 
 export async function POST(request: NextRequest) {
   try {
-    // 1. Verify logged-in user.
-    const supabase = await createClient();
+    // 1. Verify Cognito session.
+    const accessToken = request.cookies.get("hrms_access_token")?.value;
 
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
+    if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
       return errorResponse("Unauthorized. Please log in again.", 401);
     }
 
-    const admin = await createAdminClient();
-
-    // 2. Verify HR / CEO permission.
-    const { data: profile, error: profileError } = await admin
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (profileError) {
-      console.error("HR decision profile lookup failed:", profileError);
-      return errorResponse("Unable to verify user permissions.", 500);
-    }
-
-    if (!profile || !["hr", "ceo"].includes(profile.role)) {
-      return errorResponse(
-        "Only HR and CEO can submit attendance decisions.",
-        403
-      );
-    }
-
-    // 3. Validate request.
+    // 2. Validate request body.
     let body: Record<string, unknown>;
 
     try {
-      body = await request.json();
+      const parsed = await request.json();
+
+      if (
+        !parsed ||
+        typeof parsed !== "object" ||
+        Array.isArray(parsed)
+      ) {
+        return errorResponse("Invalid request body.", 400);
+      }
+
+      body = parsed as Record<string, unknown>;
     } catch {
       return errorResponse("Invalid request body.", 400);
     }
@@ -108,11 +93,7 @@ export async function POST(request: NextRequest) {
     const reason =
       typeof body.reason === "string" ? body.reason.trim() : "";
 
-    if (
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-        employeeId
-      )
-    ) {
+    if (!UUID_REGEX.test(employeeId)) {
       return errorResponse("Invalid employee ID.");
     }
 
@@ -136,429 +117,560 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 4. Fetch employee eligibility information.
-    const { data: employee, error: employeeError } = await admin
-      .from("employees")
-      .select(
-        "id, status, joining_date, exit_date, planned_last_working_date, project_id, shift_type, retained_calendar_id, retained_shift_start_time, retained_shift_end_time, shift_type"
-      )
-      .eq("id", employeeId)
-      .maybeSingle();
-
-    if (employeeError) {
-      console.error("Employee lookup failed:", employeeError);
-      return errorResponse("Unable to verify employee.", 500);
-    }
-
-    if (!employee) {
-      return errorResponse("Employee not found.", 404);
-    }
-
-    if (!["active", "on_notice"].includes(employee.status)) {
-      return errorResponse(
-        "Attendance decisions are only allowed for active or on-notice employees."
-      );
-    }
-
-    if (
-      employee.joining_date &&
-      employee.joining_date > attendanceDate
-    ) {
-      return errorResponse(
-        "The employee had not joined on the selected attendance date."
-      );
-    }
-
-    if (
-      employee.exit_date &&
-      employee.exit_date < attendanceDate
-    ) {
-      return errorResponse(
-        "The selected attendance date is after the employee's exit date."
-      );
-    }
-
-    if (
-      employee.status === "on_notice" &&
-      employee.planned_last_working_date &&
-      attendanceDate > employee.planned_last_working_date
-    ) {
-      return errorResponse(
-        "The selected date is after the employee's planned last working date."
-      );
-    }
-
-
-    // 5. Resolve the employee's holiday calendar and shift.
-    let calendarId: string | null = null;
-    let shiftStartTime = "09:00";
-    let shiftEndTime = "18:00";
-
-    // Priority 1: Assigned project's actual calendar and timings.
-    if (employee.project_id) {
-      const { data: project, error: projectError } = await admin
-        .from("projects")
-        .select("id, calendar_id, shift_start_time, shift_end_time")
-        .eq("id", employee.project_id)
-        .maybeSingle();
-
-      if (projectError) {
-        console.error("Project calendar lookup failed:", projectError);
-        return errorResponse("Unable to verify project calendar.", 500);
-      }
-
-      if (!project) {
-        return errorResponse(
-          "The employee's assigned project could not be found. HR review is required.",
-          409
+    // 3. Perform authorization, checks, and save atomically.
+    const result = await withCognitoTransaction(
+      accessToken,
+      async (client, actorId) => {
+        const profileResult = await client.query(
+          `
+            SELECT role
+            FROM public.profiles
+            WHERE id = $1
+            LIMIT 1
+          `,
+          [actorId]
         );
-      }
 
-      if (
-        !project.calendar_id ||
-        !project.shift_start_time ||
-        !project.shift_end_time
-      ) {
-        return errorResponse(
-          "The employee's assigned project has no holiday calendar or shift timings. HR review is required.",
-          409
+        const profile = profileResult.rows[0];
+
+        if (!profile || !["hr", "ceo"].includes(profile.role)) {
+          return {
+            status: 403,
+            body: {
+              error: "Only HR and CEO can submit attendance decisions.",
+            },
+          };
+        }
+
+        // Lock the employee row to serialize HR decisions and attendance
+        // punches for this employee.
+        const employeeResult = await client.query(
+          `
+            SELECT
+              id,
+              status,
+              joining_date,
+              exit_date,
+              planned_last_working_date,
+              project_id,
+              shift_type,
+              retained_calendar_id,
+              retained_shift_start_time,
+              retained_shift_end_time
+            FROM public.employees
+            WHERE id = $1
+            LIMIT 1
+            FOR UPDATE
+          `,
+          [employeeId]
         );
-      }
 
-      calendarId = project.calendar_id;
-      shiftStartTime = project.shift_start_time;
-      shiftEndTime = project.shift_end_time;
-    }
+        const employee = employeeResult.rows[0];
 
-    // Priority 2: Retained project calendar and timings for bench employees.
-    else if (
-      employee.retained_calendar_id ||
-      employee.retained_shift_start_time ||
-      employee.retained_shift_end_time
-    ) {
-      if (
-        !employee.retained_calendar_id ||
-        !employee.retained_shift_start_time ||
-        !employee.retained_shift_end_time
-      ) {
-        return errorResponse(
-          "Retained project calendar or shift timings are incomplete. HR review is required.",
-          409
+        if (!employee) {
+          return {
+            status: 404,
+            body: { error: "Employee not found." },
+          };
+        }
+
+        if (!["active", "on_notice"].includes(employee.status)) {
+          return {
+            status: 400,
+            body: {
+              error:
+                "Attendance decisions are only allowed for active or on-notice employees.",
+            },
+          };
+        }
+
+        if (
+          employee.joining_date &&
+          String(employee.joining_date).slice(0, 10) > attendanceDate
+        ) {
+          return {
+            status: 400,
+            body: {
+              error:
+                "The employee had not joined on the selected attendance date.",
+            },
+          };
+        }
+
+        if (
+          employee.exit_date &&
+          String(employee.exit_date).slice(0, 10) < attendanceDate
+        ) {
+          return {
+            status: 400,
+            body: {
+              error:
+                "The selected attendance date is after the employee's exit date.",
+            },
+          };
+        }
+
+        if (
+          employee.status === "on_notice" &&
+          employee.planned_last_working_date &&
+          attendanceDate >
+            String(employee.planned_last_working_date).slice(0, 10)
+        ) {
+          return {
+            status: 400,
+            body: {
+              error:
+                "The selected date is after the employee's planned last working date.",
+            },
+          };
+        }
+
+        // 4. Resolve the employee's holiday calendar and shift.
+        let calendarId: string | null = null;
+        let shiftStartTime = "09:00";
+        let shiftEndTime = "18:00";
+
+        // Priority 1: Assigned project's calendar and timings.
+        if (employee.project_id) {
+          const projectResult = await client.query(
+            `
+              SELECT id, calendar_id, shift_start_time, shift_end_time
+              FROM public.projects
+              WHERE id = $1
+              LIMIT 1
+            `,
+            [employee.project_id]
+          );
+
+          const project = projectResult.rows[0];
+
+          if (!project) {
+            return {
+              status: 409,
+              body: {
+                error:
+                  "The employee's assigned project could not be found. HR review is required.",
+              },
+            };
+          }
+
+          if (
+            !project.calendar_id ||
+            !project.shift_start_time ||
+            !project.shift_end_time
+          ) {
+            return {
+              status: 409,
+              body: {
+                error:
+                  "The employee's assigned project has no holiday calendar or shift timings. HR review is required.",
+              },
+            };
+          }
+
+          calendarId = project.calendar_id;
+          shiftStartTime = String(project.shift_start_time);
+          shiftEndTime = String(project.shift_end_time);
+        }
+
+        // Priority 2: Retained calendar and timings for bench employees.
+        else if (
+          employee.retained_calendar_id ||
+          employee.retained_shift_start_time ||
+          employee.retained_shift_end_time
+        ) {
+          if (
+            !employee.retained_calendar_id ||
+            !employee.retained_shift_start_time ||
+            !employee.retained_shift_end_time
+          ) {
+            return {
+              status: 409,
+              body: {
+                error:
+                  "Retained project calendar or shift timings are incomplete. HR review is required.",
+              },
+            };
+          }
+
+          calendarId = employee.retained_calendar_id;
+          shiftStartTime = String(employee.retained_shift_start_time);
+          shiftEndTime = String(employee.retained_shift_end_time);
+        }
+
+        // Priority 3: Employee-level shift and matching India calendar.
+        else {
+          const shiftType =
+            employee.shift_type === "night" ? "night" : "general";
+
+          shiftStartTime =
+            shiftType === "night" ? "18:30" : "09:00";
+
+          shiftEndTime =
+            shiftType === "night" ? "03:30" : "18:00";
+
+          const calendarResult = await client.query(
+            `
+              SELECT id
+              FROM public.holiday_calendars
+              WHERE country_code = 'IN'
+                AND shift_type = $1
+                AND calendar_year = $2
+              LIMIT 1
+            `,
+            [shiftType, Number(attendanceDate.slice(0, 4))]
+          );
+
+          calendarId = calendarResult.rows[0]?.id ?? null;
+        }
+
+        if (!calendarId) {
+          return {
+            status: 409,
+            body: {
+              error:
+                "No applicable holiday calendar was found. HR review is required.",
+            },
+          };
+        }
+
+        // Confirm that the selected calendar exists.
+        const calendarResult = await client.query(
+          `
+            SELECT id
+            FROM public.holiday_calendars
+            WHERE id = $1
+            LIMIT 1
+          `,
+          [calendarId]
         );
-      }
 
-      calendarId = employee.retained_calendar_id;
-      shiftStartTime = employee.retained_shift_start_time;
-      shiftEndTime = employee.retained_shift_end_time;
-    }
+        if (!calendarResult.rows[0]) {
+          return {
+            status: 409,
+            body: {
+              error:
+                "The assigned holiday calendar does not exist. HR review is required.",
+            },
+          };
+        }
 
-    // Priority 3: Employee-level shift and matching India calendar.
-    else {
-      const shiftType =
-        employee.shift_type === "night" ? "night" : "general";
-
-      shiftStartTime =
-        shiftType === "night" ? "18:30" : "09:00";
-
-      shiftEndTime =
-        shiftType === "night" ? "03:30" : "18:00";
-
-      const { data: defaultCalendar, error: defaultCalendarError } =
-        await admin
-          .from("holiday_calendars")
-          .select("id")
-          .eq("country_code", "IN")
-          .eq("shift_type", shiftType)
-          .eq("calendar_year", Number(attendanceDate.slice(0, 4)))
-          .maybeSingle();
-
-      if (defaultCalendarError) {
-        console.error(
-          "Default India calendar lookup failed:",
-          defaultCalendarError
+        // 5. Check holiday and working-day rules.
+        const holidayResult = await client.query(
+          `
+            SELECT id, title, is_working_day
+            FROM public.holidays
+            WHERE calendar_id = $1
+              AND holiday_date = $2
+            LIMIT 1
+          `,
+          [calendarId, attendanceDate]
         );
-        return errorResponse(
-          "Unable to verify the default India holiday calendar.",
-          500
+
+        const holiday = holidayResult.rows[0];
+
+        if (holiday && holiday.is_working_day !== true) {
+          return {
+            status: 400,
+            body: {
+              error: `Attendance decisions are not allowed on the non-working holiday: ${holiday.title}.`,
+            },
+          };
+        }
+
+        // An explicitly working holiday overrides a weekend.
+        if (!holiday && isWeekend(attendanceDate)) {
+          return {
+            status: 400,
+            body: {
+              error: "Attendance decisions are not allowed on a weekend.",
+            },
+          };
+        }
+
+        // 6. Check approved leave covering this date.
+        const leaveResult = await client.query(
+          `
+            SELECT
+              id,
+              start_date,
+              end_date,
+              total_days,
+              is_half_day,
+              leave_duration
+            FROM public.leave_requests
+            WHERE employee_id = $1
+              AND status = 'approved'
+              AND start_date <= $2
+              AND end_date >= $2
+          `,
+          [employeeId, attendanceDate]
         );
-      }
 
-      calendarId = defaultCalendar?.id || null;
-    }
+        const approvedLeaves = leaveResult.rows;
 
-    if (!calendarId) {
-      return errorResponse(
-        "No applicable holiday calendar was found. HR review is required.",
-        409
-      );
-    }
+        if (approvedLeaves.length > 1) {
+          return {
+            status: 409,
+            body: {
+              error:
+                "Multiple approved leave requests overlap this date. Resolve the overlapping leave records before submitting an attendance decision.",
+            },
+          };
+        }
 
+        if (approvedLeaves.length === 1) {
+          const leave = approvedLeaves[0];
 
-    // Confirm that the selected calendar exists.
-    const { data: calendar, error: calendarError } = await admin
-      .from("holiday_calendars")
-      .select("id")
-      .eq("id", calendarId)
-      .maybeSingle();
+          const isSingleDay =
+            String(leave.start_date).slice(0, 10) === attendanceDate &&
+            String(leave.end_date).slice(0, 10) === attendanceDate;
 
-    if (calendarError) {
-      console.error("Holiday calendar lookup failed:", calendarError);
-      return errorResponse("Unable to verify holiday calendar.", 500);
-    }
+          const isValidSingleDayHalfLeave =
+            leave.is_half_day === true &&
+            isSingleDay &&
+            Number(leave.total_days) === 0.5 &&
+            ["first_half", "second_half"].includes(
+              leave.leave_duration ?? ""
+            );
 
-    if (!calendar) {
-      return errorResponse(
-        "The assigned holiday calendar does not exist. HR review is required.",
-        409
-      );
-    }
+          if (
+            leave.is_half_day === true &&
+            !isValidSingleDayHalfLeave
+          ) {
+            return {
+              status: 409,
+              body: {
+                error:
+                  "This half-day leave has an ambiguous multi-day or duration pattern. HR review is required before recording attendance.",
+              },
+            };
+          }
 
-    // 6. Check holiday and working-day rules.
-    const { data: holiday, error: holidayError } = await admin
-      .from("holidays")
-      .select("id, title, is_working_day")
-      .eq("calendar_id", calendarId)
-      .eq("holiday_date", attendanceDate)
-      .maybeSingle();
+          if (!isValidSingleDayHalfLeave) {
+            return {
+              status: 409,
+              body: {
+                error:
+                  "An approved full-day leave already covers this date. No attendance decision is required.",
+              },
+            };
+          }
+        }
 
-    if (holidayError) {
-      console.error("Holiday lookup failed:", holidayError);
-      return errorResponse("Unable to verify holiday.", 500);
-    }
+        // 7. Enforce the applicable 3-hour HR remark threshold.
+        const shiftStartMinutes = getTimeInMinutes(shiftStartTime);
+        let shiftEndMinutes = getTimeInMinutes(shiftEndTime);
 
-    if (holiday && holiday.is_working_day !== true) {
-      return errorResponse(
-        `Attendance decisions are not allowed on the non-working holiday: ${holiday.title}.`
-      );
-    }
+        if (shiftEndMinutes <= shiftStartMinutes) {
+          shiftEndMinutes += 1440;
+        }
 
-    // A holiday explicitly marked as working overrides a weekend.
-    if (!holiday && isWeekend(attendanceDate)) {
-      return errorResponse(
-        "Attendance decisions are not allowed on a weekend."
-      );
-    }
+        let thresholdMinutes = shiftStartMinutes + 180;
 
-    // 7. Check approved leave covering this date.
-    const { data: approvedLeaves, error: leaveError } = await admin
-      .from("leave_requests")
-      .select(
-        "id, start_date, end_date, total_days, is_half_day, leave_duration"
-      )
-      .eq("employee_id", employeeId)
-      .eq("status", "approved")
-      .lte("start_date", attendanceDate)
-      .gte("end_date", attendanceDate);
+        const approvedHalfLeave = approvedLeaves[0];
 
-    if (leaveError) {
-      console.error("Approved leave lookup failed:", leaveError);
-      return errorResponse("Unable to verify approved leave.", 500);
-    }
+        if (approvedHalfLeave?.leave_duration === "first_half") {
+          const shiftDuration = shiftEndMinutes - shiftStartMinutes;
 
-    if (approvedLeaves && approvedLeaves.length > 1) {
-      return errorResponse(
-        "Multiple approved leave requests overlap this date. Resolve the overlapping leave records before submitting an attendance decision.",
-        409
-      );
-    }
+          thresholdMinutes =
+            shiftStartMinutes + Math.floor(shiftDuration / 2) + 180;
+        }
 
-    if (approvedLeaves?.length === 1) {
-      const leave = approvedLeaves[0];
-
-      const isSingleDay =
-        leave.start_date === attendanceDate &&
-        leave.end_date === attendanceDate;
-
-      const isValidSingleDayHalfLeave =
-        leave.is_half_day === true &&
-        isSingleDay &&
-        Number(leave.total_days) === 0.5 &&
-        ["first_half", "second_half"].includes(
-          leave.leave_duration ?? ""
+        const thresholdTime = getISTDateAtMinutes(
+          attendanceDate,
+          thresholdMinutes
         );
-      if (leave.is_half_day === true && !isValidSingleDayHalfLeave) {
-        return errorResponse(
-          "This half-day leave has an ambiguous multi-day or duration pattern. HR review is required before recording attendance.",
-          409
+
+        if (Date.now() < thresholdTime.getTime()) {
+          return {
+            status: 403,
+            body: {
+              error:
+                "HR remarks become available only after the applicable 3-hour attendance threshold.",
+            },
+          };
+        }
+
+        // 8. Approved regularization must not conflict with an HR decision.
+        const regularizationResult = await client.query(
+          `
+            SELECT id
+            FROM public.attendance_regularizations
+            WHERE employee_id = $1
+              AND attendance_date = $2
+              AND status = 'approved'
+            LIMIT 1
+          `,
+          [employeeId, attendanceDate]
         );
-      }
 
-      if (!isValidSingleDayHalfLeave) {
-        return errorResponse(
-          "An approved full-day leave already covers this date. No attendance decision is required.",
-          409
+        if (regularizationResult.rows.length > 0) {
+          return {
+            status: 409,
+            body: {
+              error:
+                "An approved regularization already exists for this date. Review that record instead.",
+            },
+          };
+        }
+
+        // 9. Lock and check any existing attendance record.
+        const attendanceResult = await client.query(
+          `
+            SELECT
+              id,
+              check_in_time,
+              session_check_in_time,
+              hr_decision_by,
+              is_regularized
+            FROM public.attendance_logs
+            WHERE employee_id = $1
+              AND attendance_date = $2
+            LIMIT 1
+            FOR UPDATE
+          `,
+          [employeeId, attendanceDate]
         );
-      }
 
-      // A valid single-day half-day leave may be explicitly reviewed
-      // and decided by HR using the status submitted in this request.
-    }
+        const existing = attendanceResult.rows[0];
 
-    // 8. Enforce the applicable 3-hour HR remark threshold.
-    const shiftStartMinutes = getTimeInMinutes(shiftStartTime);
-    let shiftEndMinutes = getTimeInMinutes(shiftEndTime);
+        if (existing?.hr_decision_by) {
+          return {
+            status: 409,
+            body: {
+              error:
+                "An HR decision has already been saved for this employee and date.",
+            },
+          };
+        }
 
-    if (shiftEndMinutes <= shiftStartMinutes) {
-      shiftEndMinutes += 1440;
-    }
+        if (
+          existing?.check_in_time ||
+          existing?.session_check_in_time
+        ) {
+          return {
+            status: 409,
+            body: {
+              error:
+                "The employee has already clocked in. Review the existing attendance record instead.",
+            },
+          };
+        }
 
-    let thresholdMinutes = shiftStartMinutes + 180;
+        if (existing?.is_regularized) {
+          return {
+            status: 409,
+            body: {
+              error:
+                "This attendance record is regularized. Review the regularization before changing it.",
+            },
+          };
+        }
 
-    const approvedHalfLeave = approvedLeaves?.[0];
+        // 10. Save decision and audit information.
+        const reviewedAt = new Date().toISOString();
 
-    if (approvedHalfLeave?.leave_duration === "first_half") {
-      const shiftDuration = shiftEndMinutes - shiftStartMinutes;
+        if (existing) {
+          const updateResult = await client.query(
+            `
+              UPDATE public.attendance_logs
+              SET
+                status = $1,
+                hr_decision_by = $2,
+                hr_decision_at = $3,
+                hr_decision_reason = $4,
+                absence_marked_by = CASE WHEN $1 IN ('present', 'half_day') THEN NULL ELSE absence_marked_by END,
+                absence_marked_at = CASE WHEN $1 IN ('present', 'half_day') THEN NULL ELSE absence_marked_at END,
+                absence_reason = CASE WHEN $1 IN ('present', 'half_day') THEN NULL ELSE absence_reason END
+              WHERE id = $5
+                AND hr_decision_by IS NULL
+                AND check_in_time IS NULL
+                AND session_check_in_time IS NULL
+                AND is_regularized = false
+              RETURNING id
+            `,
+            [
+              status,
+              actorId,
+              reviewedAt,
+              reason,
+              existing.id,
+            ]
+          );
 
-      thresholdMinutes =
-        shiftStartMinutes + Math.floor(shiftDuration / 2) + 180;
-    }
+          if (updateResult.rowCount !== 1) {
+            return {
+              status: 409,
+              body: {
+                error:
+                  "The attendance record changed while saving. Refresh and check the record.",
+              },
+            };
+          }
+        } else {
+          const insertResult = await client.query(
+            `
+              INSERT INTO public.attendance_logs (
+                employee_id,
+                attendance_date,
+                status,
+                hr_decision_by,
+                hr_decision_at,
+                hr_decision_reason
+              )
+              VALUES ($1, $2, $3, $4, $5, $6)
+              ON CONFLICT (employee_id, attendance_date) DO NOTHING
+              RETURNING id
+            `,
+            [
+              employeeId,
+              attendanceDate,
+              status,
+              actorId,
+              reviewedAt,
+              reason,
+            ]
+          );
 
-    const thresholdTime = getISTDateAtMinutes(
-      attendanceDate,
-      thresholdMinutes
-    );
+          if (insertResult.rowCount !== 1) {
+            return {
+              status: 409,
+              body: {
+                error:
+                  "An attendance record was created simultaneously. Refresh and check the record.",
+              },
+            };
+          }
+        }
 
-    if (Date.now() < thresholdTime.getTime()) {
-      return errorResponse(
-        "HR remarks become available only after the applicable 3-hour attendance threshold.",
-        403
-      );
-    }
-
-    // 9. Approved regularization must not conflict with an HR decision.
-    const { data: approvedRegularizations, error: regularizationError } =
-      await admin
-        .from("attendance_regularizations")
-        .select("id")
-        .eq("employee_id", employeeId)
-        .eq("attendance_date", attendanceDate)
-        .eq("status", "approved")
-        .limit(1);
-
-    if (regularizationError) {
-      console.error("Regularization lookup failed:", regularizationError);
-      return errorResponse(
-        "Unable to check attendance regularization.",
-        500
-      );
-    }
-
-    if (approvedRegularizations?.length) {
-      return errorResponse(
-        "An approved regularization already exists for this date. Review that record instead.",
-        409
-      );
-    }
-
-    // 10. Check existing attendance.
-    const { data: existing, error: attendanceError } = await admin
-      .from("attendance_logs")
-      .select(
-        "id, check_in_time, session_check_in_time, hr_decision_by, is_regularized"
-      )
-      .eq("employee_id", employeeId)
-      .eq("attendance_date", attendanceDate)
-      .maybeSingle();
-
-    if (attendanceError) {
-      console.error("Attendance lookup failed:", attendanceError);
-      return errorResponse(
-        "Unable to check the attendance record.",
-        500
-      );
-    }
-
-    if (existing?.hr_decision_by) {
-      return errorResponse(
-        "An HR decision has already been saved for this employee and date.",
-        409
-      );
-    }
-
-    if (existing?.check_in_time || existing?.session_check_in_time) {
-      return errorResponse(
-        "The employee has already clocked in. Review the existing attendance record instead.",
-        409
-      );
-    }
-
-    if (existing?.is_regularized) {
-      return errorResponse(
-        "This attendance record is regularized. Review the regularization before changing it.",
-        409
-      );
-    }
-
-    // 11. Save decision and audit information.
-    const decision = {
-      status,
-      hr_decision_by: user.id,
-      hr_decision_at: new Date().toISOString(),
-      hr_decision_reason: reason,
-    };
-
-    if (existing) {
-      const { data: updated, error: updateError } = await admin
-        .from("attendance_logs")
-        .update(decision)
-        .eq("id", existing.id)
-        .is("hr_decision_by", null)
-        .is("check_in_time", null)
-        .is("session_check_in_time", null)
-        .eq("is_regularized", false)
-        .select("id")
-        .maybeSingle();
-
-      if (updateError) {
-        console.error("HR decision update failed:", updateError);
-        return errorResponse(
-          "Unable to save the HR decision.",
-          500
-        );
-      }
-
-      if (!updated) {
-        return errorResponse(
-          "The attendance record changed while saving. Refresh and check the record.",
-          409
-        );
-      }
-    } else {
-      const { error: insertError } = await admin
-        .from("attendance_logs")
-        .insert({
-          employee_id: employeeId,
-          attendance_date: attendanceDate,
-          ...decision,
-        });
-
-      if (insertError) {
-        if (insertError.code === "23505") {
-          return errorResponse(
-            "An attendance record was created simultaneously. Refresh and check the record.",
-            409
+        if (status === "present" || status === "half_day") {
+          await client.query(
+            `SELECT public.restore_leave_for_attendance_date($1::uuid, $2::date)`,
+            [employeeId, attendanceDate]
           );
         }
 
-        console.error("HR decision insert failed:", insertError);
-        return errorResponse(
-          "Unable to save the HR decision.",
-          500
-        );
+        return {
+          status: 200,
+          body: {
+            success: true,
+            message: "HR attendance decision saved successfully.",
+            decision: {
+              employeeId,
+              attendanceDate,
+              status,
+              reason,
+              reviewedBy: actorId,
+              reviewedAt,
+            },
+          },
+        };
       }
-    }
+    );
 
-    return NextResponse.json({
-      success: true,
-      message: "HR attendance decision saved successfully.",
-      decision: {
-        employeeId,
-        attendanceDate,
-        status,
-        reason,
-        reviewedBy: user.id,
-        reviewedAt: new Date().toISOString(),
-      },
+    return NextResponse.json(result.body, {
+      status: result.status,
     });
   } catch (error) {
     console.error("HR attendance decision API error:", error);

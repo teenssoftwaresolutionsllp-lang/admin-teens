@@ -1,142 +1,199 @@
-import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { refreshCognitoSession } from "@/lib/cognito-client";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 
 export async function proxy(request: NextRequest) {
-  let supabaseResponse = NextResponse.next({
-    request,
-  });
-
   const path = request.nextUrl.pathname;
+
   const isDashboardPath = path.startsWith("/dashboard");
   const isPortalPath = path.startsWith("/portal");
   const isWorkspacePath = path.startsWith("/workspace");
   const isLoginPath = path === "/login";
   const isChangePasswordPath = path === "/change-password";
   const isApiPath = path.startsWith("/api/");
+
   const isChangePasswordApi = path === "/api/auth/change-password";
   const isLoginApi = path === "/api/auth/login";
   const isLogoutApi = path === "/api/auth/logout";
+  const isRefreshApi = path === "/api/auth/refresh";
+
   const isProtectedAppPath =
     isDashboardPath || isPortalPath || isWorkspacePath;
 
-  const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-    {
-      cookies: {
-        getAll() {
-          return request.cookies.getAll();
-        },
-        setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value }) =>
-            request.cookies.set(name, value)
-          );
+  const isProtectedRequest =
+    isProtectedAppPath ||
+    isChangePasswordPath ||
+    (isApiPath &&
+      !isChangePasswordApi &&
+      !isLoginApi &&
+      !isLogoutApi &&
+      !isRefreshApi);
 
-          supabaseResponse = NextResponse.next({
-            request,
-          });
+  let accessToken = request.cookies.get("hrms_access_token")?.value;
+  let refreshedAccessToken: string | null = null;
+  let refreshedAccessTokenMaxAge = 3600;
+  let clearSessionCookies = false;
+  let refreshUnavailable = false;
 
-          cookiesToSet.forEach(({ name, value, options }) =>
-            supabaseResponse.cookies.set(name, value, options)
-          );
-        },
-      },
+  let claims = accessToken
+    ? await verifyCognitoAccessToken(accessToken)
+    : null;
+
+  // Do not refresh inside the refresh endpoint itself.
+  if (!claims && !isRefreshApi) {
+    const refreshToken = request.cookies.get("hrms_refresh_token")?.value;
+    const username = request.cookies.get("hrms_cognito_username")?.value;
+
+    if (refreshToken && username) {
+      try {
+        const result = await refreshCognitoSession(refreshToken, username);
+        const newAccessToken = result.AuthenticationResult?.AccessToken;
+
+        if (
+          newAccessToken &&
+          (await verifyCognitoAccessToken(newAccessToken))
+        ) {
+          accessToken = newAccessToken;
+          refreshedAccessToken = newAccessToken;
+          refreshedAccessTokenMaxAge =
+            result.AuthenticationResult?.ExpiresIn ?? 3600;
+          claims = await verifyCognitoAccessToken(newAccessToken);
+
+          // Forward the renewed token to the route/page being processed.
+          request.cookies.set("hrms_access_token", newAccessToken);
+        } else {
+          clearSessionCookies = true;
+        }
+      } catch (error) {
+        const errorName = error instanceof Error ? error.name : "";
+
+        if (
+          errorName === "NotAuthorizedException" ||
+          errorName === "RefreshTokenReuseException" ||
+          errorName === "InvalidParameterException"
+        ) {
+          clearSessionCookies = true;
+        } else {
+          refreshUnavailable = true;
+          console.error("COGNITO PROXY REFRESH ERROR:", errorName);
+        }
+      }
+    } else if (accessToken || refreshToken || username) {
+      clearSessionCookies = true;
     }
-  );
-
-  const {
-    data: { user },
-    error,
-  } = await supabase.auth.getUser();
-
-  if (error) {
-    console.error("SUPABASE PROXY AUTH ERROR:", {
-      message: error.message,
-      status: error.status,
-      name: error.name,
-      path,
-    });
   }
 
-  const isTemporaryAuthFailure =
-    error?.name === "AuthRetryableFetchError" ||
-    error?.status === 0 ||
-    error?.name === "AbortError";
+  const applySessionCookies = (response: NextResponse) => {
+    if (refreshedAccessToken) {
+      response.cookies.set("hrms_access_token", refreshedAccessToken, {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production" && process.env.HRMS_ALLOW_INSECURE_TEST_COOKIES !== "true",
+        sameSite: "lax",
+        path: "/",
+        maxAge: refreshedAccessTokenMaxAge,
+      });
+    }
 
-  if (!user && isTemporaryAuthFailure && isApiPath) {
-    return NextResponse.json(
-      {
-        success: false,
-        error: "Authentication service temporarily unavailable.",
-      },
-      {
-        status: 503,
-        headers: { "Retry-After": "5" },
-      }
-    );
-  }
+    if (clearSessionCookies) {
+      response.cookies.set("hrms_access_token", "", {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production" && process.env.HRMS_ALLOW_INSECURE_TEST_COOKIES !== "true",
+        sameSite: "lax",
+        path: "/",
+        maxAge: 0,
+      });
+      response.cookies.set("hrms_refresh_token", "", {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production" && process.env.HRMS_ALLOW_INSECURE_TEST_COOKIES !== "true",
+        sameSite: "lax",
+        path: "/",
+        maxAge: 0,
+      });
+      response.cookies.set("hrms_cognito_username", "", {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production" && process.env.HRMS_ALLOW_INSECURE_TEST_COOKIES !== "true",
+        sameSite: "lax",
+        path: "/",
+        maxAge: 0,
+      });
+    }
 
-  if (
-    !user &&
-    isTemporaryAuthFailure &&
-    (isProtectedAppPath || isChangePasswordPath)
-  ) {
-    return new NextResponse(
-      "Authentication service is temporarily unavailable. Please try again.",
-      {
-        status: 503,
-        headers: {
-          "Retry-After": "5",
-          "Content-Type": "text/plain",
+    return response;
+  };
+
+  if (refreshUnavailable && isProtectedRequest) {
+    return applySessionCookies(
+      NextResponse.json(
+        {
+          error:
+            "Unable to verify your session right now. Please try again.",
         },
-      }
+        { status: 503 },
+      ),
     );
   }
 
-  if (!user && (isProtectedAppPath || isChangePasswordPath)) {
+  let profile: {
+    id: string;
+    role: string | null;
+    must_change_password: boolean | null;
+  } | null = null;
+
+  if (claims && accessToken) {
+    try {
+      profile = await withCognitoTransaction(
+        accessToken,
+        async (client, actorId) => {
+          const result = await client.query(
+            `SELECT id, role, must_change_password
+             FROM public.profiles
+             WHERE id = $1
+             LIMIT 1`,
+            [actorId],
+          );
+
+          return result.rows[0] ?? null;
+        },
+      );
+    } catch (error) {
+      console.error("COGNITO PROXY AUTH ERROR:", {
+        message:
+          error instanceof Error ? error.message : "Unknown error",
+        path,
+      });
+
+      if (isProtectedRequest) {
+        return applySessionCookies(
+          NextResponse.json(
+            {
+              error:
+                "Unable to verify your account security status. Please try again.",
+            },
+            { status: 503 },
+          ),
+        );
+      }
+    }
+  }
+
+  const isAuthenticated = profile !== null;
+
+  if (!isAuthenticated && (isProtectedAppPath || isChangePasswordPath)) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
     url.search = "";
     url.searchParams.set("next", path);
-    return NextResponse.redirect(url);
+    return applySessionCookies(NextResponse.redirect(url));
   }
 
-  if (user) {
-    const { data: profile, error: profileError } = await supabase
-      .from("profiles")
-      .select("role, must_change_password")
-      .eq("id", user.id)
-      .maybeSingle();
+  if (isAuthenticated && profile) {
+    // Authorization comes only from the RDS profile.
+    const role = profile.role || "employee";
 
-    if (profileError) {
-      console.error("SUPABASE PROXY PROFILE ERROR:", {
-        message: profileError.message,
-        path,
-        userId: user.id,
-      });
-
-      if (
-        isProtectedAppPath ||
-        isChangePasswordPath ||
-        (isApiPath &&
-          !isChangePasswordApi &&
-          !isLoginApi &&
-          !isLogoutApi)
-      ) {
-        return NextResponse.json(
-          {
-            error:
-              "Unable to verify your account security status. Please try again.",
-          },
-          { status: 503 }
-        );
-      }
-    }
-
-    const role =
-      profile?.role || user.user_metadata?.role || "employee";
     const mustChangePassword =
-      role === "employee" && profile?.must_change_password === true;
+      role === "employee" &&
+      profile.must_change_password === true;
 
     if (mustChangePassword) {
       if (
@@ -145,14 +202,16 @@ export async function proxy(request: NextRequest) {
         !isLoginApi &&
         !isLogoutApi
       ) {
-        return NextResponse.json(
-          {
-            error:
-              "You must change your initial password before accessing HRMS.",
-            mustChangePassword: true,
-            redirectTo: "/change-password",
-          },
-          { status: 403 }
+        return applySessionCookies(
+          NextResponse.json(
+            {
+              error:
+                "You must change your initial password before accessing HRMS.",
+              mustChangePassword: true,
+              redirectTo: "/change-password",
+            },
+            { status: 403 },
+          ),
         );
       }
 
@@ -160,7 +219,7 @@ export async function proxy(request: NextRequest) {
         const url = request.nextUrl.clone();
         url.pathname = "/change-password";
         url.search = "";
-        return NextResponse.redirect(url);
+        return applySessionCookies(NextResponse.redirect(url));
       }
     }
 
@@ -174,11 +233,17 @@ export async function proxy(request: NextRequest) {
       const url = request.nextUrl.clone();
       url.pathname = destination;
       url.search = "";
-      return NextResponse.redirect(url);
+      return applySessionCookies(NextResponse.redirect(url));
     }
   }
 
-  return supabaseResponse;
+  return applySessionCookies(
+    NextResponse.next({
+      request: {
+        headers: request.headers,
+      },
+    }),
+  );
 }
 
 export const config = {

@@ -97,7 +97,7 @@ export default function EmployeeEventsPage() {
         setLoading(true);
         setError("");
 
-        const response = await fetch("/api/event", {
+        const response = await fetch("/api/company-events", {
           method: "GET",
           cache: "no-store",
           credentials: "same-origin",

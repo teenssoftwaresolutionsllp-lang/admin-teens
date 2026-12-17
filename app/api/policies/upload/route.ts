@@ -1,10 +1,9 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
+
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 import { uploadToS3 } from "@/lib/s3";
-import {
-  createAdminClient,
-  createClient,
-} from "@/lib/supabase-server";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -17,45 +16,6 @@ const MIME_TYPES: Record<string, string> = {
   docx:
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 };
-
-async function authorizePolicyManager() {
-  const supabase = await createClient();
-
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
-
-  if (authError || !user) {
-    return { error: "Unauthorized.", status: 401 };
-  }
-
-  const admin = await createAdminClient();
-
-  const { data: profile, error } = await admin
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  if (error || !profile) {
-    return {
-      error: "Unable to verify permissions.",
-      status: 403,
-    };
-  }
-
-  const role = String(profile.role || "").toLowerCase();
-
-  if (role !== "hr" && role !== "ceo") {
-    return {
-      error: "Only HR and CEO can upload policy documents.",
-      status: 403,
-    };
-  }
-
-  return { user };
-}
 
 function detectDocumentType(
   buffer: Buffer,
@@ -93,99 +53,129 @@ function detectDocumentType(
   return false;
 }
 
-async function uploadPolicyDocumentToS3(
-  buffer: Buffer,
-  key: string,
-  mimeType: string
-): Promise<{ key: string }> {
-  return uploadToS3({
-    key,
-    body: buffer,
-    contentType: mimeType,
-    contentLength: buffer.length,
-  });
-}
-
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
   try {
-    const auth = await authorizePolicyManager();
+    const accessToken =
+      request.cookies.get("hrms_access_token")?.value;
 
-    if ("error" in auth) {
+    if (
+      !accessToken ||
+      !(await verifyCognitoAccessToken(accessToken))
+    ) {
       return NextResponse.json(
-        { error: auth.error },
-        { status: auth.status }
+        { error: "Unauthorized." },
+        { status: 401 }
       );
     }
 
-    const formData = await request.formData();
-    const file = formData.get("file");
+    return await withCognitoTransaction(
+      accessToken,
+      async (client, actorId) => {
+        const profileResult = await client.query<{
+          role: string | null;
+        }>(
+          `SELECT role
+           FROM public.profiles
+           WHERE id = $1
+           LIMIT 1`,
+          [actorId]
+        );
 
-    if (!(file instanceof File)) {
-      return NextResponse.json(
-        { error: "Please select a document." },
-        { status: 400 }
-      );
-    }
+        if (!profileResult.rows[0]) {
+          return NextResponse.json(
+            { error: "Unable to verify permissions." },
+            { status: 403 }
+          );
+        }
 
-    if (file.size === 0) {
-      return NextResponse.json(
-        { error: "The selected file is empty." },
-        { status: 400 }
-      );
-    }
+        const role = String(
+          profileResult.rows[0].role || ""
+        ).toLowerCase();
 
-    if (file.size > MAX_FILE_SIZE) {
-      return NextResponse.json(
-        { error: "Maximum document size is 10 MB." },
-        { status: 400 }
-      );
-    }
+        if (role !== "hr" && role !== "ceo") {
+          return NextResponse.json(
+            {
+              error: "Only HR and CEO can upload policy documents.",
+            },
+            { status: 403 }
+          );
+        }
 
-    const originalName = file.name
-      .normalize("NFKC")
-      .replace(/[\r\n"]/g, "_")
-      .slice(0, 255);
+        const formData = await request.formData();
+        const file = formData.get("file");
 
-    const extension =
-      originalName.split(".").pop()?.toLowerCase() || "";
+        if (!(file instanceof File)) {
+          return NextResponse.json(
+            { error: "Please select a document." },
+            { status: 400 }
+          );
+        }
 
-    if (!["pdf", "doc", "docx"].includes(extension)) {
-      return NextResponse.json(
-        { error: "Only PDF, DOC and DOCX files are allowed." },
-        { status: 400 }
-      );
-    }
+        if (file.size === 0) {
+          return NextResponse.json(
+            { error: "The selected file is empty." },
+            { status: 400 }
+          );
+        }
 
-    const expectedMime = MIME_TYPES[extension];
+        if (file.size > MAX_FILE_SIZE) {
+          return NextResponse.json(
+            { error: "Maximum document size is 10 MB." },
+            { status: 400 }
+          );
+        }
 
-    const buffer = Buffer.from(await file.arrayBuffer());
+        const originalName = file.name
+          .normalize("NFKC")
+          .replace(/[\r\n"]/g, "_")
+          .slice(0, 255);
 
-    if (!detectDocumentType(buffer, extension)) {
-      return NextResponse.json(
-        { error: "The file content does not match its extension." },
-        { status: 400 }
-      );
-    }
+        const extension =
+          originalName.split(".").pop()?.toLowerCase() || "";
 
-    const s3Key =
-      `policies/${auth.user.id}/${randomUUID()}.${extension}`;
+        if (!["pdf", "doc", "docx"].includes(extension)) {
+          return NextResponse.json(
+            {
+              error: "Only PDF, DOC and DOCX files are allowed.",
+            },
+            { status: 400 }
+          );
+        }
 
-    const uploaded = await uploadPolicyDocumentToS3(
-      buffer,
-      s3Key,
-      expectedMime
-    );
+        const expectedMime = MIME_TYPES[extension];
+        const buffer = Buffer.from(await file.arrayBuffer());
 
-    return NextResponse.json(
-      {
-        document: {
-          s3_key: uploaded.key,
-          document_name: originalName,
-          document_content_type: expectedMime,
-          document_url: null,
-        },
-      },
-      { status: 201 }
+        if (!detectDocumentType(buffer, extension)) {
+          return NextResponse.json(
+            {
+              error: "The file content does not match its extension.",
+            },
+            { status: 400 }
+          );
+        }
+
+        const s3Key =
+          `policies/${actorId}/${randomUUID()}.${extension}`;
+
+        const uploaded = await uploadToS3({
+          key: s3Key,
+          body: buffer,
+          contentType: expectedMime,
+          contentLength: buffer.length,
+        });
+
+        return NextResponse.json(
+          {
+            document: {
+              s3_key: uploaded.key,
+              document_name: originalName,
+              document_content_type: expectedMime,
+              document_url: null,
+            },
+          },
+          { status: 201 }
+        );
+      }
     );
   } catch (error) {
     console.error("[Policy Upload] Failed:", error);

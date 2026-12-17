@@ -40,6 +40,7 @@ type AttendanceLogWithMode = AttendanceLog & {
 
 interface ClockInWidgetProps {
   employeeId: string;
+  attendanceTimezone?: string;
   isApprovedLeave?: boolean;
   initialLog: AttendanceLog | null;
   project?: Project;
@@ -52,6 +53,7 @@ interface ClockInWidgetProps {
 
 export default function ClockInWidget({
   employeeId,
+  attendanceTimezone = "Asia/Kolkata",
   initialLog,
   project,
   compact = false,
@@ -63,13 +65,17 @@ export default function ClockInWidget({
 }: ClockInWidgetProps) {
 
     const getTodayString = () => {
-    const now = new Date();
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: attendanceTimezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date());
 
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, "0");
-    const day = String(now.getDate()).padStart(2, "0");
+    const part = (type: string) =>
+      parts.find((item) => item.type === type)?.value ?? "";
 
-    return `${year}-${month}-${day}`;
+    return `${part("year")}-${part("month")}-${part("day")}`;
   };
 
   const todayString = getTodayString();

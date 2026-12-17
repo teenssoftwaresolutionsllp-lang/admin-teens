@@ -1,12 +1,19 @@
-import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase-server";
-import { DataStore } from "@/lib/data-store";
+import { NextRequest, NextResponse } from "next/server";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
 
-export async function POST(request: Request) {
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
+export async function POST(request: NextRequest) {
   try {
-    const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const accessToken = request.cookies.get("hrms_access_token")?.value;
+
+    if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
+      return NextResponse.json(
+        { error: "Unauthorized" },
+        { status: 401 }
+      );
+    }
 
     return NextResponse.json(
       { error: "Project creation is disabled for this role" },
@@ -14,7 +21,12 @@ export async function POST(request: Request) {
     );
   } catch (error: unknown) {
     console.error("Project creation error:", error);
-    const message = error instanceof Error ? error.message : "Failed to create project";
+
+    const message =
+      error instanceof Error
+        ? error.message
+        : "Failed to create project";
+
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

@@ -1,5 +1,6 @@
-import { createClient,createAdminClient } from "@/lib/supabase-server";
-import { DataStore } from "@/lib/data-store";
+import { cookies } from "next/headers";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 import ClockInWidget from "@/components/portal/ClockInWidget";
 import Link from "next/link";
 import Image from "next/image";
@@ -21,17 +22,54 @@ import { redirect } from "next/navigation";
 export const dynamic = "force-dynamic";
 
 export default async function EmployeePortalPage() {
-  const supabase = await createClient();
+  const cookieStore = await cookies();
+  const accessToken = cookieStore.get("hrms_access_token")?.value;
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
+  if (!accessToken) {
     redirect("/login");
   }
 
-  const employee = await DataStore.getEmployeeByUserId(user.id);
+  const claims = await verifyCognitoAccessToken(accessToken);
+
+  if (!claims) {
+    redirect("/login");
+  }
+
+  const employee = await withCognitoTransaction(
+    accessToken,
+    async (client, actorId) => {
+      const result = await client.query(
+        `SELECT
+           e.*,
+           jsonb_build_object(
+             'id', d.id,
+             'name', d.name
+           ) AS department,
+           CASE
+             WHEN p.id IS NULL THEN NULL
+             ELSE jsonb_build_object(
+               'id', p.id,
+               'name', p.name,
+               'client_country', p.client_country,
+               'timezone', p.timezone,
+               'calendar_id', p.calendar_id,
+               'shift_start_time', p.shift_start_time,
+               'shift_end_time', p.shift_end_time,
+               'grace_period_minutes', p.grace_period_minutes,
+               'half_day_cutoff_minutes', p.half_day_cutoff_minutes
+             )
+           END AS project
+         FROM public.employees e
+         LEFT JOIN public.departments d ON d.id = e.department_id
+         LEFT JOIN public.projects p ON p.id = e.project_id
+         WHERE e.user_id = $1
+         LIMIT 1`,
+        [actorId]
+      );
+
+      return result.rows[0] ?? null;
+    }
+  );
 
   if (!employee) {
     return (
@@ -53,11 +91,11 @@ export default async function EmployeePortalPage() {
 // UPCOMING COMPANY EVENTS
 // --------------------------------------------------
 
-const admin = await createAdminClient();
 const eventsNow = new Date().toISOString();
 
 type CompanyEventMedia = {
   id: string;
+  event_id: string;
   image_url: string;
   alt_text?: string | null;
   sort_order?: number;
@@ -73,93 +111,419 @@ type CompanyEvent = {
   media: CompanyEventMedia[];
 };
 
-const { data: eventRows, error: eventsError } = await admin
-  .from("company_events")
-  .select(`
-    id,
-    title,
-    description,
-    event_date,
-    end_date,
-    location
-  `)
-  .eq("event_type", "event")
-  .eq("status", "published")
-  .not("event_date", "is", null)
-  .gte("event_date", eventsNow)
-  .or(`expires_at.is.null,expires_at.gt.${eventsNow}`)
-  .order("event_date", { ascending: true });
-
-if (eventsError) {
-  console.error("Unable to load upcoming company events:", eventsError.message);
-}
-
-const upcomingEventIds = (eventRows ?? []).map((event) => event.id);
-
-let eventMedia: CompanyEventMedia[] = [];
-
-
-if (upcomingEventIds.length > 0) {
-  const { data: mediaRows, error: mediaError } = await admin
-    .from("company_event_media")
-    .select("id, event_id, image_url, s3_key, alt_text, sort_order")
-    .in("event_id", upcomingEventIds)
-    .order("sort_order", { ascending: true });
-
-  if (mediaError) {
-    console.error("Unable to load event photos:", mediaError.message);
-  } else {
-    eventMedia = (mediaRows ?? []).map((photo) => ({
-      ...photo,
-      image_url: photo.s3_key
-        ? `/api/company-events/media/${photo.id}`
-        : photo.image_url,
-    })) as (CompanyEventMedia & {
-      event_id: string;
-      s3_key: string | null;
-    })[];
-  }
-}
-
-const upcomingEvents: CompanyEvent[] = (eventRows ?? []).map((event) => ({
-  ...event,
-  media: eventMedia.filter((photo) => {
-    return (
-      (photo as CompanyEventMedia & { event_id: string }).event_id ===
-      event.id
+const eventData = await withCognitoTransaction(
+  accessToken,
+  async (client) => {
+    const eventsResult = await client.query(
+      `SELECT id, title, description, event_date, end_date, location
+       FROM public.company_events
+       WHERE event_type = 'event'
+         AND status = 'published'
+         AND event_date IS NOT NULL
+         AND event_date >= $1
+         AND (expires_at IS NULL OR expires_at > $1)
+       ORDER BY event_date ASC`,
+      [eventsNow]
     );
-  }),
+
+    const eventIds = eventsResult.rows.map((event) => event.id);
+    let mediaRows: CompanyEventMedia[] = [];
+
+    if (eventIds.length > 0) {
+      const mediaResult = await client.query(
+        `SELECT id, event_id, image_url, alt_text, sort_order
+         FROM public.company_event_media
+         WHERE event_id = ANY($1::uuid[])
+         ORDER BY sort_order ASC`,
+        [eventIds]
+      );
+      mediaRows = mediaResult.rows;
+    }
+
+    return { events: eventsResult.rows, media: mediaRows };
+  }
+);
+
+const upcomingEvents: CompanyEvent[] = eventData.events.map((event) => ({
+  ...event,
+  media: eventData.media.filter((photo) => photo.event_id === event.id),
 }));
 
-  const todayAttendance = employeeId
-    ? await DataStore.getTodayAttendance(employeeId)
-    : null;
+  const now = new Date();
 
-  const attendanceLogs = employeeId
-    ? await DataStore.getAttendanceLogs(employeeId)
-    : [];
+  const effectiveShift = (() => {
+    if (employee.project_id) {
+      if (!employee.project) {
+        throw new Error(
+          "Employee has a project assignment, but the project could not be found."
+        );
+      }
 
-  const leaveRequests = employeeId
-    ? await DataStore.getLeaveRequests(employeeId)
-    : [];
+      return {
+        startTime: employee.project.shift_start_time,
+        endTime: employee.project.shift_end_time,
+        timezone: employee.project.timezone || "Asia/Kolkata",
+      };
+    }
 
-  const leaveBalances = employeeId
-    ? await DataStore.getLeaveBalances(employeeId)
-    : [];
+    if (
+      employee.retained_shift_start_time &&
+      employee.retained_shift_end_time
+    ) {
+      return {
+        startTime: employee.retained_shift_start_time,
+        endTime: employee.retained_shift_end_time,
+        timezone: "Asia/Kolkata",
+      };
+    }
 
-  const payslips = employeeId
-    ? await DataStore.getPayslips(employeeId)
-    : [];
+    if (employee.shift_type === "night") {
+      return {
+        startTime: "18:30",
+        endTime: "03:30",
+        timezone: "Asia/Kolkata",
+      };
+    }
 
+    return {
+      startTime: "09:00",
+      endTime: "18:00",
+      timezone: "Asia/Kolkata",
+    };
+  })();
+
+  const localParts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: effectiveShift.timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+
+  const localPart = (type: string) =>
+    localParts.find((part) => part.type === type)?.value ?? "";
+
+  const localDateKey =
+    `${localPart("year")}-${localPart("month")}-${localPart("day")}`;
+
+  const currentYear = Number(localPart("year"));
+  const currentMonthKey = localDateKey.slice(0, 7);
+
+  // --------------------------------------------------
+  // TIMESHEET REMINDER FROM REPORTING MANAGER
+  // --------------------------------------------------
+
+  // Calculate Monday of the current week in the employee's shift timezone.
+  const weekDate = new Date(`${localDateKey}T00:00:00.000Z`);
+  const daysSinceMonday = (weekDate.getUTCDay() + 6) % 7;
+  weekDate.setUTCDate(weekDate.getUTCDate() - daysSinceMonday);
+  const currentWeekStart = weekDate.toISOString().slice(0, 10);
+
+  const timesheetReminderData = await withCognitoTransaction(
+    accessToken,
+    async (client, actorId) => {
+      const reminderResult = await client.query(
+        `SELECT id, title, message, type, created_at
+         FROM public.notifications
+         WHERE recipient_user_id = $1
+           AND type = 'timesheet_not_submitted'
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [actorId]
+      );
+
+      const timesheetResult = await client.query(
+        `SELECT id, status
+         FROM public.employee_timesheets
+         WHERE employee_id = $1
+           AND week_start_date = $2::date
+         LIMIT 1`,
+        [employeeId, currentWeekStart]
+      );
+
+      return {
+        reminder: reminderResult.rows[0] ?? null,
+        timesheet: timesheetResult.rows[0] ?? null,
+      };
+    }
+  );
+
+  const isTimesheetSubmitted =
+    String(timesheetReminderData.timesheet?.status ?? "").toLowerCase() ===
+    "submitted";
+
+  const showTimesheetReminder =
+    Boolean(timesheetReminderData.reminder) && !isTimesheetSubmitted;
+
+  const monthStart = new Date(
+    `${currentMonthKey}-01T00:00:00.000Z`
+  );
+
+  const nextMonthDate = new Date(monthStart);
+  nextMonthDate.setUTCMonth(nextMonthDate.getUTCMonth() + 1);
+  const nextMonthStart = nextMonthDate;
+
+  const localMinutes =
+    Number(localPart("hour")) * 60 + Number(localPart("minute"));
+
+  const shiftStartMinutes =
+    Number(String(effectiveShift.startTime).slice(0, 2)) * 60 +
+    Number(String(effectiveShift.startTime).slice(3, 5));
+
+  const shiftEndMinutes =
+    Number(String(effectiveShift.endTime).slice(0, 2)) * 60 +
+    Number(String(effectiveShift.endTime).slice(3, 5));
+
+  const isOvernightShift = shiftEndMinutes <= shiftStartMinutes;
+
+  const previousDate = new Date(`${localDateKey}T00:00:00.000Z`);
+  previousDate.setUTCDate(previousDate.getUTCDate() - 1);
+
+  const previousDateKey = previousDate.toISOString().slice(0, 10);
+
+  const attendanceDate =
+    isOvernightShift && localMinutes < shiftEndMinutes
+      ? previousDateKey
+      : localDateKey;
+
+  const previousAttendanceDate = (() => {
+    const date = new Date(`${attendanceDate}T00:00:00.000Z`);
+    date.setUTCDate(date.getUTCDate() - 1);
+    return date.toISOString().slice(0, 10);
+  })();
+
+  const dashboardData = await withCognitoTransaction(
+    accessToken,
+    async (client) => {
+      const [
+        todayResult,
+        attendanceResult,
+        leaveResult,
+        leaveTypeResult,
+        payslipResult,
+      ] = await Promise.all([
+        client.query(
+          `SELECT *
+           FROM public.attendance_logs
+           WHERE employee_id = $1
+             AND attendance_date IN ($2::date, $3::date)
+           ORDER BY attendance_date DESC`,
+          [employeeId, attendanceDate, previousAttendanceDate]
+        ),
+        client.query(
+          `SELECT *
+           FROM public.attendance_logs
+           WHERE employee_id = $1
+             AND attendance_date >= $2::date
+             AND attendance_date < $3::date
+           ORDER BY attendance_date DESC`,
+          [
+            employeeId,
+            monthStart.toISOString().slice(0, 10),
+            nextMonthStart.toISOString().slice(0, 10),
+          ]
+        ),
+        client.query(
+          `SELECT *
+           FROM public.leave_requests
+           WHERE employee_id = $1
+           ORDER BY created_at DESC`,
+          [employeeId]
+        ),
+        client.query(
+          `SELECT *
+           FROM public.leave_types
+           WHERE is_active = true
+             AND code IN ('CL', 'SL', 'EL', 'ML', 'PL')
+           ORDER BY code`
+        ),
+        client.query(
+          `SELECT *
+           FROM public.payslips
+           WHERE employee_id = $1
+           ORDER BY payroll_year DESC, payroll_month DESC`,
+          [employeeId]
+        ),
+      ]);
+
+      const todayLog = todayResult.rows.find(
+        (item) => String(item.attendance_date).slice(0, 10) === attendanceDate
+      );
+
+      const previousActiveLog = todayResult.rows.find(
+        (item) =>
+          String(item.attendance_date).slice(0, 10) === previousAttendanceDate &&
+          item.check_in_time &&
+          !item.check_out_time
+      );
+
+      return {
+        todayAttendance: todayLog ?? previousActiveLog ?? null,
+        attendanceLogs: attendanceResult.rows,
+        leaveRequests: leaveResult.rows,
+        leaveTypes: leaveTypeResult.rows,
+        payslips: payslipResult.rows,
+      };
+    }
+  );
+
+  const todayAttendance = dashboardData.todayAttendance;
+  const attendanceLogs = dashboardData.attendanceLogs;
+  const leaveRequests = dashboardData.leaveRequests;
+  const leaveTypes = dashboardData.leaveTypes;
+  const payslips = dashboardData.payslips;
+
+  // Calculate leave balances in memory. Do not write to RDS here.
+  const joiningDateValue = employee.joining_date;
+  const joiningDateString =
+    joiningDateValue instanceof Date
+      ? joiningDateValue.toISOString().slice(0, 10)
+      : String(joiningDateValue ?? "").split("T")[0];
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(joiningDateString)) {
+    throw new Error("Employee joining date is missing or invalid.");
+  }
+
+  const joiningDate = new Date(`${joiningDateString}T00:00:00Z`);
+
+  if (Number.isNaN(joiningDate.getTime())) {
+    throw new Error("Employee joining date is missing or invalid.");
+  }
+
+  const joiningYear = joiningDate.getUTCFullYear();
+  const joiningMonth = joiningDate.getUTCMonth();
+  const joiningDay = joiningDate.getUTCDate();
+
+  const approvedLeaveRequests = leaveRequests.filter(
+    (request: { status?: string }) =>
+      String(request.status ?? "").toLowerCase() === "approved"
+  );
+
+  const getYearlyUsedDays = (
+    leaveTypeId: string,
+    selectedYear: number
+  ): number => {
+    const yearStart = Date.UTC(selectedYear, 0, 1);
+    const yearEnd = Date.UTC(selectedYear, 11, 31);
+    let totalUsedDays = 0;
+
+    for (const request of approvedLeaveRequests) {
+      if (request.leave_type_id !== leaveTypeId) continue;
+
+      const startDateString = String(request.start_date ?? "").slice(0, 10);
+      const endDateString = String(request.end_date ?? "").slice(0, 10);
+
+      const requestStart = Date.parse(`${startDateString}T00:00:00Z`);
+      const requestEnd = Date.parse(`${endDateString}T00:00:00Z`);
+
+      if (
+        !Number.isFinite(requestStart) ||
+        !Number.isFinite(requestEnd) ||
+        requestEnd < requestStart
+      ) {
+        continue;
+      }
+
+      const overlapStart = Math.max(requestStart, yearStart);
+      const overlapEnd = Math.min(requestEnd, yearEnd);
+
+      if (overlapStart > overlapEnd) continue;
+
+      const totalCalendarDays =
+        Math.round((requestEnd - requestStart) / 86400000) + 1;
+      const overlappingDays =
+        Math.round((overlapEnd - overlapStart) / 86400000) + 1;
+      const requestedDays = Number(request.total_days ?? 0);
+
+      if (requestedDays <= 0 || totalCalendarDays <= 0) continue;
+
+      totalUsedDays +=
+        (requestedDays * overlappingDays) / totalCalendarDays;
+    }
+
+    return totalUsedDays;
+  };
+
+  const getAnnualCredits = (
+    code: string,
+    selectedYear: number
+  ): number => {
+    if (selectedYear < joiningYear) return 0;
+    if (selectedYear > joiningYear) return 12;
+
+    let joiningMonthCredits = 0;
+
+    if (joiningDay <= 15) {
+      joiningMonthCredits = 1;
+    } else if (joiningDay <= 25 && code === "CL") {
+      joiningMonthCredits = 1;
+    }
+
+    return joiningMonthCredits + (11 - joiningMonth);
+  };
+
+  const leaveBalances =
+    currentYear < joiningYear
+      ? []
+      : leaveTypes.map((leaveType: {
+          id: string;
+          code: string;
+          annual_quota?: number | null;
+        }) => {
+          const code = String(leaveType.code).toUpperCase();
+          const usedDays = getYearlyUsedDays(leaveType.id, currentYear);
+
+          let allocatedDays = 0;
+
+          if (code === "CL") {
+            let carryForward = 0;
+
+            for (
+              let selectedYear = joiningYear;
+              selectedYear < currentYear;
+              selectedYear++
+            ) {
+              const previousAllocation =
+                getAnnualCredits("CL", selectedYear) + carryForward;
+              const previousUsed = getYearlyUsedDays(
+                leaveType.id,
+                selectedYear
+              );
+              const previousBalance = Math.max(
+                0,
+                previousAllocation - previousUsed
+              );
+
+              carryForward = Number((previousBalance * 0.5).toFixed(2));
+            }
+
+            allocatedDays =
+              getAnnualCredits("CL", currentYear) + carryForward;
+          } else if (code === "SL") {
+            allocatedDays = getAnnualCredits("SL", currentYear);
+          } else if (["EL", "ML", "PL"].includes(code)) {
+            allocatedDays = Math.max(
+              0,
+              Number(leaveType.annual_quota ?? 0)
+            );
+          }
+
+          const balanceDays = Math.max(0, allocatedDays - usedDays);
+
+          return {
+            employee_id: employeeId,
+            leave_type_id: leaveType.id,
+            year: currentYear,
+            allocated_days: Number(allocatedDays.toFixed(2)),
+            used_days: Number(usedDays.toFixed(2)),
+            balance_days: Number(balanceDays.toFixed(2)),
+            leave_type: leaveType,
+          };
+        });
   const latestPayslip = payslips[0] ?? null;
-
-  const projects = await DataStore.getProjects();
-
-  const project =
-    employee?.project ||
-    projects.find((p) => p.id === employee?.project_id) ||
-    projects[0] ||
-    null;
+  const project = employee.project ?? null;
 
   // --------------------------------------------------
   // SHIFT-WISE UPCOMING HOLIDAYS
@@ -183,8 +547,36 @@ const upcomingEvents: CompanyEvent[] = (eventRows ?? []).map((event) => ({
 
   let holidays: HolidayItem[] = [];
 
-  const holidayCalendars =
-    (await DataStore.getHolidayCalendars()) as HolidayCalendar[];
+  const holidayCalendars = (await withCognitoTransaction(
+    accessToken,
+    async (client) => {
+      const result = await client.query(
+        `SELECT
+           hc.id,
+           hc.country_name,
+           hc.timezone,
+           hc.shift_type,
+           hc.calendar_year,
+           COALESCE(
+             json_agg(
+               json_build_object(
+                 'id', h.id,
+                 'title', h.title,
+                 'holiday_date', h.holiday_date,
+                 'calendar_id', h.calendar_id
+               )
+               ORDER BY h.holiday_date
+             ) FILTER (WHERE h.id IS NOT NULL),
+             '[]'::json
+           ) AS holidays
+         FROM public.holiday_calendars hc
+         LEFT JOIN public.holidays h ON h.calendar_id = hc.id
+         GROUP BY hc.id
+         ORDER BY hc.country_name, hc.calendar_year, hc.shift_type`
+      );
+      return result.rows as HolidayCalendar[];
+    }
+  ));
 
   // Normalize shift names before comparing.
   const normalizeShift = (value: unknown): string => {
@@ -288,22 +680,16 @@ const upcomingEvents: CompanyEvent[] = (eventRows ?? []).map((event) => ({
   // ATTENDANCE AND LEAVE STATISTICS
   // --------------------------------------------------
 
-  const now = new Date();
-  const currentMonth = now.getMonth();
-  const currentYear = now.getFullYear();
-
   const presentThisMonth = attendanceLogs.filter((item: { attendance_date?: string; date?: string; created_at?: string; status?: string }) => {
     const rawDate =
       item.attendance_date || item.date || item.created_at;
 
     if (!rawDate) return false;
 
-    const date = new Date(rawDate);
+    const attendanceMonth = String(rawDate).slice(0, 7);
 
     return (
-      !Number.isNaN(date.getTime()) &&
-      date.getMonth() === currentMonth &&
-      date.getFullYear() === currentYear &&
+      attendanceMonth === currentMonthKey &&
       ["present", "half_day"].includes(
         String(item.status || "").toLowerCase()
       )
@@ -388,6 +774,31 @@ const upcomingEvents: CompanyEvent[] = (eventRows ?? []).map((event) => ({
           <Sun className="h-6 w-6" />
         </div>
       </div>
+
+      {/* Timesheet Reminder from Reporting Manager */}
+      {showTimesheetReminder && timesheetReminderData.reminder && (
+        <div className="flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 p-4">
+          <div className="rounded-lg bg-red-100 p-2 text-red-600">
+            <Bell className="h-5 w-5" />
+          </div>
+
+          <div className="min-w-0 flex-1">
+            <h2 className="text-sm font-semibold text-red-800">
+              {timesheetReminderData.reminder.title || "Timesheet Reminder"}
+            </h2>
+            <p className="mt-1 text-sm text-red-700">
+              {timesheetReminderData.reminder.message}
+            </p>
+          </div>
+
+          <Link
+            href="/portal/timesheets"
+            className="inline-flex shrink-0 items-center gap-1 text-sm font-semibold text-red-700 hover:text-red-900"
+          >
+            Submit <ArrowRight className="h-4 w-4" />
+          </Link>
+        </div>
+      )}
 
       {/* Summary Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -505,6 +916,7 @@ const upcomingEvents: CompanyEvent[] = (eventRows ?? []).map((event) => ({
             {employeeId ? (
               <ClockInWidget
                 employeeId={employeeId}
+                attendanceTimezone={effectiveShift.timezone}
                 initialLog={todayAttendance}
                 project={project}
                 compact

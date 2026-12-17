@@ -1,9 +1,8 @@
 
-import {
-  createClient,
-  createAdminClient,
-} from "@/lib/supabase-server";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 import Link from "next/link";
 import AddEmployeeButton from "@/components/manager/AddEmployeeButton";
 import ManagerLeaveActions from "@/components/manager/ApprovalManagerLeave";
@@ -162,55 +161,185 @@ const sidebarItems = [
 ];
 
 export default async function ManagerPage() {
-  const supabase = await createClient();
-
   // AUTHENTICATION
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const cookieStore = await cookies();
+  const accessToken = cookieStore.get("hrms_access_token")?.value;
 
-  if (!user) {
+  if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
     redirect("/login");
   }
 
-  const { data: profile, error: profileError } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .maybeSingle();
+  // ALL MANAGER DATA IS LOADED THROUGH THE TRUSTED COGNITO/RDS TRANSACTION.
+  const managerData = await withCognitoTransaction(
+    accessToken,
+    async (client, actorId) => {
+      const profileResult = await client.query(
+        `SELECT role
+         FROM public.profiles
+         WHERE id = $1
+         LIMIT 1`,
+        [actorId]
+      );
 
-  if (profileError || !profile) {
+      const role = String(
+        profileResult.rows[0]?.role || ""
+      ).toLowerCase();
+
+      if (role !== "employee") {
+        return { accessDenied: true as const };
+      }
+
+      // MANAGER DETAILS
+      const managerResult = await client.query(
+        `SELECT id, user_id, first_name, last_name,
+                is_reporting_manager, profile_photo_url
+         FROM public.employees
+         WHERE user_id = $1
+         LIMIT 1`,
+        [actorId]
+      );
+
+      const employee = managerResult.rows[0];
+
+      if (!employee || employee.is_reporting_manager !== true) {
+        return { accessDenied: true as const };
+      }
+
+      // TEAM MEMBERS
+      const teamResult = await client.query(
+        `SELECT id, first_name, last_name, email, designation,
+                status, project_id, profile_photo_url
+         FROM public.employees
+         WHERE reporting_manager_id = $1
+         ORDER BY first_name ASC`,
+        [employee.id]
+      );
+
+      const teamMembers = teamResult.rows;
+      const teamIds = teamMembers.map((member: any) => member.id);
+
+      // PROJECTS
+      const projectIds = Array.from(
+        new Set(
+          teamMembers
+            .map((member: any) => member.project_id)
+            .filter(Boolean)
+        )
+      );
+
+      const projectsResult = projectIds.length > 0
+        ? await client.query(
+            `SELECT id, name, timezone, shift_start_time, shift_end_time
+             FROM public.projects
+             WHERE id = ANY($1::uuid[])
+             ORDER BY name ASC`,
+            [projectIds]
+          )
+        : { rows: [] };
+
+      // INDIA DATE
+      const today = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Kolkata",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date());
+
+      // TODAY'S ATTENDANCE
+      const attendanceResult = teamIds.length > 0
+        ? await client.query(
+            `SELECT id, employee_id,
+                    attendance_date::text AS attendance_date,
+                    check_in_time, check_out_time, total_hours,
+                    status, is_late, work_mode
+             FROM public.attendance_logs
+             WHERE employee_id = ANY($1::uuid[])
+               AND attendance_date = $2::date`,
+            [teamIds, today]
+          )
+        : { rows: [] };
+
+      // APPROVED WFH REQUESTS FOR TODAY
+      const approvedWfhResult = teamIds.length > 0
+        ? await client.query(
+            `SELECT employee_id
+             FROM public.wfh_requests
+             WHERE employee_id = ANY($1::uuid[])
+               AND request_date = $2::date
+               AND status = 'approved'`,
+            [teamIds, today]
+          )
+        : { rows: [] };
+
+      // TEAM LEAVE REQUESTS
+      const leaveResult = teamIds.length > 0
+        ? await client.query(
+            `SELECT id, employee_id,
+                    start_date::text AS start_date,
+                    end_date::text AS end_date,
+                    total_days, reason, status, created_at
+             FROM public.leave_requests
+             WHERE employee_id = ANY($1::uuid[])
+             ORDER BY created_at DESC
+             LIMIT 20`,
+            [teamIds]
+          )
+        : { rows: [] };
+
+      // TEAM WFH REQUESTS
+      const wfhResult = teamIds.length > 0
+        ? await client.query(
+            `SELECT id, employee_id,
+                    request_date::text AS request_date,
+                    reason, status, rejection_reason, created_at
+             FROM public.wfh_requests
+             WHERE employee_id = ANY($1::uuid[])
+             ORDER BY created_at DESC
+             LIMIT 20`,
+            [teamIds]
+          )
+        : { rows: [] };
+
+      // MANAGER NOTIFICATIONS
+      const notificationsResult = await client.query(
+        `SELECT id, title, message, type, is_read, created_at
+         FROM public.notifications
+         WHERE recipient_user_id = $1
+         ORDER BY created_at DESC
+         LIMIT 20`,
+        [actorId]
+      );
+
+      return {
+        accessDenied: false as const,
+        employee,
+        teamMembers,
+        projects: projectsResult.rows,
+        attendance: attendanceResult.rows,
+        approvedWfhEmployeeIds: approvedWfhResult.rows.map(
+          (item: any) => item.employee_id
+        ),
+        leaveRequests: leaveResult.rows,
+        wfhRequests: wfhResult.rows,
+        notifications: notificationsResult.rows,
+        today,
+      };
+    }
+  );
+
+  if (managerData.accessDenied) {
     redirect("/portal");
   }
 
-  const role = String(profile.role || "").toLowerCase();
+  const {
+    employee,
+    teamMembers,
+    projects,
+    attendance,
+    today,
+  } = managerData;
 
-  if (role !== "employee") {
-    redirect(
-      role === "hr" || role === "ceo" ? "/dashboard" : "/portal"
-    );
-  }
-
-  // ADMIN CLIENT
-  const admin = await createAdminClient();
-
-  // MANAGER DETAILS
-  const { data: employee, error: employeeError } = await admin
-    .from("employees")
-    .select(
-      "id, user_id, first_name, last_name, is_reporting_manager, profile_photo_url"
-    )
-    .eq("user_id", user.id)
-    .maybeSingle();
-
-  if (
-    employeeError ||
-    !employee ||
-    employee.is_reporting_manager !== true
-  ) {
-    console.error("Manager employee error:", employeeError?.message);
-    redirect("/portal");
-  }
+  const teamIds = teamMembers.map((member: any) => member.id);
 
   const managerName = [employee.first_name, employee.last_name]
     .filter(Boolean)
@@ -218,34 +347,10 @@ export default async function ManagerPage() {
 
   const firstName = employee.first_name || "Manager";
 
-  // TODAY'S DATE - INDIA TIMEZONE
-  const today = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Kolkata",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
-
-  // TEAM MEMBERS
-  const { data: teamMembersData, error: teamError } = await admin
-    .from("employees")
-    .select(
-      "id, first_name, last_name, email, designation, status, project_id, profile_photo_url"
-    )
-    .eq("reporting_manager_id", employee.id)
-    .order("first_name", { ascending: true });
-
-  if (teamError) {
-    console.error("Manager team fetch error:", teamError.message);
-  }
-
-  const teamMembers = teamMembersData || [];
-  const teamIds = teamMembers.map((member) => member.id);
-
   // EMPLOYEE NAME HELPER
   function getEmployeeName(employeeId: string) {
     const member = teamMembers.find(
-      (item) => item.id === employeeId
+      (item: any) => item.id === employeeId
     );
 
     if (!member) return "Employee";
@@ -255,52 +360,8 @@ export default async function ManagerPage() {
       .join(" ");
   }
 
-  // PROJECTS
-  const { data: projectsData } =
-    teamIds.length > 0
-      ? await admin
-          .from("projects")
-          .select(
-            "id, name, timezone, shift_start_time, shift_end_time"
-          )
-          .in(
-            "id",
-            Array.from(
-              new Set(
-                teamMembers
-                  .map((member) => member.project_id)
-                  .filter(Boolean)
-              )
-            )
-          )
-          .order("name", { ascending: true })
-      : { data: [] };
-
-  const projects = projectsData || [];
-
-  // TODAY'S TEAM ATTENDANCE
-  const { data: attendanceData, error: attendanceError } =
-    teamIds.length > 0
-      ? await admin
-          .from("attendance_logs")
-          .select(
-            "id, employee_id, attendance_date, check_in_time, check_out_time, total_hours, status, is_late, work_mode"
-          )
-          .in("employee_id", teamIds)
-          .eq("attendance_date", today)
-      : { data: [], error: null };
-
-  if (attendanceError) {
-    console.error(
-      "Manager attendance fetch error:",
-      attendanceError.message
-    );
-  }
-
-  const attendance = attendanceData || [];
-
   // PRESENT COUNT
-  const presentCount = attendance.filter((item) => {
+  const presentCount = attendance.filter((item: any) => {
     const status = String(item.status || "").toLowerCase();
 
     return (
@@ -312,38 +373,18 @@ export default async function ManagerPage() {
 
   // LATE ARRIVALS COUNT
   const lateCount = attendance.filter(
-    (item) => item.is_late === true
+    (item: any) => item.is_late === true
   ).length;
 
-  // TODAY'S HR-APPROVED WFH REQUESTS
-  const {
-    data: approvedWfhData,
-    error: approvedWfhError,
-  } = teamIds.length > 0
-    ? await admin
-        .from("wfh_requests")
-        .select("employee_id")
-        .in("employee_id", teamIds)
-        .eq("request_date", today)
-        .eq("status", "approved")
-    : { data: [], error: null };
-
-  if (approvedWfhError) {
-    console.error(
-      "Approved WFH fetch error:",
-      approvedWfhError.message
-    );
-  }
-
   const approvedWfhEmployeeIds = new Set(
-    (approvedWfhData || []).map((item) => item.employee_id)
+    managerData.approvedWfhEmployeeIds
   );
 
   // WFH COUNT
   const wfhCount = approvedWfhEmployeeIds.size;
 
   // WFO COUNT
-  const wfoCount = attendance.filter((item) => {
+  const wfoCount = attendance.filter((item: any) => {
     const status = String(item.status || "").toLowerCase();
 
     const isPresent =
@@ -360,103 +401,42 @@ export default async function ManagerPage() {
   // EMPLOYEES TO DISPLAY IN TODAY'S ATTENDANCE
   const attendanceDisplayRows = teamMembers
     .filter(
-      (member) =>
+      (member: any) =>
         attendance.some(
-          (record) => record.employee_id === member.id
+          (record: any) => record.employee_id === member.id
         ) || approvedWfhEmployeeIds.has(member.id)
     )
-    .map((member) => ({
+    .map((member: any) => ({
       member,
       record: attendance.find(
-        (item) => item.employee_id === member.id
+        (item: any) => item.employee_id === member.id
       ),
       isApprovedWfh: approvedWfhEmployeeIds.has(member.id),
     }));
 
-  // TEAM LEAVE REQUESTS
-  const {
-    data: leaveRequestsData,
-    error: leaveRequestsError,
-  } = teamIds.length > 0
-    ? await admin
-        .from("leave_requests")
-        .select(
-          "id, employee_id, start_date, end_date, total_days, reason, status, created_at"
-        )
-        .in("employee_id", teamIds)
-        .order("created_at", { ascending: false })
-        .limit(20)
-    : { data: [], error: null };
+  // TEAM LEAVE REQUESTS - MANAGER APPROVAL STAGE ONLY
+  const leaveRequests = managerData.leaveRequests.filter(
+    (leave: any) =>
+      String(leave.status || "").toLowerCase() === "pending_manager"
+  );
 
-  if (leaveRequestsError) {
-    console.error(
-      "Manager leave requests error:",
-      leaveRequestsError.message
-    );
-  }
-
- const leaveRequests = (leaveRequestsData || []).filter(
-  (leave) =>
-    String(leave.status || "").toLowerCase() === "pending_manager"
-);
-
-const pendingLeaves = leaveRequests;
+  const pendingLeaves = leaveRequests;
 
   // TEAM WFH REQUESTS
-  const {
-    data: wfhRequestsData,
-    error: wfhRequestsError,
-  } = teamIds.length > 0
-    ? await admin
-        .from("wfh_requests")
-        .select(
-          "id, employee_id, request_date, reason, status, rejection_reason, created_at"
-        )
-        .in("employee_id", teamIds)
-        .order("created_at", { ascending: false })
-        .limit(20)
-    : { data: [], error: null };
+  const wfhRequests = managerData.wfhRequests;
 
-  if (wfhRequestsError) {
-    console.error(
-      "Manager WFH requests error:",
-      wfhRequestsError.message
-    );
-  }
-
-  const wfhRequests = wfhRequestsData || [];
-
-  // ONLY REQUESTS WAITING FOR MANAGER APPROVAL
   const pendingWFHRequests = wfhRequests
     .filter(
-      (request) =>
-        String(request.status || "").toLowerCase() ===
-        "pending_manager"
+      (request: any) =>
+        String(request.status || "").toLowerCase() === "pending_manager"
     )
-    .map((request) => ({
+    .map((request: any) => ({
       ...request,
       employeeName: getEmployeeName(request.employee_id),
     }));
 
   // MANAGER NOTIFICATIONS
-  const {
-    data: notificationsData,
-    error: notificationsError,
-  } = await admin
-    .from("notifications" as any)
-    .select("id, title, message, type, is_read, created_at")
-    .eq("recipient_user_id", user.id)
-    .order("created_at", { ascending: false })
-    .limit(20);
-
-  if (notificationsError) {
-    console.error(
-      "Manager notifications error:",
-      notificationsError.message
-    );
-  }
-
-  const notifications: any[] = notificationsData || [];
+  const notifications: any[] = managerData.notifications;
 
   // STATISTICS
   const stats = [
@@ -495,149 +475,26 @@ const pendingLeaves = leaveRequests;
   ];
 
   return (
-    <main className="min-h-screen bg-[#f5f6f8] text-slate-900">
-      <div className="mx-auto flex min-h-screen max-w-[1800px]">
+    <div className="min-h-full min-w-0 overflow-x-hidden bg-[#f5f6f8] text-slate-900">
+      <section className="min-w-0 p-4 pb-8 sm:p-6 lg:p-7">
 
-        {/* SIDEBAR - DARK NAVY DESIGN */}
-        <aside className="sticky top-0 hidden h-screen w-[245px] shrink-0 flex-col overflow-y-auto bg-[#0f172a] px-4 py-6 text-white lg:flex">
-
-          {/* LOGO */}
-          <Link
-            href="/manager"
-            className="mb-9 flex items-center gap-3 px-2"
-          >
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-white text-sm font-extrabold text-purple-700">
-              TS
-            </div>
-
-            <div>
-              <h2 className="text-base font-bold text-white">
-                Teens Software
-              </h2>
-              <p className="mt-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                Manager Portal
-              </p>
-            </div>
-          </Link>
-
-          {/* SEARCH */}
-          <div className="mb-7 flex items-center gap-3 rounded-xl border border-slate-700 bg-[#172238] px-3 py-3">
-            <Search className="h-4 w-4 text-slate-400" />
-            <input
-              placeholder="Search"
-              className="w-full bg-transparent text-sm text-white outline-none placeholder:text-slate-400"
-            />
+        {/* DASHBOARD HEADER */}
+        <header className="mb-7 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight">Overview</h1>
+            <p className="mt-1 text-sm text-slate-500">
+              Welcome back, {managerName || firstName}
+            </p>
           </div>
 
-          {/* MAIN MENU */}
-          <p className="mb-3 px-3 text-[10px] font-bold uppercase tracking-widest text-slate-500">
-            Main Menu
-          </p>
-
-          <nav className="space-y-1.5">
-            {sidebarItems.map((item) => {
-              const Icon = item.icon;
-
-              return (
-                <Link
-                  key={item.label}
-                  href={item.href}
-                  className={`flex items-center gap-3 rounded-xl px-3 py-3 text-sm transition-all duration-200 ${
-                    item.active
-                      ? "bg-[#5538f5] font-semibold text-white shadow-lg shadow-purple-900/30"
-                      : "text-slate-300 hover:bg-[#1e293b] hover:text-white"
-                  }`}
-                >
-                  <Icon className="h-[18px] w-[18px] shrink-0" />
-                  <span>{item.label}</span>
-                </Link>
-              );
-            })}
-          </nav>
-
-          {/* OTHERS */}
-          <p className="mb-3 mt-9 px-3 text-[10px] font-bold uppercase tracking-widest text-slate-500">
-            Others
-          </p>
-
-          <Link
-            href="/manager/team"
-            className="flex items-center gap-3 rounded-xl px-3 py-3 text-sm text-slate-300 transition hover:bg-[#1e293b] hover:text-white"
-          >
-            <Users className="h-[18px] w-[18px]" />
-            Team Members
-          </Link>
-
-          <Link
-            href="/settings"
-            className="mt-1 flex items-center gap-3 rounded-xl px-3 py-3 text-sm text-slate-300 transition hover:bg-[#1e293b] hover:text-white"
-          >
-            <Settings className="h-[18px] w-[18px]" />
-            Account Settings
-          </Link>
-
-          {/* BOTTOM */}
-          <div className="mt-auto border-t border-slate-700 pt-5">
-            <Link
-              href="/workspace"
-              className="flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-medium text-slate-300 transition hover:bg-[#1e293b] hover:text-white"
-            >
-              <ArrowLeft className="h-[18px] w-[18px]" />
-              Switch Workspace
-            </Link>
-
-            <div className="mt-4 flex items-center gap-2 px-3 text-[10px] text-emerald-400">
-              <ShieldCheck className="h-4 w-4" />
-              Manager access verified
-            </div>
+          <div className="flex items-center gap-3">
+            <AddEmployeeButton />
+            <ManagerNotificationBell initialNotifications={notifications} />
           </div>
-        </aside>
+        </header>
 
-        {/* MAIN DASHBOARD */}
-        <section className="h-screen min-w-0 flex-1 overflow-y-auto p-4 sm:p-6 lg:p-7">
-
-          {/* HEADER */}
-          <header className="mb-7 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight">
-                Overview
-              </h1>
-              <p className="mt-1 text-sm text-slate-500">
-                Welcome back, {managerName || firstName}
-              </p>
-            </div>
-
-            <div className="flex items-center gap-3">
-              <Link
-                href="/manager/projects"
-                className="flex items-center gap-2 rounded-xl bg-purple-700 px-4 py-2.5 text-sm font-medium text-white shadow-sm transition hover:bg-purple-800"
-              >
-                <FolderKanban className="h-4 w-4" />
-                View Projects
-              </Link>
-
-              <AddEmployeeButton />
-
-              <ManagerNotificationBell
-                initialNotifications={notifications}
-              />
-
-              <Link
-                href="/portal/profile"
-                className="rounded-full"
-                title={managerName}
-              >
-                <EmployeeAvatar
-                  photoUrl={employee.profile_photo_url}
-                  firstName={employee.first_name}
-                  lastName={employee.last_name}
-                  size={40}
-                />
-              </Link>
-            </div>
-          </header>
-
-          {/* STATISTICS */}
+        {/* STATISTICS */}
+        {/* STATISTICS */}
           <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             {stats.map((stat) => {
               const Icon = stat.icon;
@@ -1115,8 +972,7 @@ const pendingLeaves = leaveRequests;
               Reporting Manager Workspace
             </Link>
           </footer>
-        </section>
-      </div>
-    </main>
+      </section>
+    </div>
   );
 }

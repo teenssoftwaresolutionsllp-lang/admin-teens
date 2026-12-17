@@ -809,7 +809,7 @@ const handleSubmit = async (e: React.FormEvent) => {
         })}
       </div>
 
-      <form onSubmit={handleSubmit} className="p-6 sm:p-7">
+      <form onSubmit={handleSubmit} noValidate={mode === "edit"} className="p-6 sm:p-7">
         {error.length > 0 && (
           <div className="mb-5 p-4 bg-rose-50 border border-rose-300 text-rose-700 rounded-xl">
             <div className="flex items-start gap-3">

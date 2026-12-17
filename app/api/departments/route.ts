@@ -1,56 +1,66 @@
-import { NextResponse } from "next/server";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { NextRequest, NextResponse } from "next/server";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
-    const supabase = await createClient();
+    const accessToken = request.cookies.get("hrms_access_token")?.value;
 
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
+    if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
       return NextResponse.json(
         { error: "Unauthorized" },
         { status: 401 }
       );
     }
 
-    const admin = await createAdminClient();
+    const result = await withCognitoTransaction(
+      accessToken,
+      async (client, actorId) => {
+        const profileResult = await client.query(
+          `
+            SELECT role
+            FROM public.profiles
+            WHERE id = $1
+            LIMIT 1
+          `,
+          [actorId]
+        );
 
-    const { data: profile, error: profileError } = await admin
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
+        const profile = profileResult.rows[0];
 
-    if (profileError) throw profileError;
+        if (profile?.role !== "hr") {
+          return {
+            status: 403,
+            body: { error: "HR access required" },
+          };
+        }
 
-    if (profile?.role !== "hr") {
-      return NextResponse.json(
-        { error: "HR access required" },
-        { status: 403 }
-      );
-    }
+        const departmentsResult = await client.query(
+          `
+            SELECT id, name
+            FROM public.departments
+            ORDER BY name ASC
+          `
+        );
 
-    const { data: departments, error } = await admin
-      .from("departments")
-      .select("id, name")
-      .order("name", { ascending: true });
-
-    if (error) throw error;
-
-    return NextResponse.json(
-      { departments: departments ?? [] },
-      {
-        headers: {
-          "Cache-Control": "no-store, max-age=0",
-        },
+        return {
+          status: 200,
+          body: {
+            departments: departmentsResult.rows ?? [],
+          },
+        };
       }
     );
+
+    return NextResponse.json(result.body, {
+      status: result.status,
+      headers: {
+        "Cache-Control": "no-store, max-age=0",
+      },
+    });
   } catch (error) {
     console.error("GET /api/departments failed:", error);
 

@@ -3,12 +3,12 @@
 import { useEmployeeDashboardFilter } from "@/components/dashboard/EmployeeFilterProvider";
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Employee } from "@/lib/types";
+import type { DashboardEmployee } from "@/lib/types";
 import Link from "next/link";
 import { PieChart, ArrowRight, Building2 } from "lucide-react";
 
 interface DepartmentEmployeesWidgetProps {
-  employees: Employee[];
+  employees: DashboardEmployee[];
 }
 
 type DepartmentChartItem = {

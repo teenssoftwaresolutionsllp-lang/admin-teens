@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { createHash } from "node:crypto";
-import { createAdminClient } from "@/lib/supabase-server";
+import { pool } from "@/lib/db";
 import { decryptOnboardingSensitiveFields } from "@/lib/onboarding-encryption";
 import {
   createOnboardingSession,
@@ -54,26 +54,28 @@ export async function POST(request: Request) {
       .update(token)
       .digest("hex");
 
-    const admin = await createAdminClient();
     const now = new Date();
 
     // 2. Validate token, expiry and revocation status.
     // Each token is bound to an exact onboarding submission version.
-    const { data: tokenRecord, error: tokenError } = await admin
-      .from("joining_onboarding_tokens")
-      .select("id, candidate_id, submission_id, expires_at")
-      .eq("token_hash", tokenHash)
-      .is("used_at", null)
-      .is("revoked_at", null)
-      .gt("expires_at", now.toISOString())
-      .maybeSingle();
-
-    if (tokenError) {
+    let tokenRecord;
+    try {
+      const result = await pool.query(
+        `SELECT id, candidate_id, submission_id, expires_at
+         FROM public.joining_onboarding_tokens
+         WHERE token_hash = $1
+           AND used_at IS NULL
+           AND revoked_at IS NULL
+           AND expires_at > $2::timestamptz
+         LIMIT 1`,
+        [tokenHash, now]
+      );
+      tokenRecord = result.rows[0] ?? null;
+    } catch (tokenError) {
       console.error(
         "[Candidate Onboarding] Token lookup failed:",
         tokenError
       );
-
       return serverError("Unable to validate the onboarding link.");
     }
 
@@ -82,36 +84,38 @@ export async function POST(request: Request) {
     }
 
     // 3. Load the candidate.
-    const { data: candidate, error: candidateError } = await admin
-      .from("joining_candidates")
-      .select(`
-        id,
-        first_name,
-        last_name,
-        personal_email,
-        designation,
-        joining_date,
-        department,
-        employment_type,
-        experience_level,
-        total_experience_years,
-        total_experience_months,
-        onboarding_status,
-        onboarding_submission_id,
-        onboarding_verification_reopened_at,
-        status,
-        conversion_status,
-        employee_record_id
-      `)
-      .eq("id", tokenRecord.candidate_id)
-      .maybeSingle();
-
-    if (candidateError) {
+    let candidate;
+    try {
+      const result = await pool.query(
+        `SELECT
+           id,
+           first_name,
+           last_name,
+           personal_email,
+           designation,
+           joining_date,
+           department,
+           employment_type,
+           experience_level,
+           total_experience_years,
+           total_experience_months,
+           onboarding_status,
+           onboarding_submission_id,
+           onboarding_verification_reopened_at,
+           status,
+           conversion_status,
+           employee_record_id
+         FROM public.joining_candidates
+         WHERE id = $1::uuid
+         LIMIT 1`,
+        [tokenRecord.candidate_id]
+      );
+      candidate = result.rows[0] ?? null;
+    } catch (candidateError) {
       console.error(
         "[Candidate Onboarding] Candidate lookup failed:",
         candidateError
       );
-
       return serverError("Unable to load onboarding details.");
     }
 
@@ -141,27 +145,29 @@ export async function POST(request: Request) {
     }
 
     // 5. Load only the exact active submission.
-    const { data: submission, error: submissionError } = await admin
-      .from("joining_onboarding_submissions")
-      .select(`
-        id,
-        candidate_id,
-        version,
-        status,
-        submission_data,
-        created_at,
-        updated_at
-      `)
-      .eq("id", tokenRecord.submission_id)
-      .eq("candidate_id", candidate.id)
-      .maybeSingle();
-
-    if (submissionError) {
+    let submission;
+    try {
+      const result = await pool.query(
+        `SELECT
+           id,
+           candidate_id,
+           version,
+           status,
+           submission_data,
+           created_at,
+           updated_at
+         FROM public.joining_onboarding_submissions
+         WHERE id = $1::uuid
+           AND candidate_id = $2::uuid
+         LIMIT 1`,
+        [tokenRecord.submission_id, candidate.id]
+      );
+      submission = result.rows[0] ?? null;
+    } catch (submissionError) {
       console.error(
         "[Candidate Onboarding] Submission lookup failed:",
         submissionError
       );
-
       return serverError("Unable to load your onboarding form.");
     }
 
@@ -186,23 +192,24 @@ export async function POST(request: Request) {
     }
 
     // 6. Check whether this exact submission is a correction submission.
-    const { data: correctionEvent, error: correctionEventError } =
-      await admin
-        .from("joining_onboarding_events")
-        .select("id, event_details")
-        .eq("candidate_id", candidate.id)
-        .eq("submission_id", submission.id)
-        .eq("event_type", "onboarding_corrections_requested")
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-    if (correctionEventError) {
+    let correctionEvent;
+    try {
+      const result = await pool.query(
+        `SELECT id, event_details
+         FROM public.joining_onboarding_events
+         WHERE candidate_id = $1::uuid
+           AND submission_id = $2::uuid
+           AND event_type = 'onboarding_corrections_requested'
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [candidate.id, submission.id]
+      );
+      correctionEvent = result.rows[0] ?? null;
+    } catch (correctionEventError) {
       console.error(
         "[Candidate Onboarding] Correction event lookup failed:",
         correctionEventError
       );
-
       return serverError("Unable to load correction instructions.");
     }
 
@@ -316,66 +323,61 @@ export async function POST(request: Request) {
       candidate.onboarding_status === "correction_required";
 
     if (shouldStart) {
-      let candidateUpdate = admin
-        .from("joining_candidates")
-        .update({
-          onboarding_status: "in_progress",
-        })
-        .eq("id", candidate.id)
-        .eq("onboarding_status", candidate.onboarding_status)
-        .eq("onboarding_submission_id", submission.id)
-        .eq("status", candidate.status)
-        .is("employee_record_id", null);
+      let updatedCandidate = null;
 
-      if (candidate.onboarding_verification_reopened_at) {
-        candidateUpdate = candidateUpdate.eq(
-          "onboarding_verification_reopened_at",
-          candidate.onboarding_verification_reopened_at
+      try {
+        const updateResult = await pool.query(
+          `UPDATE public.joining_candidates
+           SET onboarding_status = 'in_progress'
+           WHERE id = $1::uuid
+             AND onboarding_status = $2
+             AND onboarding_submission_id = $3::uuid
+             AND status = $4
+             AND employee_record_id IS NULL
+             AND onboarding_verification_reopened_at
+                 IS NOT DISTINCT FROM $5::timestamptz
+           RETURNING id`,
+          [
+            candidate.id,
+            candidate.onboarding_status,
+            submission.id,
+            candidate.status,
+            candidate.onboarding_verification_reopened_at,
+          ]
         );
-      } else {
-        candidateUpdate = candidateUpdate.is(
-          "onboarding_verification_reopened_at",
-          null
-        );
-      }
-
-      const { data: updatedCandidate, error: updateError } =
-        await candidateUpdate
-          .select("id")
-          .maybeSingle();
-
-      if (updateError) {
+        updatedCandidate = updateResult.rows[0] ?? null;
+      } catch (updateError) {
         console.error(
           "[Candidate Onboarding] Status update failed:",
           updateError
         );
-
         return serverError("Unable to start onboarding. Please try again.");
       }
 
       if (!updatedCandidate) {
         // Another request may have started onboarding first.
-        const { data: latestCandidate, error: latestError } =
-          await admin
-            .from("joining_candidates")
-            .select(`
-              id,
-              status,
-              onboarding_status,
-              onboarding_submission_id,
-              onboarding_verification_reopened_at,
-              conversion_status,
-              employee_record_id
-            `)
-            .eq("id", candidate.id)
-            .maybeSingle();
-
-        if (latestError) {
+        let latestCandidate;
+        try {
+          const latestResult = await pool.query(
+            `SELECT
+               id,
+               status,
+               onboarding_status,
+               onboarding_submission_id,
+               onboarding_verification_reopened_at,
+               conversion_status,
+               employee_record_id
+             FROM public.joining_candidates
+             WHERE id = $1::uuid
+             LIMIT 1`,
+            [candidate.id]
+          );
+          latestCandidate = latestResult.rows[0] ?? null;
+        } catch (latestError) {
           console.error(
             "[Candidate Onboarding] Concurrent status check failed:",
             latestError
           );
-
           return serverError(
             "Unable to verify onboarding status. Please try again."
           );
@@ -400,20 +402,32 @@ export async function POST(request: Request) {
           return invalidLink();
         }
       } else {
-        const { error: eventError } = await admin
-          .from("joining_onboarding_events")
-          .insert({
-            candidate_id: candidate.id,
-            submission_id: submission.id,
-            actor_type: "candidate",
-            actor_user_id: null,
-            event_type: isCorrection
-              ? "onboarding_correction_started"
-              : "onboarding_started",
-            event_details: {
-              submission_version: submission.version,
-            },
-          });
+        let eventError = null;
+        try {
+          await pool.query(
+            `INSERT INTO public.joining_onboarding_events (
+               candidate_id,
+               submission_id,
+               actor_type,
+               actor_user_id,
+               event_type,
+               event_details
+             )
+             VALUES ($1::uuid, $2::uuid, 'candidate', NULL, $3, $4::jsonb)`,
+            [
+              candidate.id,
+              submission.id,
+              isCorrection
+                ? "onboarding_correction_started"
+                : "onboarding_started",
+              JSON.stringify({
+                submission_version: submission.version,
+              }),
+            ]
+          );
+        } catch (error) {
+          eventError = error;
+        }
 
         if (eventError) {
           console.error(

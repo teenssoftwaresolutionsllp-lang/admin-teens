@@ -1,4 +1,5 @@
-import { createClient,createAdminClient } from '@/lib/supabase-server';
+import { cookies } from "next/headers";
+import { getDashboardReadData } from "@/lib/dashboard-db";
 import { redirect } from 'next/navigation';
 import DashboardStats from '@/components/DashboardStats';
 import Link from 'next/link';
@@ -11,8 +12,7 @@ import {
   CalendarDays,
 } from 'lucide-react';
 
-import { DataStore } from '@/lib/data-store';
-import { Employee } from '@/lib/types';
+import type { DashboardEmployee } from '@/lib/types';
 
 import DashboardCharts from '@/components/dashboard/DashboardCharts';
 import QuickActions from '@/components/dashboard/QuickActions';
@@ -37,29 +37,70 @@ function getDateOnly(value?: string | null) {
 }
 
 
+
+type DashboardReadData = {
+  profile: {
+    role: string;
+    full_name: string | null;
+  };
+  employees: DashboardEmployee[];
+  attendance: Array<{
+    employee_id: string;
+    work_mode: string | null;
+    status: string | null;
+  }>;
+  holidays: Array<{
+    id: string;
+    holiday_date: string;
+    title: string;
+    holiday_type: string;
+    scope: string;
+    reason: string | null;
+    project_id: string | null;
+    status: string;
+    is_working_day: boolean;
+  }>;
+  profileRequests: Array<{ status: string }>;
+  leaveRequests: Array<{
+    id: string;
+    employee_id: string;
+    leave_type_id: string | null;
+    start_date: string;
+    end_date: string;
+    total_days: number;
+    is_half_day: boolean;
+    status:
+      | "pending"
+      | "pending_manager"
+      | "approved"
+      | "rejected"
+      | "expired"
+      | "cancelled";
+    created_at: string;
+    employee?: {
+      first_name?: string | null;
+      last_name?: string | null;
+      profile_photo_url?: string | null;
+    } | null;
+    leave_type?: {
+      name?: string | null;
+      code?: string | null;
+    } | null;
+  }>;
+  regularizations: Array<{ status: string }>;
+  projects: Array<{ id: string }>;
+  monthlyPayrollTotal: number;
+};
+
 export default async function DashboardPage({
   searchParams,
 }: {
   searchParams: Promise<{ attendanceDate?: string }>;
 }) {
-  const supabase = await createClient();
+  const cookieStore = await cookies();
+  const accessToken = cookieStore.get("hrms_access_token")?.value;
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) redirect('/login');
-
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('role, full_name')
-    .eq('id', user.id)
-    .single();
-
-  const role = profile?.role || user.user_metadata?.role || 'hr';
-
-  // Employees must use the employee portal, not the HR dashboard.
-  if (role === 'employee') redirect('/portal');
+  if (!accessToken) redirect("/login");
 
   const now = new Date();
   const todayIndia = getIndiaDate(now);
@@ -78,72 +119,40 @@ export default async function DashboardPage({
   const currentMonth = Number(todayIndia.slice(5, 7)) - 1;
   const currentYear = Number(todayIndia.slice(0, 4));
 
-  // Fetch upcoming regular and emergency holidays.
-  const admin = await createAdminClient();
+  // All dashboard reads use the restricted Cognito/RDS function.
+  const dashboardData = await getDashboardReadData<DashboardReadData>(
+    accessToken,
+    {
+      attendanceDate: selectedAttendanceDate,
+      todayIndia,
+      payrollMonth: currentMonth + 1,
+      payrollYear: currentYear,
+    }
+  );
 
-  const upcomingHolidaysPromise = admin
-    .from("holidays")
-    .select(
-      "id, holiday_date, title, holiday_type, scope, reason, project_id, status, is_working_day"
-    )
-    .gte("holiday_date", todayIndia)
-    .eq("status", "active")
-    .eq("is_working_day", false)
-    .order("holiday_date", { ascending: true })
-    .limit(100);
+  const profile = dashboardData.profile;
+  const role = profile.role;
 
-  // Fetch shared and role-specific dashboard data.
-  const allEmployeesPromise = DataStore.getEmployees(false);
+  // Employees must use the employee portal, not the HR dashboard.
+  if (role === "employee") redirect("/portal");
 
-  const todayAttendancePromise = supabase
-    .from('attendance_logs')
-    .select('employee_id, work_mode, status')
-    .eq('attendance_date', selectedAttendanceDate);
+  const allEmployees = dashboardData.employees;
+  const profileRequests = dashboardData.profileRequests;
+  const leaveRequests = dashboardData.leaveRequests;
+  const regularizations = dashboardData.regularizations;
+  const projects = dashboardData.projects;
+  const monthlyPayrollTotal = dashboardData.monthlyPayrollTotal;
 
-  const profileRequestsPromise =
-    role === 'hr'
-      ? DataStore.getProfileChangeRequests()
-      : Promise.resolve([]);
+  // Preserve the existing downstream result handling and calculations.
+  const todayAttendanceResult = {
+    data: dashboardData.attendance,
+    error: null,
+  };
 
-  const leaveRequestsPromise =
-    role === 'hr'
-      ? DataStore.getLeaveRequests()
-      : Promise.resolve([]);
-
-  const regularizationsPromise =
-    role === 'hr'
-      ? DataStore.getAttendanceRegularizations()
-      : Promise.resolve([]);
-
-  const projectsPromise =
-    role === 'ceo'
-      ? DataStore.getProjects()
-      : Promise.resolve([]);
-
-  const payrollPromise =
-    role === 'ceo'
-      ? DataStore.getMonthlyPayrollTotal(currentMonth + 1, currentYear)
-      : Promise.resolve(0);
-
-  const [
-    allEmployees,
-    profileRequests,
-    leaveRequests,
-    regularizations,
-    projects,
-    monthlyPayrollTotal,
-    todayAttendanceResult,
-    upcomingHolidaysResult,
-  ] = await Promise.all([
-    allEmployeesPromise,
-    profileRequestsPromise,
-    leaveRequestsPromise,
-    regularizationsPromise,
-    projectsPromise,
-    payrollPromise,
-    todayAttendancePromise,
-    upcomingHolidaysPromise,
-  ]);
+  const upcomingHolidaysResult = {
+    data: dashboardData.holidays,
+    error: null,
+  };
 
   const activeEmployeesList = allEmployees.filter(
     (employee) => employee.status === 'active'
@@ -181,7 +190,7 @@ export default async function DashboardPage({
 
     const departmentId =
       employee.department?.id ??
-      (employee as Employee & { department_id?: string }).department_id ??
+      employee.department_id ??
       'unassigned';
 
     const departmentName =
