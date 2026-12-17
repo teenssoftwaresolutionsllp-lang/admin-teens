@@ -1,4 +1,3 @@
-
 import { Settings, User, Bell, Shield, Palette, Building2 } from "lucide-react";
 
 const settingsSections = [

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase-server";
+import { createClient, createAdminClient } from "@/lib/supabase-server";
 
 // =============================================================
 // HELPER - VERIFY HR ACCESS
@@ -25,13 +25,35 @@ async function verifyHRAccess(supabase: Awaited<ReturnType<typeof createClient>>
     .from("profiles")
     .select("role")
     .eq("id", user.id)
-    .single();
+    .maybeSingle();
 
-  if (profileError || !profile || profile.role !== "hr") {
+  if (profileError) {
+    throw new Error(`Failed to load profile: ${profileError.message}`);
+  }
+
+  let hasAccess = profile?.role === "hr";
+
+  if (!hasAccess) {
+    const admin = await createAdminClient();
+
+    const { data: employee, error: employeeError } = await admin
+      .from("employees")
+      .select("is_payroll_hr")
+      .eq("user_id", user.id)
+      .maybeSingle();
+
+    if (employeeError) {
+      throw new Error(`Failed to load payroll permissions: ${employeeError.message}`);
+    }
+
+    hasAccess = employee?.is_payroll_hr === true;
+  }
+
+  if (!hasAccess) {
     return {
       user: null,
       response: NextResponse.json(
-        { error: "Only HR can access employee salary components." },
+        { error: "Payroll HR or full HR access required." },
         { status: 403 }
       ),
     };

@@ -1,10 +1,10 @@
-
 "use client";
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import Image from "next/image";
 import { useAppRouter } from "@/components/NavigationLoadingProvider";
+import { createClient as createSupabaseBrowserClient } from "@/lib/supabase-browser";
 import {
   Bell,
   Menu,
@@ -324,6 +324,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
 
   useEffect(() => {
     let cancelled = false;
+    const supabase = createSupabaseBrowserClient();
 
     const loadInitialNotifications = async () => {
       try {
@@ -357,11 +358,26 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
 
     void loadInitialNotifications();
 
+  const channel = supabase
+    .channel("header-notifications-realtime")
+    .on(
+      "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "notifications",
+      },
+      () => {
+        void refreshNotifications();
+      }
+    )
+    .subscribe();
+
     const refreshWhenVisible = () => {
       if (document.visibilityState === "visible") {
         void refreshNotifications();
       }
-    };
+  };
 
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === "visible") {
@@ -369,14 +385,15 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
       }
     }, 60_000);
 
-    window.addEventListener("focus", refreshWhenVisible);
-    document.addEventListener("visibilitychange", refreshWhenVisible);
+  window.addEventListener("focus", refreshWhenVisible);
+  document.addEventListener("visibilitychange", refreshWhenVisible);
 
     return () => {
       cancelled = true;
       window.clearInterval(intervalId);
       window.removeEventListener("focus", refreshWhenVisible);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
+      void supabase.removeChannel(channel);
     };
   }, [fetchNotifications, refreshNotifications, router]);
 

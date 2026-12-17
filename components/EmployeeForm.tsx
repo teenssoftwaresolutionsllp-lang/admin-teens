@@ -45,11 +45,6 @@ export default function EmployeeForm({ employee, employeeEducation = [], departm
   const [activeTab, setActiveTab] = useState(0);
   const [isEmailEditing, setIsEmailEditing] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [isReportingManager, setIsReportingManager] = useState(
-    employee?.is_reporting_manager === true
-  );
-  const [isManagerPermissionLoading, setIsManagerPermissionLoading] =
-    useState(false);
   const [esiEligible, setEsiEligible] = useState(false);
   const [esiNumber, setEsiNumber] = useState("");
   const [pfEligible, setPfEligible] = useState(false);
@@ -451,152 +446,108 @@ educational_details: {
      return date.toISOString().split("T")[0];
   }
 
-const handleManagerPermission = async () => {
-  if (!employee?.id) return;
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError([]);
+    const phone = (formData.phone || "").trim();
 
-  const nextValue = !isReportingManager;
-
-  const confirmed = window.confirm(
-    nextValue
-      ? "Provision this employee as a Reporting Manager?"
-      : "Revoke Reporting Manager access?"
-  );
-
-  if (!confirmed) return;
-
-  setIsManagerPermissionLoading(true);
-
-  try {
-    const response = await fetch("/api/reporting-managers/permission", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        employeeId: employee.id,
-        isReportingManager: nextValue,
-      }),
-    });
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      throw new Error(data.error || "Failed to update manager permission");
+    if (!/^\d{10}$/.test(phone)) {
+      toast.error("Phone number must contain exactly 10 digits");
+      return;
     }
 
-    setIsReportingManager(nextValue);
-    toast.success(data.message || "Manager permission updated successfully");
-    router.refresh();
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to update manager permission";
-    toast.error(message);
-  } finally {
-    setIsManagerPermissionLoading(false);
-  }
-};
+    // ---------------------------------------------------------
+    // SAVE
+    // ---------------------------------------------------------
+    setIsLoading(true);
 
-const handleSubmit = async (e: React.FormEvent) => {
-  e.preventDefault();
-  setError([]);
-  const phone = (formData.phone || "").trim();
+    try {
+      if (!employee?.id) {
+        throw new Error("Employee record not found");
+      }
 
-  if (!/^\d{10}$/.test(phone)) {
-    toast.error("Phone number must contain exactly 10 digits");
-    return;
-  }
+      const url = `/api/employees/${employee.id}`;
+      const method = "PUT";
+      const employeeData = formData;
 
-  // ---------------------------------------------------------
-  // SAVE
-  // ---------------------------------------------------------
-  setIsLoading(true);
+      const payload: Record<string, unknown> = {
+        ...employeeData,
 
-  try {
-    if (!employee?.id) {
-      throw new Error("Employee record not found");
-    }
+        // Client
+        client_type: formData.client_type || null,
+        company_name: formData.company_name || null,
 
-    const url = `/api/employees/${employee.id}`;
-    const method = "PUT";
-    const employeeData = formData;
+        // Statutory
+        esi_healthcare_eligible: esiEligible,
+        esi_number: esiEligible ? esiNumber : null,
 
-    const payload: Record<string, unknown> = {
-      ...employeeData,
+        pf_eligible: pfEligible,
+        uan_number: pfEligible ? formData.uan_number : null,
 
-      // Client
-      client_type: formData.client_type || null,
-      company_name: formData.company_name || null,
+        pt_eligible: ptEligible,
+        pt_number: ptEligible ? ptNumber : null,
 
-      // Statutory
-      esi_healthcare_eligible: esiEligible,
-      esi_number: esiEligible ? esiNumber : null,
+        tds_eligible: tdsEligible,
 
-      pf_eligible: pfEligible,
-      uan_number: pfEligible ? formData.uan_number : null,
-
-      pt_eligible: ptEligible,
-      pt_number: ptEligible ? ptNumber : null,
-
-      tds_eligible: tdsEligible,
-
-      //accessory
-      accessory_type: accessoryType || null,
-      accessory_serial: accessorySerial || null,
-      peripherals: peripherals || [],
-          
-    };
+        //accessory
+        accessory_type: accessoryType || null,
+        accessory_serial: accessorySerial || null,
+        peripherals: peripherals || [],
+            
+      };
 
 
-    console.log("Saving employee:", payload);
+      console.log("Saving employee:", payload);
 
-    const res = await fetch(url, {
-      method,
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-    });
+      const res = await fetch(url, {
+        method,
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
 
-    const data = await res.json();
+      const data = await res.json();
 
-    console.log("Employee API response:", {
-      status: res.status,
-      ok: res.ok,
-      data,
-    });
+      console.log("Employee API response:", {
+        status: res.status,
+        ok: res.ok,
+        data,
+      });
 
-    if (!res.ok) {
-      throw new Error(
-        data.error || "Failed to save employee"
+      if (!res.ok) {
+        throw new Error(
+          data.error || "Failed to save employee"
+        );
+      }
+
+      toast.success("Employee profile updated successfully");
+
+      const employeeId = employee.id;
+      
+      if (!employeeId) {
+        throw new Error("Employee ID not found after saving");
+      }
+
+
+
+      router.push(
+        `/dashboard/employees/${employeeId}`
       );
+
+      router.refresh();
+    } catch (err: unknown) {
+      console.error("Employee save error:", err);
+
+      const message =
+        err instanceof Error ? err.message : "Failed to save employee";
+
+      setError([message]);
+      toast.error(message);
+    } finally {
+      setIsLoading(false);
     }
-
-    toast.success("Employee profile updated successfully");
-
-    const employeeId = employee.id;
-    
-    if (!employeeId) {
-      throw new Error("Employee ID not found after saving");
-    }
-
-
-
-    router.push(
-      `/dashboard/employees/${employeeId}`
-    );
-
-    router.refresh();
-  } catch (err: unknown) {
-    console.error("Employee save error:", err);
-
-    const message =
-      err instanceof Error ? err.message : "Failed to save employee";
-
-    setError([message]);
-    toast.error(message);
-  } finally {
-    setIsLoading(false);
-  }
-};
+  };
 
   const tabs = [
     { name: "Personal", icon: User },
@@ -1622,45 +1573,6 @@ const handleSubmit = async (e: React.FormEvent) => {
                 </p>
               </div>
             )}
-
-            {/* Status - Edit Only */}
-              {(role === "hr" || role === "ceo") && (
-                <div className="md:col-span-2 rounded-xl border border-indigo-200 bg-indigo-50/50 p-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-bold text-slate-800">
-                        Reporting Manager Access
-                      </p>
-                      <p className="mt-1 text-xs text-slate-500">
-                        {isReportingManager
-                          ? "This employee is provisioned as a Reporting Manager."
-                          : "This employee currently has normal employee access only."}
-                      </p>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={handleManagerPermission}
-                      disabled={isManagerPermissionLoading || isLoading}
-                      className={`inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-60 ${
-                        isReportingManager
-                          ? "bg-rose-600 hover:bg-rose-700"
-                          : "bg-indigo-600 hover:bg-indigo-700"
-                      }`}
-                    >
-                      {isManagerPermissionLoading ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : null}
-
-                      {isManagerPermissionLoading
-                        ? "Updating..."
-                        : isReportingManager
-                          ? "Revoke Reporting Manager Access"
-                          : "Provision as Reporting Manager"}
-                    </button>
-                  </div>
-                </div>
-              )}
           </div>
         </div>
 

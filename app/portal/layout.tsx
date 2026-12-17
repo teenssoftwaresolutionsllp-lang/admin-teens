@@ -1,4 +1,3 @@
-
 import { createAdminClient, createClient } from "@/lib/supabase-server";
 import { redirect } from "next/navigation";
 import type { Profile, UserRole } from "@/lib/types";
@@ -117,7 +116,14 @@ export default async function PortalLayout({
         notice_status,
         exit_date,
         early_release_date,
-        is_reporting_manager
+        is_reporting_manager,
+        is_bench_manager,
+        is_manager,
+        is_hr,
+        is_payroll_hr,
+        is_onboarding_hr,
+        is_recruitment_hr,
+        is_attendance_hr
       `)
       .eq("user_id", user.id)
       .maybeSingle();
@@ -142,7 +148,14 @@ export default async function PortalLayout({
           notice_status,
           exit_date,
           early_release_date,
-          is_reporting_manager
+          is_reporting_manager,
+          is_bench_manager,
+          is_manager,
+          is_hr,
+          is_payroll_hr,
+          is_onboarding_hr,
+          is_recruitment_hr,
+          is_attendance_hr
         `)
         .eq("email", user.email)
         .maybeSingle();
@@ -166,6 +179,19 @@ export default async function PortalLayout({
   const isReportingManager =
     employee?.is_reporting_manager === true;
 
+  const isBenchManager =
+    employee?.is_bench_manager === true;
+
+  const isManager =
+    employee?.is_manager === true;
+
+  const isHR =
+    employee?.is_hr === true ||
+    employee?.is_payroll_hr === true ||
+    employee?.is_onboarding_hr === true ||
+    employee?.is_recruitment_hr === true ||
+    employee?.is_attendance_hr === true;
+
   return (
     <PortalShell
       profile={profile}
@@ -173,6 +199,9 @@ export default async function PortalLayout({
       employeeDesignation={employeeDesignation}
       restrictedResignedAccess={restrictedResignedAccess}
       isReportingManager={isReportingManager}
+      isBenchManager={isBenchManager}
+      isManager={isManager}
+      isHR={isHR}
     >
       {children}
     </PortalShell>

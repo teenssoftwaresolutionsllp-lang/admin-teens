@@ -21,6 +21,7 @@ interface PayrollManagerProps {
   initialPayslips: Payslip[];
   employees: Employee[];
   role: "ceo" | "hr" | "employee";
+  isPayrollHR?: boolean;
 }
 
 type ActiveTab = "runner" | "components" | "slips";
@@ -189,6 +190,7 @@ export default function PayrollManager({
   initialPayslips,
   employees: initialEmployees,
   role,
+  isPayrollHR = false,
 }: PayrollManagerProps) {
   const now = new Date();
   const currentMonth = now.getMonth() + 1;
@@ -1090,7 +1092,7 @@ const getAmountInWords = (amount: number) => {
             {tabs.map(tab => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
-              if (tab.id === "components" && role !== "hr") {
+              if (tab.id === "components" && role !== "hr" && !isPayrollHR) {
                 return null;
               }
               return (
@@ -1620,7 +1622,7 @@ const getAmountInWords = (amount: number) => {
           </div>
         )}
 
-        {activeTab === "components" && role === "hr" && (
+        {activeTab === "components" && (role === "hr" || isPayrollHR) && (
           <div className="mt-4 rounded-2xl border border-slate-200 bg-white shadow-sm">
 
             {/* ========================================================= */}

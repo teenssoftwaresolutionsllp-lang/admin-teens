@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useCallback, useState } from "react";
@@ -14,6 +13,9 @@ interface PortalShellProps {
   employeeDesignation: string | null;
   restrictedResignedAccess: boolean;
   isReportingManager?: boolean;
+  isBenchManager?: boolean;
+  isManager?: boolean;
+  isHR?: boolean;
 }
 
 export default function PortalShell({
@@ -23,6 +25,9 @@ export default function PortalShell({
   employeeDesignation,
   restrictedResignedAccess,
   isReportingManager = false,
+  isBenchManager = false,
+  isManager = false,
+  isHR = false,
 }: PortalShellProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -41,11 +46,13 @@ export default function PortalShell({
   };
 
   return (
-    <div className="portal-shell flex h-dvh w-full min-w-0 flex-col overflow-hidden bg-slate-50 md:flex-row">
-
+    <div className="portal-shell flex h-dvh min-h-0 w-full min-w-0 flex-col overflow-hidden bg-slate-50 md:flex-row">
       <Sidebar
         role="employee"
         isReportingManager={isReportingManager}
+        isBenchManager={isBenchManager}
+        isManager={isManager}
+        isHR={isHR}
         avatarUrl={employeePhotoUrl}
         designation={employeeDesignation}
         restrictedResignedAccess={restrictedResignedAccess}
@@ -54,7 +61,6 @@ export default function PortalShell({
       />
 
       <div className="portal-main-content flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-
         <div className="w-full min-w-0 shrink-0">
           <Header
             profile={headerProfile}
