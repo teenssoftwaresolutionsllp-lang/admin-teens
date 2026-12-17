@@ -52,7 +52,7 @@ export async function POST(request: Request) {
     const { data: employee, error: employeeError } = await supabase
       .from('employees')
       .select(
-        'id, status, notice_status, user_id, temporary_login_expires_at, planned_last_working_date, is_reporting_manager'
+        'id, status, notice_status, user_id, temporary_login_expires_at, planned_last_working_date, is_reporting_manager, is_bench_manager, is_manager, is_hr, is_tl'
       )
       .eq('user_id', authData.user.id)
       .maybeSingle();
@@ -177,33 +177,47 @@ export async function POST(request: Request) {
     }
 
     // Preserve existing role detection.
-    const role =
+    const role = String(
       profile?.role ||
       authData.user.user_metadata?.role ||
-      'employee';
+      "employee"
+    ).toLowerCase();
 
-    // Preserve existing redirects.
-    // Preserve HR/CEO routing.
-    // Designated reporting managers get a workspace selector.
-    const isReportingManager = role === 'employee' && employee?.is_reporting_manager === true;
-    const mustChangePassword = role === 'employee' && profile?.must_change_password === true;
+    const isReportingManager =
+      role === "employee" &&
+      employee?.is_reporting_manager === true;
+
+    const hasWorkspaceAccess =
+      role === "employee" &&
+      (
+        employee?.is_reporting_manager === true ||
+        employee?.is_bench_manager === true ||
+        employee?.is_manager === true ||
+        employee?.is_hr === true
+      );
+
+    const mustChangePassword =
+      role === "employee" &&
+      profile?.must_change_password === true;
 
     const redirectTo = mustChangePassword
-      ? '/change-password'
-      : role === 'employee'
-        ? isReportingManager
-          ? '/workspace'
-          : '/portal'
-        : '/dashboard';
+      ? "/change-password"
+      : role === "employee"
+        ? hasWorkspaceAccess
+          ? "/workspace"
+          : "/portal"
+        : "/dashboard";
 
     return NextResponse.json({
       user: authData.user,
       profile: profile || null,
       role,
       isReportingManager,
+      hasWorkspaceAccess,
       mustChangePassword,
       redirectTo,
     });
+
   } catch (error) {
     console.error('Login error:', error);
 

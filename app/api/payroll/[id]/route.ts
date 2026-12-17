@@ -119,7 +119,29 @@ export async function GET(
     }
 
     const role = String(profile?.role || "").toLowerCase();
-    const isAdmin = role === "hr" || role === "ceo";
+
+    let hasPayrollAccess = role === "hr" || role === "ceo";
+
+    if (!hasPayrollAccess) {
+      const { data: ownEmployee, error: employeeError } =
+        await adminClient
+          .from("employees")
+          .select("is_payroll_hr")
+          .eq("user_id", user.id)
+          .maybeSingle();
+
+      if (employeeError) {
+        console.error("Payroll permission lookup failed:", employeeError);
+        return NextResponse.json(
+          { error: "Unable to verify payroll access" },
+          { status: 500 }
+        );
+      }
+
+      hasPayrollAccess = ownEmployee?.is_payroll_hr === true;
+    }
+
+    const isAdmin = hasPayrollAccess;
 
     const payslip = await DataStore.getPayslipById(id);
 

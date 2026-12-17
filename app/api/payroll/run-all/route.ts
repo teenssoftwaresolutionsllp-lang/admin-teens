@@ -1,4 +1,3 @@
-
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient, createClient } from "@/lib/supabase-server";
 import {
@@ -40,21 +39,46 @@ async function checkAdminAuth() {
     return { ok: false, error: "Unauthorized", status: 401 };
   }
 
-  const { data: profile } = await supabase
+  const { data: profile, error: profileError } = await supabase
     .from("profiles")
     .select("role")
     .eq("id", user.id)
-    .single();
+    .maybeSingle();
 
-  if (!profile || !["ceo", "hr"].includes(profile.role)) {
+  if (profileError) {
+    throw new Error(`Failed to load profile: ${profileError.message}`);
+  }
+
+  let hasPayrollAccess =
+    profile?.role === "ceo" || profile?.role === "hr";
+
+  if (!hasPayrollAccess) {
+    const admin = await createAdminClient();
+
+    const { data: employee, error: employeeError } = await admin
+      .from("employees")
+      .select("is_payroll_hr")
+      .eq("user_id", user.id)
+      .maybeSingle();
+
+    if (employeeError) {
+      throw new Error(
+        `Failed to load payroll permissions: ${employeeError.message}`
+      );
+    }
+
+    hasPayrollAccess = employee?.is_payroll_hr === true;
+  }
+
+  if (!hasPayrollAccess) {
     return {
       ok: false,
-      error: "Forbidden: HR or CEO access required",
+      error: "Forbidden: Payroll HR or CEO access required",
       status: 403,
     };
   }
 
-  return { ok: true, user, role: profile.role };
+  return { ok: true, user, role: profile?.role ?? "employee" };
 }
 
 export async function POST(request: NextRequest) {
@@ -321,8 +345,8 @@ export async function POST(request: NextRequest) {
           joiningDate: emp.joining_date,
           exitDate: emp.exit_date,
           holidays: calendarOptions?.holidays ?? [],
-          workingSaturdays:
-            calendarOptions?.workingSaturdays ?? [],
+          workingSaturdays: calendarOptions?.workingSaturdays ?? [],
+          workingDates: calendarOptions?.workingDates,
         }
       );
 
@@ -353,8 +377,8 @@ export async function POST(request: NextRequest) {
           monthEnd,
           {
             holidays: calendarOptions?.holidays ?? [],
-            workingSaturdays:
-              calendarOptions?.workingSaturdays ?? [],
+            workingSaturdays: calendarOptions?.workingSaturdays ?? [],
+            workingDates: calendarOptions?.workingDates ?? [],
           }
         );
 

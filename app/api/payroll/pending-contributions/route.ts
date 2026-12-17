@@ -21,7 +21,7 @@ export async function GET(request: Request) {
       );
     }
 
-    // Only HR and CEO can view statutory pending amounts.
+    // Full HR, CEO, and assigned Payroll HR can view statutory pending amounts.
     const adminSupabase = await createAdminClient();
 
     const { data: profile, error: profileError } = await adminSupabase
@@ -30,9 +30,32 @@ export async function GET(request: Request) {
       .eq("id", user.id)
       .maybeSingle();
 
-    if (profileError || !["hr", "ceo"].includes(profile?.role || "")) {
+    if (profileError) {
+      throw new Error(`Failed to load profile: ${profileError.message}`);
+    }
+
+    let hasPayrollAccess =
+      profile?.role === "hr" || profile?.role === "ceo";
+
+    if (!hasPayrollAccess) {
+      const { data: employee, error: employeeError } = await adminSupabase
+        .from("employees")
+        .select("is_payroll_hr")
+        .eq("user_id", user.id)
+        .maybeSingle();
+
+      if (employeeError) {
+        throw new Error(
+          `Failed to load payroll permissions: ${employeeError.message}`
+        );
+      }
+
+      hasPayrollAccess = employee?.is_payroll_hr === true;
+    }
+
+    if (!hasPayrollAccess) {
       return NextResponse.json(
-        { error: "You are not authorized to view pending contributions." },
+        { error: "Payroll HR or CEO access required." },
         { status: 403 }
       );
     }

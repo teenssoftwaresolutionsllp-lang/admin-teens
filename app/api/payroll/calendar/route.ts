@@ -33,6 +33,58 @@ function getMonthDates(
 // =========================================================
 
 
+async function checkPayrollAccess() {
+  const supabase = await createClient();
+
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
+    return {
+      ok: false as const,
+      status: 401,
+      error: "Unauthorized",
+    };
+  }
+
+  const { data: profile, error: profileError } = await supabase
+    .from("profiles")
+    .select("role")
+    .eq("id", user.id)
+    .maybeSingle();
+
+  if (profileError) {
+    throw new Error(`Failed to load profile: ${profileError.message}`);
+  }
+
+  if (profile?.role === "ceo" || profile?.role === "hr") {
+    return { ok: true as const, user };
+  }
+
+  const admin = await createAdminClient();
+
+  const { data: employee, error: employeeError } = await admin
+    .from("employees")
+    .select("is_payroll_hr")
+    .eq("user_id", user.id)
+    .maybeSingle();
+
+  if (employeeError) {
+    throw new Error(`Failed to load employee permissions: ${employeeError.message}`);
+  }
+
+  if (employee?.is_payroll_hr === true) {
+    return { ok: true as const, user };
+  }
+
+  return {
+    ok: false as const,
+    status: 403,
+    error: "Forbidden: Payroll HR or CEO access required",
+  };
+}
+
 async function getEmployeeCalendarId(
   employeeId: string,
   calendarYear: number
@@ -114,21 +166,12 @@ export async function GET(
     // AUTHENTICATION
     // -------------------------------------------------------
 
-    const supabase =
-      await createClient();
+    const access = await checkPayrollAccess();
 
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
+    if (!access.ok) {
       return NextResponse.json(
-        {
-          error: "Unauthorized",
-        },
-        {
-          status: 401,
-        }
+        { error: access.error },
+        { status: access.status }
       );
     }
 
@@ -473,21 +516,12 @@ export async function POST(
     // AUTHENTICATION
     // -------------------------------------------------------
 
-    const supabase =
-      await createClient();
+    const access = await checkPayrollAccess();
 
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
+    if (!access.ok) {
       return NextResponse.json(
-        {
-          error: "Unauthorized",
-        },
-        {
-          status: 401,
-        }
+        { error: access.error },
+        { status: access.status }
       );
     }
 

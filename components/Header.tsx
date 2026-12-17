@@ -1,9 +1,9 @@
-
 "use client";
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import Image from "next/image";
+import { createClient as createSupabaseBrowserClient } from "@/lib/supabase-browser";
 import { useAppRouter } from "@/components/NavigationLoadingProvider";
 import {
   Bell,
@@ -322,65 +322,48 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
 
   // AUTOMATIC NOTIFICATION REFRESH
 
+  // Refresh periodically and whenever the user returns to this tab.
+  // Realtime notification updates.
   useEffect(() => {
-    let cancelled = false;
+  const supabase = createSupabaseBrowserClient();
 
-    const loadInitialNotifications = async () => {
-      try {
-        const result = await fetchNotifications();
+  const initialFetch = window.setTimeout(() => {
+    void fetchNotifications();
+  }, 0);
 
-        if (!cancelled) {
-          if (result.unauthorized) {
-            setNotifications([]);
-            setNotificationsOpen(false);
-            router.replace("/login");
-          } else {
-            setNotifications(result.notifications);
-            setNotificationError("");
-          }
-        }
-      } catch (error) {
-        if (!cancelled) {
-          console.error("Failed to fetch notifications:", error);
-          setNotificationError(
-            error instanceof Error
-              ? error.message
-              : "Unable to load notifications."
-          );
-        }
-      } finally {
-        if (!cancelled) {
-          setLoadingNotifications(false);
-        }
+  const channel = supabase
+    .channel("header-notifications-realtime")
+    .on(
+      "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "notifications",
+      },
+      () => {
+        void fetchNotifications();
       }
-    };
+    )
+    .subscribe();
 
-    void loadInitialNotifications();
+  const refreshWhenVisible = () => {
+    if (document.visibilityState === "visible") {
+      void fetchNotifications();
+    }
+  };
 
-    const refreshWhenVisible = () => {
-      if (document.visibilityState === "visible") {
-        void refreshNotifications();
-      }
-    };
+  window.addEventListener("focus", refreshWhenVisible);
+  document.addEventListener("visibilitychange", refreshWhenVisible);
 
-    const intervalId = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
-        void refreshNotifications();
-      }
-    }, 60_000);
+  return () => {
+    window.clearTimeout(initialFetch);
 
-    window.addEventListener("focus", refreshWhenVisible);
-    document.addEventListener("visibilitychange", refreshWhenVisible);
+    window.removeEventListener("focus", refreshWhenVisible);
+    document.removeEventListener("visibilitychange", refreshWhenVisible);
 
-    return () => {
-      cancelled = true;
-      window.clearInterval(intervalId);
-      window.removeEventListener("focus", refreshWhenVisible);
-      document.removeEventListener("visibilitychange", refreshWhenVisible);
-    };
-  }, [fetchNotifications, refreshNotifications, router]);
-
-  // CLOSE NOTIFICATION POPUP
+    void supabase.removeChannel(channel);
+  };
+  }, [fetchNotifications]);
 
   useEffect(() => {
     const handleOutsideClick = (event: MouseEvent) => {

@@ -1,4 +1,3 @@
-
 import { createClient, createAdminClient } from "@/lib/supabase-server";
 import { DataStore } from "@/lib/data-store";
 import AttendanceManager from "@/components/admin/AttendanceManager";

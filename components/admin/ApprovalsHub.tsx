@@ -1,6 +1,8 @@
 "use client";
+
 import { useState, useEffect, startTransition } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { createClient as createSupabaseBrowserClient } from "@/lib/supabase-browser";
 import {
   ProfileChangeRequest,
   LeaveRequest,
@@ -121,6 +123,7 @@ export default function ApprovalsHub({
   selectedLeaveId,
   initialLeaveStatus,
 }: ApprovalsHubProps) {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const requestedView = (searchParams.get("status")  ?? initialLeaveStatus ?? "pending").toLowerCase();
   const isHistoryView = requestedView === "history";
@@ -165,7 +168,26 @@ export default function ApprovalsHub({
   } | null>(null);
   const [wfhRequests, setWfhRequests] = useState<WfhRequest[]>(initialWfhRequests);
 
+  // Apply refreshed server data to the existing approval lists.
+  useEffect(() => {
+    const timeoutId = window.setTimeout(() => {
+      setProfileRequests(initialProfileRequests);
+      setLeaveRequests(initialLeaveRequests);
+      setAttendanceTickets(initialAttendanceTickets);
+      setResignationRequests(initialResignationRequests);
+      setWfhRequests(initialWfhRequests);
+    }, 0);
 
+    return () => {
+      window.clearTimeout(timeoutId);
+    };
+  }, [
+    initialProfileRequests,
+    initialLeaveRequests,
+    initialAttendanceTickets,
+    initialResignationRequests,
+    initialWfhRequests,
+  ]);
 
   const allRevertRequests = resignationRequests.flatMap((request) =>
     (request.revert_requests ?? []).map((revert) => ({
@@ -224,57 +246,84 @@ export default function ApprovalsHub({
   }, [isHistoryView, selectedLeaveId, requestedLeaveType, requestedTab]);
 
 
+  // Realtime synchronization for HR approval data.
   useEffect(() => {
-    let active = true;
+    const supabase = createSupabaseBrowserClient();
 
-    const refreshProfileRequests = async () => {
-      try {
-        const response = await fetch("/api/profile-change-requests", {
-          cache: "no-store",
-          headers: {
-            Accept: "application/json",
-          },
-        });
-        const data = await response.json();
-
-        if (!response.ok) {
-          throw new Error(
-            data?.error || "Could not refresh profile change requests."
-          );
+    const channel = supabase
+      .channel("hr-approvals-realtime")
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "profile_change_requests",
+        },
+        () => {
+          router.refresh();
         }
-
-        if (!Array.isArray(data)) {
-          throw new Error("The profile change request response was invalid.");
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "leave_requests",
+        },
+        () => {
+          router.refresh();
         }
-
-        if (active) {
-          setProfileRequests(data);
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "resignation_requests",
+        },
+        () => {
+          router.refresh();
         }
-      } catch (error) {
-        if (active) {
-          setFeedback({
-            msg:
-              error instanceof Error
-                ? error.message
-                : "Could not refresh profile change requests.",
-            type: "error",
-          });
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "wfh_requests",
+        },
+        () => {
+          router.refresh();
         }
-      }
-    };
-
-    const handleFocus = () => {
-      void refreshProfileRequests();
-    };
-
-    void refreshProfileRequests();
-    window.addEventListener("focus", handleFocus);
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "attendance_timesheet_tickets",
+        },() => {
+          router.refresh();
+        })
+        .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "notifications",
+        },
+        () => {
+          router.refresh();
+        }
+      )
+      .subscribe((status) => {
+        console.log("HR Approvals Realtime status:", status);
+      });
 
     return () => {
-      active = false;
-      window.removeEventListener("focus", handleFocus);
+      void supabase.removeChannel(channel);
     };
-  }, []);
+  }, [router]);
 
   // Open rejection dialogs
   const openLeaveRejectionDialog = (id: string) => {

@@ -203,6 +203,41 @@ export async function GET(
         { status: 404 }
       );
     }
+    // Private Cloudinary documents, including promotion letters.
+    else if (
+      document.cloudinary_public_id &&
+      document.cloudinary_resource_type === "raw"
+    ) {
+      if (
+        !document.cloudinary_public_id.startsWith(
+          "employee-promotions/"
+        )
+      ) {
+        return NextResponse.json(
+          { error: "Invalid document reference" },
+          { status: 400 }
+        );
+      }
+
+      const extension = getExtension(fileName);
+
+      if (extension !== ".pdf") {
+        return NextResponse.json(
+          { error: "Unsupported promotion document format" },
+          { status: 400 }
+        );
+      }
+
+      fileUrl = cloudinary.utils.private_download_url(
+        document.cloudinary_public_id,
+        "pdf",
+        {
+          resource_type: "raw",
+          type: "authenticated",
+          expires_at: Math.floor(Date.now() / 1000) + 60,
+        }
+      );
+    }
 
     const response = await fetch(fileUrl, {
       cache: "no-store",

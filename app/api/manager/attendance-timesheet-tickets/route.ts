@@ -486,10 +486,6 @@ export async function POST(request: NextRequest) {
         "id, employee_id, recipient_user_id, title, created_at"
       );
 
-    console.log("Notification recipients:", recipients);
-    console.log("Notification payload:", notifications);
-    console.log("Inserted notifications:", insertedNotifications);
-
     if (notificationError) {
       console.error(
         "Ticket notification insertion failed:",
