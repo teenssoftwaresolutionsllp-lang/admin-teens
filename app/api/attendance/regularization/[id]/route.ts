@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { DataStore } from '@/lib/data-store';
 import { createClient, createAdminClient } from '@/lib/supabase-server';
+import { requireHrPermission } from '@/lib/hr-permissions';
 
 export async function PATCH(
   request: Request,
@@ -37,8 +38,42 @@ export async function PATCH(
       );
     }
 
-    // TODO: Verify the authenticated user has an authorized HR/reviewer role
-    // using the project's existing role/permission logic.
+    const admin = await createAdminClient();
+
+    const { data: regLookup, error: regLookupError } = await admin
+      .from("attendance_regularizations")
+      .select("employee_id")
+      .eq("id", id)
+      .maybeSingle();
+
+    if (regLookupError || !regLookup) {
+      return NextResponse.json(
+        { success: false, error: "Regularization request not found" },
+        { status: 404 }
+      );
+    }
+
+    const { data: targetEmp } = await admin
+      .from("employees")
+      .select("department_id")
+      .eq("id", regLookup.employee_id)
+      .maybeSingle();
+
+    const guard = await requireHrPermission(
+      "attendance.regularization",
+      status === "approved" ? "approve" : "reject",
+      {
+        targetDepartmentId: targetEmp?.department_id ?? null,
+        targetEmployeeId: regLookup.employee_id,
+      }
+    );
+
+    if (!guard.ok) {
+      return NextResponse.json(
+        { success: false, error: guard.error },
+        { status: guard.status }
+      );
+    }
 
     const success = await DataStore.reviewAttendanceRegularization({
       id,
@@ -53,8 +88,6 @@ export async function PATCH(
         { status: 404 }
       );
     }
-
-    const admin = await createAdminClient();
 
     const { data: regularization, error: lookupError } = await admin
       .from("attendance_regularizations")

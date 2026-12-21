@@ -1,58 +1,19 @@
 import { NextResponse } from 'next/server';
-import { createClient, createAdminClient } from '@/lib/supabase-server';
+import { createAdminClient } from '@/lib/supabase-server';
 import { DataStore } from '@/lib/data-store';
+import { requireHrPermission } from '@/lib/hr-permissions';
 
 export async function GET(request: Request) {
   try {
-    const supabase = await createClient();
-    let user = null;
-
-    try {
-      const { data } = await supabase.auth.getUser();
-      user = data?.user || null;
-    } catch {
-      // ignore
-    }
-
-    if (!user) {
-      try {
-        const { data: { session } } = await supabase.auth.getSession();
-        user = session?.user || null;
-      } catch {
-        // ignore
-      }
-    }
-
-        // Only HR and CEO can access the complete employee list.
-    if (!user) {
+    const guard = await requireHrPermission("employees.directory", "view");
+    if (!guard.ok) {
       return NextResponse.json(
-        { error: "Unauthorized" },
-        { status: 401 }
+        { error: guard.error },
+        { status: guard.status }
       );
     }
 
-    const authAdminClient = await createAdminClient();
-
-    const { data: authProfile, error: authProfileError } =
-      await authAdminClient
-        .from("profiles")
-        .select("role")
-        .eq("id", user.id)
-        .maybeSingle();
-
-    if (authProfileError || !authProfile) {
-      return NextResponse.json(
-        { error: "Unable to verify user permissions." },
-        { status: 403 }
-      );
-    }
-
-    if (!["hr", "ceo"].includes(authProfile.role)) {
-      return NextResponse.json(
-        { error: "You are not authorized to access the employee list." },
-        { status: 403 }
-      );
-    }
+    const user = { id: guard.context.userId };
 
 
 
@@ -209,6 +170,14 @@ export async function GET(request: Request) {
 
     // Retrieve from DataStore (which connects to DB and syncs cache)
     let employees = await DataStore.getEmployees();
+
+    if (guard.allowedDepartmentIds !== null) {
+      employees = employees.filter(
+        (emp) =>
+          emp.department_id &&
+          guard.allowedDepartmentIds!.includes(emp.department_id)
+      );
+    }
 
     if (search) {
       const searchLower = search.toLowerCase();

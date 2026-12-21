@@ -78,6 +78,7 @@ interface ReportingManagerAssignmentsProps {
   projects: AssignmentOption[];
   initialHistory?: HistoryEntry[];
   initialTransferRequests?: TransferRequest[];
+  employeesBasePath?: string;
 }
 
 type ActiveTab =
@@ -350,6 +351,7 @@ export default function ReportingManagerAssignments({
   projects: initialProjects,
   initialHistory,
   initialTransferRequests,
+  employeesBasePath = "/dashboard/employees",
 }: ReportingManagerAssignmentsProps) {
   const router = useAppRouter();
 
@@ -1409,7 +1411,7 @@ const filteredEmployees = useMemo(() => {
         <div>
           <div className="flex items-center gap-2 text-xs font-medium text-slate-500">
             <Link
-              href="/dashboard/employees"
+              href={employeesBasePath}
               className="transition hover:text-indigo-600"
             >
               Employees
@@ -1441,7 +1443,7 @@ const filteredEmployees = useMemo(() => {
           </button>
 
           <Link
-            href="/dashboard/employees"
+            href={employeesBasePath}
             className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800"
           >
             <Users className="h-4 w-4" />
@@ -1925,7 +1927,7 @@ const filteredEmployees = useMemo(() => {
                               <div className="min-w-0">
                                 <div className="flex flex-wrap items-center gap-2">
                                   <Link
-                                    href={`/dashboard/employees/${emp.id}`}
+                                    href={`${employeesBasePath}/${emp.id}`}
                                     className="truncate text-sm font-semibold text-slate-900 hover:text-indigo-600 hover:underline"
                                   >
                                     {getFullName(emp)}
@@ -2494,7 +2496,7 @@ const filteredEmployees = useMemo(() => {
                               <EmployeeAvatar employee={emp} />
                               <div className="min-w-0">
                                 <Link
-                                  href={`/dashboard/employees/${emp.id}`}
+                                  href={`${employeesBasePath}/${emp.id}`}
                                   className="truncate text-sm font-semibold text-slate-700 hover:text-indigo-600 hover:underline"
                                 >
                                   {getFullName(emp)}
@@ -2716,7 +2718,7 @@ const filteredEmployees = useMemo(() => {
                                       <div className="min-w-0">
                                         <div className="flex flex-wrap items-center gap-2">
                                           <Link
-                                            href={`/dashboard/employees/${report.id}`}
+                                            href={`${employeesBasePath}/${report.id}`}
                                             className="truncate text-xs font-semibold text-slate-800 hover:text-indigo-600 hover:underline"
                                           >
                                             {getFullName(report)}
@@ -2772,7 +2774,7 @@ const filteredEmployees = useMemo(() => {
                                     >
                                       <div className="min-w-0">
                                         <Link
-                                          href={`/dashboard/employees/${report.id}`}
+                                          href={`${employeesBasePath}/${report.id}`}
                                           className="truncate text-xs font-semibold text-slate-600 hover:text-indigo-600 hover:underline"
                                         >
                                           {getFullName(report)}

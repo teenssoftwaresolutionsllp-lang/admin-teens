@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
-import { createClient, createAdminClient } from '@/lib/supabase-server';
+import { createAdminClient } from '@/lib/supabase-server';
 import { getPendingFinalAttendanceForPayroll } from '@/lib/payroll/attendance-readiness';
+import { requireHrPermission } from '@/lib/hr-permissions';
 import {
   calculateMasterPayrollRow,
   calculateEmployeeLopDays,
@@ -27,61 +28,21 @@ const monthNames = [
 
 export async function POST(request: Request) {
   try {
-    const supabase = await createClient();
+    const body = await request.json();
+    const { employeeId, month, year, additionalEarnings = [] } = body;
 
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const guard = await requireHrPermission("payroll.runs", "execute", {
+      targetEmployeeId: typeof employeeId === "string" ? employeeId : null,
+    });
 
-    if (!user) {
+    if (!guard.ok) {
       return NextResponse.json(
-        { error: "Unauthorized" },
-        { status: 401 }
+        { error: guard.error },
+        { status: guard.status }
       );
     }
 
     const admin = await createAdminClient();
-
-    const { data: profile, error: profileError } = await supabase
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (profileError) {
-      throw new Error(`Failed to load profile: ${profileError.message}`);
-    }
-
-    let hasPayrollAccess =
-      profile?.role === "ceo" || profile?.role === "hr";
-
-    if (!hasPayrollAccess) {
-      const { data: employeePermission, error: permissionError } =
-        await admin
-          .from("employees")
-          .select("is_payroll_hr")
-          .eq("user_id", user.id)
-          .maybeSingle();
-
-      if (permissionError) {
-        throw new Error(
-          `Failed to load payroll permissions: ${permissionError.message}`
-        );
-      }
-
-      hasPayrollAccess =
-        employeePermission?.is_payroll_hr === true;
-    }
-
-    if (!hasPayrollAccess) {
-      return NextResponse.json(
-        { error: "Forbidden: Payroll HR or CEO access required" },
-        { status: 403 }
-      );
-    }
-
-    const body = await request.json();
-    const { employeeId, month, year, additionalEarnings = [] } = body;
 
     // =========================================================
     // BASIC VALIDATION
@@ -172,6 +133,19 @@ export async function POST(request: Request) {
           error: "Employee not found.",
         },
         { status: 404 }
+      );
+    }
+
+    if (
+      guard.allowedDepartmentIds !== null &&
+      (!employee.department_id ||
+        !guard.allowedDepartmentIds.includes(employee.department_id))
+    ) {
+      return NextResponse.json(
+        {
+          error: "You are not authorized to run payroll for this department.",
+        },
+        { status: 403 }
       );
     }
 

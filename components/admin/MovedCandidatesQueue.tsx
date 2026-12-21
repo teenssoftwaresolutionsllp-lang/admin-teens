@@ -65,6 +65,7 @@ export type MovedCandidate = {
 
 interface MovedCandidatesQueueProps {
   candidates: MovedCandidate[];
+  basePath?: string;
 }
 
 function formatDate(dateStr?: string | null) {
@@ -183,6 +184,7 @@ function getTodayStr() {
 
 export default function MovedCandidatesQueue({
   candidates,
+  basePath = "/dashboard/employees/add",
 }: MovedCandidatesQueueProps) {
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedDepartment, setSelectedDepartment] = useState("all");
@@ -495,7 +497,7 @@ export default function MovedCandidatesQueue({
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-600">
-              Link Not Sent
+              Onboarding Link Not Sent
             </span>
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-600 text-white shadow-xs">
               <Sparkles className="h-4 w-4" />
@@ -936,7 +938,7 @@ export default function MovedCandidatesQueue({
 
               const onboardingBadge = getOnboardingBadge(candidate);
 
-              const targetUrl = `/dashboard/employees/add?candidateId=${encodeURIComponent(
+              const targetUrl = `${basePath}?candidateId=${encodeURIComponent(
                 candidate.id
               )}`;
 
@@ -1089,7 +1091,7 @@ export default function MovedCandidatesQueue({
 
                     const onboardingBadge = getOnboardingBadge(candidate);
 
-                    const targetUrl = `/dashboard/employees/add?candidateId=${encodeURIComponent(
+                    const targetUrl = `${basePath}?candidateId=${encodeURIComponent(
                       candidate.id
                     )}`;
 

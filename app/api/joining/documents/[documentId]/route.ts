@@ -1,39 +1,18 @@
 import { NextResponse } from "next/server";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { createAdminClient } from "@/lib/supabase-server";
 import { cloudinary } from "@/lib/cloudinary-client";
+import { requireHrPermission } from "@/lib/hr-permissions";
+import { requireJoiningCandidatePermission } from "@/lib/joining-auth";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 async function authorizeHr() {
-  const supabase = await createClient();
-
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
-
-  if (authError || !user) {
-    return { error: "Unauthorized", status: 401 as const };
+  const guard = await requireHrPermission("onboarding.candidates", "view");
+  if (!guard.ok) {
+    return { error: guard.error, status: guard.status };
   }
-
   const admin = await createAdminClient();
-
-  const { data: profile, error } = await admin
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  if (error) {
-    console.error("Document role check failed:", error.message);
-    return { error: "Unable to verify access", status: 500 as const };
-  }
-
-  if (profile?.role !== "hr") {
-    return { error: "HR access required", status: 403 as const };
-  }
-
   return { admin };
 }
 
@@ -87,6 +66,18 @@ export async function GET(
       return NextResponse.json(
         { error: "Joining document not found." },
         { status: 404 }
+      );
+    }
+
+    const candGuard = await requireJoiningCandidatePermission(
+      record.candidate_id,
+      "onboarding.candidates",
+      "view"
+    );
+    if (!candGuard.ok) {
+      return NextResponse.json(
+        { error: candGuard.error },
+        { status: candGuard.status }
       );
     }
 

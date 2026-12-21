@@ -4,8 +4,8 @@ import type {
   UploadApiResponse,
 } from "cloudinary";
 
-import { createClient, createAdminClient } from "@/lib/supabase-server";
 import { cloudinary } from "@/lib/cloudinary-client";
+import { requireJoiningCandidatePermission } from "@/lib/joining-auth";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -27,42 +27,19 @@ const ALLOWED_MIME_TYPES = [
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 ];
 
-async function authorizeHr() {
-  const supabase = await createClient();
-
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
-
-  if (authError || !user) {
-    return { error: "Unauthorized", status: 401 as const };
+async function authorizeHr(candidateId: string) {
+  const guard = await requireJoiningCandidatePermission(
+    candidateId,
+    "onboarding.candidates",
+    "edit"
+  );
+  if (!guard.ok) {
+    return { error: guard.error, status: guard.status };
   }
-
-  const admin = await createAdminClient();
-
-  const { data: profile, error } = await admin
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  if (error) {
-    console.error("[Joining Documents] Role check failed:", error);
-    return {
-      error: "Unable to verify access",
-      status: 500 as const,
-    };
-  }
-
-  if (profile?.role !== "hr") {
-    return {
-      error: "HR access required",
-      status: 403 as const,
-    };
-  }
-
-  return { admin, user };
+  return {
+    admin: guard.admin,
+    user: { id: guard.context.userId },
+  };
 }
 
 function uploadPrivateDocument(
@@ -111,25 +88,14 @@ export async function POST(
   let documentSaved = false;
 
   try {
-    const auth = await authorizeHr();
+    const { id: candidateId } = await context.params;
+
+    const auth = await authorizeHr(candidateId);
 
     if ("error" in auth) {
       return NextResponse.json(
         { error: auth.error },
         { status: auth.status }
-      );
-    }
-
-    const { id: candidateId } = await context.params;
-
-    if (
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-        candidateId
-      )
-    ) {
-      return NextResponse.json(
-        { error: "Invalid candidate ID." },
-        { status: 400 }
       );
     }
 

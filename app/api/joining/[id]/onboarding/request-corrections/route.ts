@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { requireJoiningCandidatePermission } from "@/lib/joining-auth";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -22,48 +22,21 @@ export async function POST(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    // 1. Authenticate the current user.
-    const supabase = await createClient();
-
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return responseError("Unauthorized.", 401);
-    }
-
-    // 2. Verify HR or CEO role.
-    const admin = await createAdminClient();
-
-    const { data: profile, error: profileError } = await admin
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (profileError) {
-      console.error(
-        "[Onboarding Corrections] Role lookup failed:",
-        profileError
-      );
-
-      return responseError("Unable to verify access.", 500);
-    }
-
-    const role = String(profile?.role || "").toLowerCase();
-
-    if (!["hr", "ceo"].includes(role)) {
-      return responseError("HR or CEO access required.", 403);
-    }
-
-    // 3. Validate candidate ID.
     const { id: candidateId } = await context.params;
 
-    if (!UUID_PATTERN.test(candidateId)) {
-      return responseError("Invalid candidate ID.", 400);
+    const guard = await requireJoiningCandidatePermission(
+      candidateId,
+      "onboarding.documents",
+      "reject"
+    );
+
+    if (!guard.ok) {
+      return responseError(guard.error, guard.status);
     }
+
+    const admin = guard.admin;
+    const user = { id: guard.context.userId };
+    const role = guard.context.role;
 
     // 4. Validate correction instructions.
     let body: unknown;
