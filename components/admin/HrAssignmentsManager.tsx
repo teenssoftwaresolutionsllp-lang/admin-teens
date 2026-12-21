@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   APPROVAL_OR_SENSITIVE_ACTIONS,
   HR_PERMISSION_CATALOG,
-  HR_SPECIALIZATIONS,
   HR_SPECIALIZATION_LABELS,
   formatModuleActionLabel,
   type HrAction,
@@ -21,6 +20,7 @@ import {
   XCircle,
   Edit3,
   History,
+  Search,
 } from "lucide-react";
 
 interface EmployeeOption {
@@ -28,6 +28,7 @@ interface EmployeeOption {
   employee_id: string | null;
   first_name: string | null;
   last_name: string | null;
+  email?: string | null;
   designation: string | null;
   department?: string | null;
 }
@@ -102,6 +103,8 @@ export default function HrAssignmentsManager({ employees }: Props) {
   const [expiresAt, setExpiresAt] = useState("");
   const [notes, setNotes] = useState("");
   const [showAudit, setShowAudit] = useState(false);
+  const [employeeSearch, setEmployeeSearch] = useState("");
+  const [showDropdown, setShowDropdown] = useState(false);
 
   const fetchAssignments = useCallback(async () => {
     const res = await fetch("/api/hr-assignments", { credentials: "include" });
@@ -150,9 +153,198 @@ export default function HrAssignmentsManager({ employees }: Props) {
     [hrRole]
   );
 
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  const getAssignmentStatusBadge = (row: AssignmentRow) => {
+    if (row.status === "pending") {
+      return {
+        label:
+          row.effective_from > todayIso
+            ? `Pending • Effective ${row.effective_from}`
+            : "Pending Approval",
+        className: "bg-amber-50 text-amber-700 border border-amber-200",
+      };
+    }
+    if (row.status === "active" && row.effective_from > todayIso) {
+      return {
+        label: `Scheduled • Effective ${row.effective_from}`,
+        className: "bg-sky-50 text-sky-700 border border-sky-200",
+      };
+    }
+    if (row.status === "active") {
+      return {
+        label: "Active",
+        className: "bg-emerald-50 text-emerald-700 border border-emerald-200",
+      };
+    }
+    if (row.status === "suspended") {
+      return {
+        label: "Suspended",
+        className: "bg-amber-50 text-amber-700 border border-amber-200",
+      };
+    }
+    return {
+      label: row.status,
+      className: "bg-slate-100 text-slate-600 border border-slate-200",
+    };
+  };
+
+  // List employees who have a non-revoked HR role assignment (including pending & future-dated)
+  // OR an active HR designation.
+  const hrEmployees = useMemo(() => {
+    const byId = new Map<
+      string,
+      {
+        id: string;
+        employee_id: string | null;
+        first_name: string | null;
+        last_name: string | null;
+        email: string | null;
+        designation: string | null;
+        roles: HrSpecialization[];
+        hasFutureEffective: boolean;
+        hasPending: boolean;
+      }
+    >();
+
+    for (const row of assignments) {
+      if (row.status === "revoked") continue;
+      const isFuture = row.effective_from > todayIso;
+      const isPending = row.status === "pending";
+      const existing = byId.get(row.employee_id);
+      if (existing) {
+        if (!existing.roles.includes(row.hr_role)) {
+          existing.roles.push(row.hr_role);
+        }
+        if (isFuture) existing.hasFutureEffective = true;
+        if (isPending) existing.hasPending = true;
+        continue;
+      }
+      const empFromProp = employees.find((e) => e.id === row.employee_id);
+      const emp = row.employee ?? empFromProp;
+      byId.set(row.employee_id, {
+        id: row.employee_id,
+        employee_id: emp?.employee_id ?? empFromProp?.employee_id ?? null,
+        first_name: emp?.first_name ?? empFromProp?.first_name ?? null,
+        last_name: emp?.last_name ?? empFromProp?.last_name ?? null,
+        email:
+          (row.employee?.email ?? empFromProp?.email ?? null) || null,
+        designation: emp?.designation ?? empFromProp?.designation ?? null,
+        roles: [row.hr_role],
+        hasFutureEffective: isFuture,
+        hasPending: isPending,
+      });
+    }
+
+    for (const emp of employees) {
+      if (byId.has(emp.id)) continue;
+      const desig = String(emp.designation ?? "").toLowerCase();
+      if (/\bhr\b/.test(desig) || desig.includes("human resource")) {
+        byId.set(emp.id, {
+          id: emp.id,
+          employee_id: emp.employee_id ?? null,
+          first_name: emp.first_name ?? null,
+          last_name: emp.last_name ?? null,
+          email: emp.email ?? null,
+          designation: emp.designation ?? null,
+          roles: [],
+          hasFutureEffective: false,
+          hasPending: false,
+        });
+      }
+    }
+
+    return Array.from(byId.values());
+  }, [assignments, employees, todayIso]);
+
+  const filteredHrEmployees = useMemo(() => {
+    const q = employeeSearch.trim().toLowerCase();
+    if (!q) return hrEmployees;
+    return hrEmployees.filter((emp) => {
+      const fullName = `${emp.first_name ?? ""} ${emp.last_name ?? ""}`
+        .trim()
+        .toLowerCase();
+      const empId = String(emp.employee_id ?? "").toLowerCase();
+      const email = String(emp.email ?? "").toLowerCase();
+      return fullName.includes(q) || empId.includes(q) || email.includes(q);
+    });
+  }, [hrEmployees, employeeSearch]);
+
+  const selectedEmployeeAssignments = useMemo(() => {
+    if (!employeeId) return [];
+    return assignments.filter(
+      (a) => a.employee_id === employeeId && a.status !== "revoked"
+    );
+  }, [assignments, employeeId]);
+
+  const loadAssignmentIntoForm = (row: AssignmentRow) => {
+    const empFromProp = employees.find((e) => e.id === row.employee_id);
+    const emp = row.employee ?? empFromProp;
+    const name = `${emp?.first_name ?? ""} ${emp?.last_name ?? ""}`.trim();
+    const empCode = emp?.employee_id ?? empFromProp?.employee_id ?? "";
+    const empEmail = row.employee?.email ?? empFromProp?.email ?? "";
+    if (name || empCode || empEmail) {
+      setEmployeeSearch(
+        `${name || "Employee"}${empCode ? ` (${empCode})` : ""}${empEmail ? ` • ${empEmail}` : ""}`
+      );
+    }
+    setEditingId(row.id);
+    setEmployeeId(row.employee_id);
+    setHrRole(row.hr_role);
+    setScopeType(row.scope_type);
+    setSelectedDepartments((row.departments ?? []).map((d) => d.department_id));
+    setSelectedPermissions(
+      new Set((row.permissions ?? []).map((p) => `${p.module}:${p.action}`))
+    );
+    setEffectiveFrom(row.effective_from);
+    setExpiresAt(row.expires_at ?? "");
+    setNotes(row.notes ?? "");
+    setError("");
+    setSuccess("");
+  };
+
+  const handleEmployeeChange = (nextEmployeeId: string) => {
+    if (!nextEmployeeId) {
+      resetForm();
+      setEmployeeSearch("");
+      return;
+    }
+
+    const empObj = hrEmployees.find((e) => e.id === nextEmployeeId);
+    if (empObj) {
+      const name = `${empObj.first_name ?? ""} ${empObj.last_name ?? ""}`.trim();
+      setEmployeeSearch(
+        `${name}${empObj.employee_id ? ` (${empObj.employee_id})` : ""}${empObj.email ? ` • ${empObj.email}` : ""}`
+      );
+    }
+    setShowDropdown(false);
+
+    const empAssignments = assignments.filter(
+      (a) => a.employee_id === nextEmployeeId && a.status !== "revoked"
+    );
+    const preferred =
+      empAssignments.find((a) => a.status === "active") ?? empAssignments[0];
+
+    if (preferred) {
+      loadAssignmentIntoForm(preferred);
+    } else {
+      setEditingId(null);
+      setEmployeeId(nextEmployeeId);
+      setScopeType("department");
+      setSelectedDepartments([]);
+      setSelectedPermissions(new Set());
+      setExpiresAt("");
+      setNotes("");
+      setError("");
+      setSuccess("");
+    }
+  };
+
   const resetForm = () => {
     setEditingId(null);
     setEmployeeId("");
+    setEmployeeSearch("");
+    setShowDropdown(false);
     setHrRole("recruitment");
     setScopeType("department");
     setSelectedDepartments([]);
@@ -191,19 +383,7 @@ export default function HrAssignmentsManager({ employees }: Props) {
   };
 
   const startEdit = (row: AssignmentRow) => {
-    setEditingId(row.id);
-    setEmployeeId(row.employee_id);
-    setHrRole(row.hr_role);
-    setScopeType(row.scope_type);
-    setSelectedDepartments((row.departments ?? []).map((d) => d.department_id));
-    setSelectedPermissions(
-      new Set((row.permissions ?? []).map((p) => `${p.module}:${p.action}`))
-    );
-    setEffectiveFrom(row.effective_from);
-    setExpiresAt(row.expires_at ?? "");
-    setNotes(row.notes ?? "");
-    setError("");
-    setSuccess("");
+    loadAssignmentIntoForm(row);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
@@ -228,10 +408,12 @@ export default function HrAssignmentsManager({ employees }: Props) {
 
     setSaving(true);
     try {
-      const url = editingId ? `/api/hr-assignments/${editingId}` : "/api/hr-assignments";
-      const method = editingId ? "PATCH" : "POST";
+      const isSyntheticEdit = Boolean(editingId && editingId.startsWith("promo-"));
+      const shouldPatch = Boolean(editingId && !isSyntheticEdit);
+      const url = shouldPatch ? `/api/hr-assignments/${editingId}` : "/api/hr-assignments";
+      const method = shouldPatch ? "PATCH" : "POST";
 
-      const payload = editingId
+      const payload = shouldPatch
         ? {
             action: "update",
             scope_type: scopeType,
@@ -338,77 +520,153 @@ export default function HrAssignmentsManager({ employees }: Props) {
         )}
 
         <form onSubmit={handleSubmit} className="mt-5 space-y-6">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
-            <div>
+          <div className="space-y-3">
+            <div className="relative">
               <label className="block text-sm font-medium text-slate-700">
-                Employee
+                HR Employee (search by name, ID, or email)
               </label>
-              <select
-                required
-                disabled={Boolean(editingId)}
-                value={employeeId}
-                onChange={(e) => setEmployeeId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 disabled:bg-slate-100"
-              >
-                <option value="">Select active employee...</option>
-                {employees.map((emp) => (
-                  <option key={emp.id} value={emp.id}>
-                    {emp.first_name} {emp.last_name} ({emp.employee_id ?? "No ID"})
-                  </option>
-                ))}
-              </select>
+              <div className="relative mt-1">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={employeeSearch}
+                  onFocus={() => setShowDropdown(true)}
+                  onBlur={() => setTimeout(() => setShowDropdown(false), 150)}
+                  onChange={(e) => {
+                    setEmployeeSearch(e.target.value);
+                    setShowDropdown(true);
+                    if (!e.target.value.trim()) {
+                      setEmployeeId("");
+                      setEditingId(null);
+                    }
+                  }}
+                  placeholder={
+                    loading
+                      ? "Loading HR employees..."
+                      : "Search by employee name, ID, or email..."
+                  }
+                  className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-9 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                />
+                {(employeeSearch || employeeId) && (
+                  <button
+                    type="button"
+                    onClick={() => handleEmployeeChange("")}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-medium text-slate-400 hover:text-slate-700"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              {showDropdown && (
+                <div className="absolute z-20 mt-1 max-h-60 w-full overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg">
+                  {loading ? (
+                    <p className="px-3 py-2 text-xs text-slate-500">
+                      Loading HR employees...
+                    </p>
+                  ) : filteredHrEmployees.length === 0 ? (
+                    <p className="px-3 py-2 text-xs text-slate-500">
+                      No matching HR employees found.
+                    </p>
+                  ) : (
+                    filteredHrEmployees.map((emp) => {
+                      const fullName = `${emp.first_name ?? ""} ${emp.last_name ?? ""}`.trim();
+                      const roleText =
+                        emp.roles.length > 0
+                          ? emp.roles
+                              .map((r) => HR_SPECIALIZATION_LABELS[r]?.label ?? r)
+                              .join(", ")
+                          : emp.designation || "HR";
+                      return (
+                        <button
+                          key={emp.id}
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => handleEmployeeChange(emp.id)}
+                          className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm transition hover:bg-indigo-50 ${
+                            employeeId === emp.id ? "bg-indigo-50" : ""
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-medium text-slate-900">
+                              {fullName || "Employee"}{" "}
+                              <span className="text-xs font-normal text-slate-500">
+                                ({emp.employee_id ?? "No ID"})
+                              </span>
+                            </p>
+                            {emp.email && (
+                              <p className="truncate text-xs text-slate-500">
+                                {emp.email}
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex shrink-0 flex-col items-end gap-1">
+                            <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
+                              {roleText}
+                            </span>
+                            {emp.hasPending && (
+                              <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700">
+                                Pending Approval
+                              </span>
+                            )}
+                            {!emp.hasPending && emp.hasFutureEffective && (
+                              <span className="rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700">
+                                Future Effective
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              )}
             </div>
 
-            <div>
-              <label className="block text-sm font-medium text-slate-700">
-                HR Specialization
-              </label>
-              <select
-                disabled={Boolean(editingId)}
-                value={hrRole}
-                onChange={(e) => {
-                  setHrRole(e.target.value as HrSpecialization);
-                  setSelectedPermissions(new Set());
-                }}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 disabled:bg-slate-100"
-              >
-                {HR_SPECIALIZATIONS.map((spec) => (
-                  <option key={spec} value={spec}>
-                    {HR_SPECIALIZATION_LABELS[spec].label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-slate-700">
-                Effective From
-              </label>
-              <input
-                type="date"
-                required
-                disabled={Boolean(editingId)}
-                value={effectiveFrom}
-                onChange={(e) => setEffectiveFrom(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 disabled:bg-slate-100"
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-slate-700">
-                Expires On (Optional)
-              </label>
-              <input
-                type="date"
-                value={expiresAt}
-                min={effectiveFrom}
-                onChange={(e) => setExpiresAt(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
-              />
-            </div>
+            {selectedEmployeeAssignments.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-medium text-slate-500">
+                  Assigned Roles:
+                </span>
+                {selectedEmployeeAssignments.map((row) => {
+                  const badge = getAssignmentStatusBadge(row);
+                  return (
+                    <button
+                      key={row.id}
+                      type="button"
+                      onClick={() => loadAssignmentIntoForm(row)}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                        editingId === row.id
+                          ? "border-indigo-600 bg-indigo-600 text-white"
+                          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      <span>
+                        {HR_SPECIALIZATION_LABELS[row.hr_role]?.label ?? row.hr_role}
+                      </span>
+                      <span
+                        className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                          editingId === row.id
+                            ? "bg-white/20 text-white"
+                            : badge.className
+                        }`}
+                      >
+                        {badge.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
-          {/* Scope selector */}
+          {!employeeId ? (
+            <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
+              Select an HR employee above to view, edit, or revoke their Access Scope and Granular Module &amp; Action Permissions.
+            </div>
+          ) : (
+            <>
+              {/* Scope selector */}
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
             <label className="block text-sm font-medium text-slate-800">
               Access Scope
@@ -548,7 +806,40 @@ export default function HrAssignmentsManager({ employees }: Props) {
             />
           </div>
 
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-end gap-3">
+            {editingId &&
+              (() => {
+                const currentRow = assignments.find((a) => a.id === editingId);
+                if (!currentRow || currentRow.status === "revoked") return null;
+                return (
+                  <>
+                    {currentRow.status === "active" ? (
+                      <button
+                        type="button"
+                        onClick={() => handleStatusChange(currentRow.id, "suspend")}
+                        className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm font-semibold text-amber-700 transition hover:bg-amber-100"
+                      >
+                        Suspend Role
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleStatusChange(currentRow.id, "activate")}
+                        className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-700 transition hover:bg-emerald-100"
+                      >
+                        Activate Role
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleStatusChange(currentRow.id, "revoke")}
+                      className="rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-sm font-semibold text-red-700 transition hover:bg-red-100"
+                    >
+                      Revoke Role
+                    </button>
+                  </>
+                );
+              })()}
             <button
               type="submit"
               disabled={saving}
@@ -562,6 +853,8 @@ export default function HrAssignmentsManager({ employees }: Props) {
                   : "Grant HR Assignment"}
             </button>
           </div>
+            </>
+          )}
         </form>
       </div>
 

@@ -3,8 +3,10 @@ import { createClient, createAdminClient } from "@/lib/supabase-server";
 import {
   HR_PERMISSION_CATALOG,
   HR_SPECIALIZATIONS,
+  getOperationalPermissionsForRole,
   isValidModuleAction,
   logHrAuditEvent,
+  type HrAction,
   type HrSpecialization,
 } from "@/lib/hr-permissions";
 
@@ -49,11 +51,12 @@ export async function GET() {
 
     const admin = await createAdminClient();
 
-    const [assignmentsRes, departmentsRes, auditRes] = await Promise.all([
-      admin
-        .from("hr_role_assignments")
-        .select(
-          `
+    const [assignmentsRes, departmentsRes, auditRes, promotionsRes] =
+      await Promise.all([
+        admin
+          .from("hr_role_assignments")
+          .select(
+            `
           *,
           employee:employees(
             id,
@@ -75,23 +78,154 @@ export async function GET() {
             action
           )
         `
-        )
-        .order("created_at", { ascending: false }),
-      admin.from("departments").select("id, name").order("name"),
-      admin
-        .from("hr_permission_audit_logs")
-        .select("*")
-        .order("created_at", { ascending: false })
-        .limit(50),
-    ]);
+          )
+          .order("created_at", { ascending: false }),
+        admin.from("departments").select("id, name").order("name"),
+        admin
+          .from("hr_permission_audit_logs")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(50),
+        admin
+          .from("employee_promotions")
+          .select(
+            `
+            id,
+            employee_id,
+            hr_roles,
+            hr_role_scopes,
+            effective_date,
+            status,
+            created_at,
+            employee:employees(
+              id,
+              employee_id,
+              first_name,
+              last_name,
+              email,
+              designation,
+              department_id,
+              status
+            )
+          `
+          )
+          .in("status", ["pending", "approved", "applied"])
+          .order("created_at", { ascending: false }),
+      ]);
 
     if (assignmentsRes.error) throw assignmentsRes.error;
     if (departmentsRes.error) throw departmentsRes.error;
 
+    const departmentsList = departmentsRes.data ?? [];
+    const deptById = new Map<string, { id: string; name: string }>(
+      departmentsList.map((d) => [d.id, d])
+    );
+
+    const existingAssignments = assignmentsRes.data ?? [];
+    const managedPromoRoleKeys = new Set<string>();
+    for (const row of existingAssignments) {
+      if (row.promotion_id) {
+        managedPromoRoleKeys.add(`${row.promotion_id}::${row.hr_role}`);
+      }
+    }
+
+    const mergedAssignments: unknown[] = [...existingAssignments];
+
+    // Include unsynced employee_promotions (including pending & future-dated effective_date)
+    if (!promotionsRes.error) {
+      for (const promo of promotionsRes.data ?? []) {
+        const promoRoles = Array.isArray(promo.hr_roles) ? promo.hr_roles : [];
+        if (promoRoles.length === 0) continue;
+
+        const scopesObj =
+          promo.hr_role_scopes && typeof promo.hr_role_scopes === "object"
+            ? (promo.hr_role_scopes as Record<string, Record<string, unknown>>)
+            : {};
+
+        const emp = Array.isArray(promo.employee)
+          ? promo.employee[0]
+          : promo.employee;
+
+        for (const rawRole of promoRoles) {
+          if (!HR_SPECIALIZATIONS.includes(rawRole as HrSpecialization)) continue;
+          const hrRole = rawRole as HrSpecialization;
+          if (managedPromoRoleKeys.has(`${promo.id}::${hrRole}`)) continue;
+
+          const scopeData = scopesObj[hrRole];
+          const isCompanyWide = scopeData?.scope === "all";
+          const expiresAt =
+            typeof scopeData?.expires_at === "string"
+              ? scopeData.expires_at
+              : null;
+
+          const deptIdsFromArray = Array.isArray(scopeData?.department_ids)
+            ? (scopeData.department_ids as unknown[]).filter(
+                (d): d is string => typeof d === "string" && d.length > 0
+              )
+            : [];
+          const singleDeptId =
+            typeof scopeData?.department_id === "string" &&
+            scopeData.department_id.length > 0
+              ? [scopeData.department_id]
+              : [];
+          const resolvedDeptIds = isCompanyWide
+            ? []
+            : deptIdsFromArray.length > 0
+              ? deptIdsFromArray
+              : singleDeptId.length > 0
+                ? singleDeptId
+                : emp?.department_id
+                  ? [emp.department_id]
+                  : [];
+
+          const rawPerms = Array.isArray(scopeData?.permissions)
+            ? (scopeData.permissions as Array<{ module?: string; action?: string }>)
+            : [];
+          const validExplicitPerms = rawPerms
+            .filter(
+              (p): p is { module: string; action: HrAction } =>
+                typeof p?.module === "string" &&
+                typeof p?.action === "string" &&
+                isValidModuleAction(p.module, p.action)
+            )
+            .map((p) => ({ module: p.module, action: p.action }));
+
+          const resolvedPerms =
+            validExplicitPerms.length > 0
+              ? validExplicitPerms
+              : getOperationalPermissionsForRole(hrRole);
+
+          mergedAssignments.push({
+            id: `promo-${promo.id}-${hrRole}`,
+            employee_id: promo.employee_id,
+            promotion_id: promo.id,
+            hr_role: hrRole,
+            scope_type: isCompanyWide ? "company_wide" : "department",
+            status: promo.status === "pending" ? "pending" : "active",
+            effective_from: promo.effective_date,
+            expires_at: expiresAt,
+            revoke_reason: null,
+            notes: "Loaded from employee promotion",
+            created_at: promo.created_at,
+            employee: emp ?? null,
+            departments: resolvedDeptIds.map((deptId) => ({
+              department_id: deptId,
+              department: deptById.get(deptId) ?? null,
+            })),
+            permissions: resolvedPerms.map((p, idx) => ({
+              id: `promo-perm-${promo.id}-${hrRole}-${idx}`,
+              module: p.module,
+              action: p.action,
+            })),
+          });
+        }
+      }
+    }
+
     return NextResponse.json({
       success: true,
-      assignments: assignmentsRes.data ?? [],
-      departments: departmentsRes.data ?? [],
+      assignments: mergedAssignments,
+      departments: departmentsList,
       auditLogs: auditRes.data ?? [],
     });
   } catch (error) {

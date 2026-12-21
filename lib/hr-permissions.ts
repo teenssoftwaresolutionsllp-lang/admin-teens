@@ -65,7 +65,7 @@ function getIndiaTodayDate(): string {
   }).format(new Date());
 }
 
-function getOperationalPermissionsForRole(
+export function getOperationalPermissionsForRole(
   hrRole: HrSpecialization
 ): Array<{ module: string; action: HrAction }> {
   const perms: Array<{ module: string; action: HrAction }> = [];
