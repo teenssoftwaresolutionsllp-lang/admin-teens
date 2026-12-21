@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { createAdminClient } from "@/lib/supabase-server";
 import { cloudinary } from "@/lib/cloudinary-client";
+import { requireHrPermission } from "@/lib/hr-permissions";
+import { requireJoiningCandidatePermission } from "@/lib/joining-auth";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -10,26 +12,15 @@ export async function GET(
   context: { params: Promise<{ documentId: string }> }
 ) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const initialGuard = await requireHrPermission("onboarding.documents", "view");
+    if (!initialGuard.ok) {
+      return NextResponse.json(
+        { error: initialGuard.error },
+        { status: initialGuard.status }
+      );
     }
 
     const admin = await createAdminClient();
-
-    const { data: profile } = await admin
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (!["hr", "ceo"].includes(String(profile?.role || "").toLowerCase())) {
-      return NextResponse.json({ error: "Access denied" }, { status: 403 });
-    }
 
     const { documentId } = await context.params;
 
@@ -57,6 +48,18 @@ export async function GET(
       return NextResponse.json(
         { error: "Document not found" },
         { status: 404 }
+      );
+    }
+
+    const candGuard = await requireJoiningCandidatePermission(
+      document.candidate_id,
+      "onboarding.documents",
+      "view"
+    );
+    if (!candGuard.ok) {
+      return NextResponse.json(
+        { error: candGuard.error },
+        { status: candGuard.status }
       );
     }
 

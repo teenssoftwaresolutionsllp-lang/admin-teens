@@ -472,7 +472,22 @@ const labelClass =
   "block text-xs sm:text-sm font-semibold text-slate-700";
 
 
-export default function JoiningCandidates() {
+interface JoiningCandidatesProps {
+  grantedPermissions?: string[];
+  addEmployeeHref?: string;
+}
+
+export default function JoiningCandidates({
+  grantedPermissions,
+  addEmployeeHref = "/dashboard/employees/add",
+}: JoiningCandidatesProps = {}) {
+  const can = (module: string, action: string) =>
+    !grantedPermissions || grantedPermissions.includes(`${module}:${action}`);
+  const canCreateCandidate = can("onboarding.candidates", "create");
+  const canEditCandidate = can("onboarding.candidates", "edit");
+  const canSubmitToAddEmployee = can("onboarding.candidates", "submit");
+  const canCreateOffer = can("onboarding.offers", "create");
+  const canSendOffer = can("onboarding.offers", "execute");
   const router = useAppRouter();
 
   const [form, setForm] = useState(initialForm);
@@ -1967,7 +1982,7 @@ export default function JoiningCandidates() {
         "Candidate moved to Add Employee successfully."
       );
 
-      router.push("/dashboard/employees/add");
+      router.push(addEmployeeHref);
       router.refresh();
     } catch (err) {
       showToast(
@@ -2039,14 +2054,16 @@ export default function JoiningCandidates() {
             <FileText className="h-4 w-4 text-indigo-600" />
             <span>Candidate Reports</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setIsCreateModalOpen(true)}
-            className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white shadow-xs hover:bg-indigo-700 shadow-indigo-100 transition cursor-pointer"
-          >
-            <Plus className="h-4 w-4" />
-            <span>Add New Candidate</span>
-          </button>
+          {canCreateCandidate && (
+            <button
+              type="button"
+              onClick={() => setIsCreateModalOpen(true)}
+              className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white shadow-xs hover:bg-indigo-700 shadow-indigo-100 transition cursor-pointer"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Add New Candidate</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -3642,7 +3659,7 @@ export default function JoiningCandidates() {
     <Eye className="h-3.5 w-3.5" />
     View Offer
   </button>
-) : candidate.status === "selected" ? (
+) : candidate.status === "selected" && canCreateOffer ? (
   <button
     type="button"
     onClick={() => void handleGenerateOffer(candidate)}
@@ -3656,7 +3673,8 @@ export default function JoiningCandidates() {
 
 {/* Edit Offer - above Send Email */}
 {(candidate.status === "selected" ||
-  candidate.status === "offer_sent") && (
+  candidate.status === "offer_sent") &&
+  (canCreateOffer || canEditCandidate) && (
   <button
     type="button"
     onClick={() => handleEditOffer(candidate)}
@@ -3672,7 +3690,8 @@ export default function JoiningCandidates() {
 {offerDocuments[candidate.id] &&
   candidate.status !== "offer_declined" &&
   candidate.status !== "offer_accepted" &&
-  !offerEmailSent && (
+  !offerEmailSent &&
+  canSendOffer && (
     <button
       type="button"
       onClick={() => void handleSendOfferEmail(candidate)}
@@ -3684,7 +3703,7 @@ export default function JoiningCandidates() {
     </button>
   )}
 
-{candidate.status === "offer_accepted" && (
+{candidate.status === "offer_accepted" && canSubmitToAddEmployee && (
   <button
     type="button"
     onClick={() => setConfirmMoveCandidate(candidate)}

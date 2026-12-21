@@ -1,7 +1,15 @@
 import { createClient, createAdminClient } from "@/lib/supabase-server";
 import { redirect } from "next/navigation";
 import DashboardShell from "@/components/dashboard/DashboardShell";
-import { Profile, UserRole } from "@/lib/types";
+import { getHrAccessContext } from "@/lib/hr-permissions";
+import type { Profile, UserRole } from "@/lib/types";
+
+export interface HRModuleAccess {
+  isPayrollHR: boolean;
+  isOnboardingHR: boolean;
+  isRecruitmentHR: boolean;
+  isAttendanceHR: boolean;
+}
 
 export default async function DashboardLayout({
   children,
@@ -37,49 +45,44 @@ export default async function DashboardLayout({
     updated_at: new Date().toISOString(),
   };
 
+  // Promoted HR employees must use the dedicated /hr-workspace layout,
+  // never the Main HR / CEO /dashboard layout.
   if (profile.role === "employee") {
+    const hrCtx = await getHrAccessContext();
+    if (hrCtx?.isPromotedHR) {
+      redirect("/hr-workspace");
+    }
+    redirect("/portal");
+  }
+
+  if (profile.role !== "hr" && profile.role !== "ceo") {
     redirect("/portal");
   }
 
   const adminClient = await createAdminClient();
-  const { data: employeeByUserId, error: employeeLookupError } =
-    await adminClient
+
+  let { data: employee } = await adminClient
+    .from("employees")
+    .select("designation")
+    .eq("user_id", user.id)
+    .limit(1)
+    .maybeSingle();
+
+  if (!employee && profile.email) {
+    const { data: employeeByEmail } = await adminClient
       .from("employees")
       .select("designation")
-      .eq("user_id", user.id)
+      .eq("email", profile.email)
       .limit(1)
       .maybeSingle();
 
-  if (employeeLookupError) {
-    throw new Error(
-      `Unable to load employee designation: ${employeeLookupError.message}`
-    );
-  }
-
-  let employeeDesignation = employeeByUserId?.designation ?? null;
-
-  if (!employeeDesignation && profile.email) {
-    const { data: employeeByEmail, error: employeeEmailLookupError } =
-      await adminClient
-        .from("employees")
-        .select("designation")
-        .eq("email", profile.email)
-        .limit(1)
-        .maybeSingle();
-
-    if (employeeEmailLookupError) {
-      throw new Error(
-        `Unable to load employee designation: ${employeeEmailLookupError.message}`
-      );
-    }
-
-    employeeDesignation = employeeByEmail?.designation ?? null;
+    employee = employeeByEmail;
   }
 
   return (
     <DashboardShell
       profile={profile}
-      employeeDesignation={employeeDesignation}
+      employeeDesignation={employee?.designation ?? null}
     >
       {children}
     </DashboardShell>

@@ -10,6 +10,7 @@ export async function proxy(request: NextRequest) {
   const isDashboardPath = path.startsWith("/dashboard");
   const isPortalPath = path.startsWith("/portal");
   const isWorkspacePath = path.startsWith("/workspace");
+  const isHrWorkspacePath = path.startsWith("/hr-workspace");
   const isLoginPath = path === "/login";
   const isChangePasswordPath = path === "/change-password";
   const isApiPath = path.startsWith("/api/");
@@ -17,7 +18,7 @@ export async function proxy(request: NextRequest) {
   const isLoginApi = path === "/api/auth/login";
   const isLogoutApi = path === "/api/auth/logout";
   const isProtectedAppPath =
-    isDashboardPath || isPortalPath || isWorkspacePath;
+    isDashboardPath || isPortalPath || isWorkspacePath || isHrWorkspacePath;
 
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -186,6 +187,7 @@ export const config = {
     "/dashboard/:path*",
     "/portal/:path*",
     "/workspace/:path*",
+    "/hr-workspace/:path*",
     "/change-password",
     "/login",
     "/api/:path*",

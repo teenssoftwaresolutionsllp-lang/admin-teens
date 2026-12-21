@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient, createAdminClient } from '@/lib/supabase-server';
 import { DataStore } from '@/lib/data-store';
+import { getHrAccessContext, hasPermission } from '@/lib/hr-permissions';
 
 
 export async function GET(
@@ -60,8 +61,8 @@ export async function GET(
       );
     }
 
-    // 4. Employees can only access their own records.
-    // Reporting managers must use a separate restricted team API.
+    // 4. Employees can only access their own records, unless granted
+    // scoped Employee Management HR view permissions for this department.
     if (role === "employee") {
       const { data: currentEmployee, error: employeeError } =
         await adminClient
@@ -70,15 +71,23 @@ export async function GET(
           .eq("user_id", user.id)
           .maybeSingle();
 
-      if (
-        employeeError ||
-        !currentEmployee ||
-        currentEmployee.id !== employee.id
-      ) {
-        return NextResponse.json(
-          { error: "You are not authorized to access this employee record." },
-          { status: 403 }
-        );
+      const isSelf =
+        !employeeError &&
+        currentEmployee &&
+        currentEmployee.id === employee.id;
+
+      if (!isSelf) {
+        const hrCtx = await getHrAccessContext();
+        const canViewEmployee =
+          hasPermission(hrCtx, "employees.directory", "view", employee.department_id ?? null) ||
+          hasPermission(hrCtx, "employees.profiles", "view", employee.department_id ?? null);
+
+        if (!canViewEmployee) {
+          return NextResponse.json(
+            { error: "You are not authorized to access this employee record." },
+            { status: 403 }
+          );
+        }
       }
     }
 
@@ -192,6 +201,7 @@ export async function PUT(
           `
             id,
             user_id,
+            department_id,
             first_name,
             last_name,
             status,
@@ -261,10 +271,24 @@ export async function PUT(
     }
 
     const userRole = String(profile.role || '').toLowerCase();
-    const isAdmin = ['hr', 'ceo'].includes(userRole);
+    const hrCtx = await getHrAccessContext();
+    const canManageEmployee =
+      ['hr', 'ceo'].includes(userRole) ||
+      hasPermission(
+        hrCtx,
+        'employees.profiles',
+        'edit',
+        currentEmployee.department_id ?? null
+      ) ||
+      hasPermission(
+        hrCtx,
+        'employees.lifecycle',
+        'edit',
+        currentEmployee.department_id ?? null
+      );
 
     // Non-admin users can only update their own employee record.
-    if (!isAdmin && currentEmployee.user_id !== user.id) {
+    if (!canManageEmployee && currentEmployee.user_id !== user.id) {
       return NextResponse.json(
         {
           error: 'You are not authorized to update this employee record.',
@@ -304,7 +328,7 @@ export async function PUT(
       return String(oldValue ?? '') !== String(newValue ?? '');
     });
 
-    if (hasAdminOnlyChanges && !isAdmin) {
+    if (hasAdminOnlyChanges && !canManageEmployee) {
       return NextResponse.json(
         {
           error:
@@ -487,9 +511,18 @@ export async function PUT(
         currentEmployee.planned_last_working_date ?? ''
       );
 
-      if (!isAdmin) {
+      const canApproveEarlyRelease =
+        ['hr', 'ceo'].includes(userRole) ||
+        hasPermission(
+          hrCtx,
+          'employees.lifecycle',
+          'edit',
+          currentEmployee.department_id ?? null
+        );
+
+      if (!canApproveEarlyRelease) {
         return NextResponse.json(
-          { error: 'Only HR and CEO can approve an early release.' },
+          { error: 'Only HR, CEO, or authorized lifecycle HR can approve an early release.' },
           { status: 403 }
         );
       }

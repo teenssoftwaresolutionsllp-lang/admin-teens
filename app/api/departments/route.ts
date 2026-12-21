@@ -1,45 +1,48 @@
 import { NextResponse } from "next/server";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { createAdminClient } from "@/lib/supabase-server";
+import { getAllowedDepartmentIds, getHrAccessContext } from "@/lib/hr-permissions";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
-    const supabase = await createClient();
+    const ctx = await getHrAccessContext();
 
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
+    if (!ctx) {
       return NextResponse.json(
         { error: "Unauthorized" },
         { status: 401 }
       );
     }
 
-    const admin = await createAdminClient();
-
-    const { data: profile, error: profileError } = await admin
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (profileError) throw profileError;
-
-    if (profile?.role !== "hr") {
+    if (!ctx.isFullHrOrCeo && !ctx.isPromotedHR) {
       return NextResponse.json(
         { error: "HR access required" },
         { status: 403 }
       );
     }
 
-    const { data: departments, error } = await admin
+    const admin = await createAdminClient();
+    let query = admin
       .from("departments")
       .select("id, name")
       .order("name", { ascending: true });
+
+    if (!ctx.isFullHrOrCeo) {
+      const allowedDeptIds = getAllowedDepartmentIds(
+        ctx,
+        "employees.directory",
+        "view"
+      );
+      if (allowedDeptIds !== null) {
+        query =
+          allowedDeptIds.length > 0
+            ? query.in("id", allowedDeptIds)
+            : query.limit(0);
+      }
+    }
+
+    const { data: departments, error } = await query;
 
     if (error) throw error;
 

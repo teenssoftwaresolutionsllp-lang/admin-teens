@@ -85,7 +85,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
       pathname === "/dashboard/employees/add" ||
       pathname === "/dashboard/employees/new"
     ) {
-      return "Add New Employee";
+      return "Onboarding";
     }
 
     if (pathname === "/dashboard/employees/reporting-managers") {

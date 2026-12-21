@@ -69,7 +69,13 @@ const statusLabels: Record<string, string> = {
   expired: "Expired",
 };
 
-export default function JoiningEmployeesView() {
+interface JoiningEmployeesViewProps {
+  joiningHref?: string;
+}
+
+export default function JoiningEmployeesView({
+  joiningHref = "/dashboard/joining",
+}: JoiningEmployeesViewProps = {}) {
   const router = useAppRouter();
   const [candidates, setCandidates] = useState<JoiningCandidate[]>([]);
   const [loading, setLoading] = useState(true);
@@ -583,7 +589,7 @@ export default function JoiningEmployeesView() {
 
           <button
             type="button"
-            onClick={() => router.push("/dashboard/joining")}
+            onClick={() => router.push(joiningHref)}
             className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 transition"
           >
             <Sparkles className="h-3.5 w-3.5" />
@@ -965,7 +971,7 @@ export default function JoiningEmployeesView() {
           </p>
           <button
             type="button"
-            onClick={() => router.push("/dashboard/joining")}
+            onClick={() => router.push(joiningHref)}
             className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 transition"
           >
             Go to Candidate Offers

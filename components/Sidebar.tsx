@@ -210,7 +210,7 @@ export default function Sidebar({
       roles: ["ceo", "hr"],
       children: [
         {
-          name: "Add New Employee",
+          name: "Onboarding",
           href: "/dashboard/employees/add",
           icon: UserPlus,
           roles: ["hr"],

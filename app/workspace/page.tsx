@@ -1,4 +1,5 @@
 import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { getHrAccessContext } from "@/lib/hr-permissions";
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import {
@@ -84,12 +85,8 @@ export default async function WorkspacePage() {
   const isBenchManager = employee.is_bench_manager === true;
   const isManager = employee.is_manager === true;
 
-  const isHR =
-    employee.is_hr === true ||
-    employee.is_payroll_hr === true ||
-    employee.is_onboarding_hr === true ||
-    employee.is_recruitment_hr === true ||
-    employee.is_attendance_hr === true;
+  const hrCtx = await getHrAccessContext();
+  const isHR = Boolean(hrCtx?.isPromotedHR);
 
   if (!isReportingManager && !isBenchManager && !isManager && !isHR) {
     redirect("/portal");

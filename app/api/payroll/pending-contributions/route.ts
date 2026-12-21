@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { createAdminClient } from "@/lib/supabase-server";
+import { requireHrPermission } from "@/lib/hr-permissions";
 
 const monthNames = [
   "January", "February", "March", "April", "May", "June",
@@ -8,58 +9,6 @@ const monthNames = [
 
 export async function GET(request: Request) {
   try {
-    const supabase = await createClient();
-
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json(
-        { error: "Unauthorized" },
-        { status: 401 }
-      );
-    }
-
-    // Full HR, CEO, and assigned Payroll HR can view statutory pending amounts.
-    const adminSupabase = await createAdminClient();
-
-    const { data: profile, error: profileError } = await adminSupabase
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (profileError) {
-      throw new Error(`Failed to load profile: ${profileError.message}`);
-    }
-
-    let hasPayrollAccess =
-      profile?.role === "hr" || profile?.role === "ceo";
-
-    if (!hasPayrollAccess) {
-      const { data: employee, error: employeeError } = await adminSupabase
-        .from("employees")
-        .select("is_payroll_hr")
-        .eq("user_id", user.id)
-        .maybeSingle();
-
-      if (employeeError) {
-        throw new Error(
-          `Failed to load payroll permissions: ${employeeError.message}`
-        );
-      }
-
-      hasPayrollAccess = employee?.is_payroll_hr === true;
-    }
-
-    if (!hasPayrollAccess) {
-      return NextResponse.json(
-        { error: "Payroll HR or CEO access required." },
-        { status: 403 }
-      );
-    }
-
     const { searchParams } = new URL(request.url);
 
     const employeeId = searchParams.get("employeeId");
@@ -76,6 +25,24 @@ export async function GET(request: Request) {
       return NextResponse.json(
         { error: "Invalid employee or payroll period." },
         { status: 400 }
+      );
+    }
+
+    const adminSupabase = await createAdminClient();
+    const { data: targetEmp } = await adminSupabase
+      .from("employees")
+      .select("department_id")
+      .eq("id", employeeId)
+      .maybeSingle();
+
+    const guard = await requireHrPermission("payroll.runs", "view", {
+      targetDepartmentId: targetEmp?.department_id ?? null,
+    });
+
+    if (!guard.ok) {
+      return NextResponse.json(
+        { error: guard.error },
+        { status: guard.status }
       );
     }
 

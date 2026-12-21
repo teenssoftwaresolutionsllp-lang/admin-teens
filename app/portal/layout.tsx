@@ -2,6 +2,7 @@ import { createAdminClient, createClient } from "@/lib/supabase-server";
 import { redirect } from "next/navigation";
 import type { Profile, UserRole } from "@/lib/types";
 import PortalShell from "@/components/PortalShell";
+import { getHrAccessContext } from "@/lib/hr-permissions";
 
 export const dynamic = "force-dynamic";
 
@@ -185,12 +186,8 @@ export default async function PortalLayout({
   const isManager =
     employee?.is_manager === true;
 
-  const isHR =
-    employee?.is_hr === true ||
-    employee?.is_payroll_hr === true ||
-    employee?.is_onboarding_hr === true ||
-    employee?.is_recruitment_hr === true ||
-    employee?.is_attendance_hr === true;
+  const hrCtx = await getHrAccessContext();
+  const isHR = Boolean(hrCtx?.isPromotedHR);
 
   return (
     <PortalShell

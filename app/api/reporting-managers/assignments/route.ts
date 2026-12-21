@@ -10,6 +10,11 @@ import {
   notifyEmployeesOfManagerChange,
   notifyHrUsers,
 } from "@/lib/reporting-manager-utils";
+import {
+  getAllowedDepartmentIds,
+  getHrAccessContext,
+  hasPermission,
+} from "@/lib/hr-permissions";
 
 export const dynamic = "force-dynamic";
 
@@ -48,9 +53,30 @@ async function authenticateAssignmentRequester() {
   }
 
   const role = String(profile.role || "").toLowerCase();
-  const isAdmin = ["hr", "ceo"].includes(role);
+  const hrCtx = await getHrAccessContext();
+  const canEditProfiles = hasPermission(hrCtx, "employees.profiles", "edit");
+  const canEditLifecycle = hasPermission(hrCtx, "employees.lifecycle", "edit");
+  const isAdmin = ["hr", "ceo"].includes(role) || canEditProfiles || canEditLifecycle;
 
-  return { user, role, isAdmin, admin };
+  let allowedDepartmentIds: string[] | null = null;
+  if (!["hr", "ceo"].includes(role)) {
+    if (canEditProfiles && canEditLifecycle) {
+      const pDepts = getAllowedDepartmentIds(hrCtx, "employees.profiles", "edit");
+      const lDepts = getAllowedDepartmentIds(hrCtx, "employees.lifecycle", "edit");
+      allowedDepartmentIds =
+        pDepts === null || lDepts === null
+          ? null
+          : [...new Set([...pDepts, ...lDepts])];
+    } else if (canEditProfiles) {
+      allowedDepartmentIds = getAllowedDepartmentIds(hrCtx, "employees.profiles", "edit");
+    } else if (canEditLifecycle) {
+      allowedDepartmentIds = getAllowedDepartmentIds(hrCtx, "employees.lifecycle", "edit");
+    } else {
+      allowedDepartmentIds = [];
+    }
+  }
+
+  return { user, role, isAdmin, allowedDepartmentIds, admin };
 }
 
 function parseEmployeeIds(body: Record<string, unknown>): string[] {
@@ -491,7 +517,7 @@ export async function POST(request: Request) {
       const { data: existingEmployees, error: existingError } = await admin
         .from("employees")
         .select(
-          "id, user_id, employee_id, first_name, last_name, designation, status, reporting_manager_id"
+          "id, user_id, department_id, employee_id, first_name, last_name, designation, status, reporting_manager_id"
         )
         .in("id", employeeIds);
 
@@ -507,6 +533,23 @@ export async function POST(request: Request) {
         return NextResponse.json(
           { success: false, error: "One or more selected employees were not found." },
           { status: 404 }
+        );
+      }
+
+      if (
+        auth.allowedDepartmentIds !== null &&
+        existingEmployees.some(
+          (emp) =>
+            !emp.department_id ||
+            !auth.allowedDepartmentIds!.includes(emp.department_id)
+        )
+      ) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "You are not authorized to assign reporting managers for one or more selected departments.",
+          },
+          { status: 403 }
         );
       }
 
@@ -859,7 +902,7 @@ export async function DELETE(request: Request) {
     const { data: existingEmployees, error: existingError } = await admin
       .from("employees")
       .select(
-        "id, user_id, employee_id, first_name, last_name, designation, status, reporting_manager_id"
+        "id, user_id, department_id, employee_id, first_name, last_name, designation, status, reporting_manager_id"
       )
       .in("id", employeeIds);
 
@@ -878,6 +921,23 @@ export async function DELETE(request: Request) {
           error: "One or more selected employees were not found.",
         },
         { status: 404 }
+      );
+    }
+
+    if (
+      auth.allowedDepartmentIds !== null &&
+      existingEmployees.some(
+        (emp) =>
+          !emp.department_id ||
+          !auth.allowedDepartmentIds!.includes(emp.department_id)
+      )
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "You are not authorized to unassign reporting managers for one or more selected departments.",
+        },
+        { status: 403 }
       );
     }
 

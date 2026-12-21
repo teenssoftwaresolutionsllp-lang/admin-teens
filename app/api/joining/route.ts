@@ -1,6 +1,13 @@
 import { NextResponse } from "next/server";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { createAdminClient } from "@/lib/supabase-server";
 import { isAlphabeticName } from "@/lib/name-validation";
+import {
+  getAllowedDepartmentIds,
+  getHrAccessContext,
+  hasPermission,
+  requireHrPermission,
+  type HrAction,
+} from "@/lib/hr-permissions";
 
 export const dynamic = "force-dynamic";
 
@@ -92,43 +99,24 @@ function parseStatutoryApplicability(
   };
 }
 
-async function getAuthorizedHr() {
-  const supabase = await createClient();
+async function getAuthorizedHr(
+  action: HrAction = "view",
+  targetDepartmentId?: string | null
+) {
+  const guard = await requireHrPermission("onboarding.candidates", action, {
+    targetDepartmentId,
+  });
 
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
-
-  if (authError || !user) {
-    return { error: "Unauthorized", status: 401 as const };
+  if (!guard.ok) {
+    return { error: guard.error, status: guard.status };
   }
 
   const admin = await createAdminClient();
-
-  const { data: profile, error: profileError } = await admin
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  if (profileError) {
-    console.error("Joining role check failed:", profileError.message);
-
-    return {
-      error: "Unable to verify access",
-      status: 500 as const,
-    };
-  }
-
-  if (profile?.role !== "hr") {
-    return {
-      error: "HR access required",
-      status: 403 as const,
-    };
-  }
-
-  return { admin, user };
+  return {
+    admin,
+    user: { id: guard.context.userId },
+    allowedDepartmentIds: guard.allowedDepartmentIds,
+  };
 }
 
 function isObjectBody(value: unknown): value is Record<string, unknown> {
@@ -180,12 +168,62 @@ async function validateDepartment(
     };
   }
 
-  return { department: matchingDepartments[0].name };
+  return {
+    department: matchingDepartments[0].name,
+    departmentId: matchingDepartments[0].id as string,
+  };
+}
+
+async function getAuthorizedOnboardingView() {
+  const ctx = await getHrAccessContext();
+  if (!ctx) {
+    return { error: "Unauthorized", status: 401 as const };
+  }
+
+  const viewModules = [
+    "onboarding.candidates",
+    "onboarding.offers",
+    "onboarding.links",
+    "onboarding.documents",
+    "onboarding.joining",
+  ];
+
+  const permittedModules = viewModules.filter((mod) =>
+    hasPermission(ctx, mod, "view")
+  );
+
+  if (!ctx.isFullHrOrCeo && permittedModules.length === 0) {
+    return {
+      error: "You do not have permission to view onboarding candidates.",
+      status: 403 as const,
+    };
+  }
+
+  let allowedDepartmentIds: string[] | null = null;
+  if (!ctx.isFullHrOrCeo) {
+    const scopes = permittedModules.map((mod) =>
+      getAllowedDepartmentIds(ctx, mod, "view")
+    );
+    if (scopes.some((s) => s === null)) {
+      allowedDepartmentIds = null;
+    } else {
+      allowedDepartmentIds = [
+        ...new Set(scopes.flatMap((s) => (Array.isArray(s) ? s : []))),
+      ];
+    }
+  }
+
+  const admin = await createAdminClient();
+  return {
+    admin,
+    user: { id: ctx.userId },
+    allowedDepartmentIds,
+  };
 }
 
 export async function GET(request: Request) {
   try {
-    const auth = await getAuthorizedHr();
+    const auth = await getAuthorizedOnboardingView();
 
     if ("error" in auth) {
       return NextResponse.json(
@@ -196,9 +234,25 @@ export async function GET(request: Request) {
 
     // Joining Candidates can request only candidates not yet
     // handed off to the Add Employee queue.
-    const candidatesQuery = auth.admin
+    let candidatesQuery = auth.admin
       .from("joining_candidates")
       .select("*");
+
+    if (auth.allowedDepartmentIds !== null) {
+      if (auth.allowedDepartmentIds.length === 0) {
+        return NextResponse.json({
+          success: true,
+          candidates: [],
+          documents: [],
+          tokens: [],
+          submissions: [],
+        });
+      }
+      candidatesQuery = candidatesQuery.in(
+        "department_id",
+        auth.allowedDepartmentIds
+      );
+    }
 
     const excludeMoved =
       new URL(request.url).searchParams.get("excludeMoved") === "1";
@@ -325,7 +379,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const auth = await getAuthorizedHr();
+    const auth = await getAuthorizedHr("create");
 
     if ("error" in auth) {
       return NextResponse.json(
@@ -503,6 +557,16 @@ export async function POST(request: Request) {
     }
 
     if (
+      auth.allowedDepartmentIds !== null &&
+      !auth.allowedDepartmentIds.includes(departmentResult.departmentId)
+    ) {
+      return NextResponse.json(
+        { error: "You are not authorized to create candidates in this department." },
+        { status: 403 }
+      );
+    }
+
+    if (
       !allowedEmploymentTypes.includes(
         employment_type as (typeof allowedEmploymentTypes)[number]
       )
@@ -540,6 +604,7 @@ export async function POST(request: Request) {
 
         gender,
         department: departmentResult.department,
+        department_id: departmentResult.departmentId,
         employment_type,
         work_location,
 
@@ -579,7 +644,7 @@ export async function POST(request: Request) {
 
 export async function PATCH(request: Request) {
   try {
-    const auth = await getAuthorizedHr();
+    const auth = await getAuthorizedHr("edit");
 
     if ("error" in auth) {
       return NextResponse.json(
@@ -737,7 +802,7 @@ export async function PATCH(request: Request) {
       await auth.admin
         .from("joining_candidates")
         .select(
-          "id, status, experience_level, total_experience_years, total_experience_months"
+          "id, department_id, status, experience_level, total_experience_years, total_experience_months"
         )
         .eq("id", id)
         .maybeSingle();

@@ -4,6 +4,7 @@ import {
   createClient,
   createAdminClient,
 } from "@/lib/supabase-server";
+import { requireHrPermission } from "@/lib/hr-permissions";
 
 export const dynamic = "force-dynamic";
 
@@ -78,6 +79,28 @@ export async function PATCH(
           error: `This leave request cannot be reviewed because its current status is "${leaveRequest.status}".`,
         },
         { status: 409 }
+      );
+    }
+
+    const { data: targetEmp } = await adminSupabase
+      .from("employees")
+      .select("department_id")
+      .eq("id", leaveRequest.employee_id)
+      .maybeSingle();
+
+    const guard = await requireHrPermission(
+      "leave.requests",
+      status === "approved" ? "approve" : "reject",
+      {
+        targetDepartmentId: targetEmp?.department_id ?? null,
+        targetEmployeeId: leaveRequest.employee_id,
+      }
+    );
+
+    if (!guard.ok) {
+      return NextResponse.json(
+        { success: false, error: guard.error },
+        { status: guard.status }
       );
     }
 
