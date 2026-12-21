@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase-server';
+import { createClient, createAdminClient } from '@/lib/supabase-server';
 
 export async function POST(request: Request) {
   try {
@@ -52,7 +52,7 @@ export async function POST(request: Request) {
     const { data: employee, error: employeeError } = await supabase
       .from('employees')
       .select(
-        'id, status, notice_status, user_id, temporary_login_expires_at, planned_last_working_date, is_reporting_manager, is_bench_manager, is_manager, is_hr, is_tl'
+        'id, status, notice_status, user_id, temporary_login_expires_at, planned_last_working_date, is_reporting_manager, is_bench_manager, is_manager, is_hr, is_payroll_hr, is_onboarding_hr, is_recruitment_hr, is_attendance_hr, is_tl'
       )
       .eq('user_id', authData.user.id)
       .maybeSingle();
@@ -187,13 +187,54 @@ export async function POST(request: Request) {
       role === "employee" &&
       employee?.is_reporting_manager === true;
 
+    const hrAdmin = await createAdminClient();
+    let hasPromotedHrAssignment = false;
+
+    if (role === "employee" && employee?.id) {
+      const today = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Kolkata",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date());
+
+      const [{ data: activeAssignments }, { data: approvedPromos }] =
+        await Promise.all([
+          hrAdmin
+            .from("hr_role_assignments")
+            .select("id")
+            .eq("employee_id", employee.id)
+            .eq("status", "active")
+            .lte("effective_from", today)
+            .or(`expires_at.is.null,expires_at.gte.${today}`)
+            .limit(1),
+          hrAdmin
+            .from("employee_promotions")
+            .select("id, hr_roles")
+            .eq("employee_id", employee.id)
+            .in("status", ["approved", "applied"])
+            .lte("effective_date", today),
+        ]);
+
+      hasPromotedHrAssignment =
+        (activeAssignments?.length ?? 0) > 0 ||
+        (approvedPromos ?? []).some(
+          (p) => Array.isArray(p.hr_roles) && p.hr_roles.length > 0
+        );
+    }
+
     const hasWorkspaceAccess =
       role === "employee" &&
       (
         employee?.is_reporting_manager === true ||
         employee?.is_bench_manager === true ||
         employee?.is_manager === true ||
-        employee?.is_hr === true
+        employee?.is_hr === true ||
+        employee?.is_payroll_hr === true ||
+        employee?.is_onboarding_hr === true ||
+        employee?.is_recruitment_hr === true ||
+        employee?.is_attendance_hr === true ||
+        hasPromotedHrAssignment
       );
 
     const mustChangePassword =

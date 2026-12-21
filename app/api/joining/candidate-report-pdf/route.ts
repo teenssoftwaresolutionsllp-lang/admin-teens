@@ -1,6 +1,6 @@
 import PDFDocument from "pdfkit";
 import { NextResponse } from "next/server";
-import { createAdminClient, createClient } from "@/lib/supabase-server";
+import { requireHrPermission } from "@/lib/hr-permissions";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -85,32 +85,10 @@ function isReportGroup(value: unknown): value is ReportGroup {
 }
 
 async function getAuthorizedHr() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
-
-  if (authError || !user) {
-    return { error: "Unauthorized", status: 401 as const };
+  const guard = await requireHrPermission("onboarding.candidates", "view");
+  if (!guard.ok) {
+    return { error: guard.error, status: guard.status };
   }
-
-  const admin = await createAdminClient();
-  const { data: profile, error: profileError } = await admin
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  if (profileError) {
-    console.error("Candidate report role check failed:", profileError.message);
-    return { error: "Unable to verify access", status: 500 as const };
-  }
-
-  if (profile?.role !== "hr") {
-    return { error: "HR access required", status: 403 as const };
-  }
-
   return null;
 }
 

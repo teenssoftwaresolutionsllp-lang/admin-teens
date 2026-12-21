@@ -1,6 +1,6 @@
 import { Resend } from "resend";
 import { NextResponse } from "next/server";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { requireJoiningCandidatePermission } from "@/lib/joining-auth";
 import { DataStore } from "@/lib/data-store";
 import { decryptOnboardingSensitiveFields } from "@/lib/onboarding-encryption";
 import { getAvailableOfficialEmail, normalizeAccountName } from "@/lib/official-email";
@@ -144,44 +144,22 @@ function normalizeEmploymentType(
   return result;
 }
 
-async function getAuthorizedHr() {
-  const supabase = await createClient();
-
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
-
-  if (authError || !user) {
+async function getAuthorizedHr(candidateId: string) {
+  const guard = await requireJoiningCandidatePermission(
+    candidateId,
+    "onboarding.joining",
+    "execute"
+  );
+  if (!guard.ok) {
     return {
-      error: "Unauthorized",
-      status: 401 as const,
+      error: guard.error,
+      status: guard.status,
     };
   }
-
-  const admin = await createAdminClient();
-
-  const { data: profile, error } = await admin
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  if (error) {
-    return {
-      error: "Unable to verify HR access.",
-      status: 500 as const,
-    };
-  }
-
-  if (profile?.role !== "hr") {
-    return {
-      error: "HR access required.",
-      status: 403 as const,
-    };
-  }
-
-  return { admin, user };
+  return {
+    admin: guard.admin,
+    user: { id: guard.context.userId },
+  };
 }
 
 function getStatutoryDetails(
@@ -259,7 +237,8 @@ export async function POST(
   request: Request,
   context: RouteContext
 ) {
-  const auth = await getAuthorizedHr();
+  const { id } = await context.params;
+  const auth = await getAuthorizedHr(id);
 
   if ("error" in auth) {
     return NextResponse.json(
@@ -269,18 +248,6 @@ export async function POST(
   }
 
   const { admin } = auth;
-  const { id } = await context.params;
-
-  if (
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-      id
-    )
-  ) {
-    return NextResponse.json(
-      { error: "Invalid candidate ID." },
-      { status: 400 }
-    );
-  }
 
   let email: string;
   let requestedJoiningDate: string;

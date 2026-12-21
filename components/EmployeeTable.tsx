@@ -39,6 +39,8 @@ interface EmployeeTableProps {
   employees: Employee[]
   departments: Department[]
   role: UserRole
+  grantedPermissions?: string[]
+  detailBasePath?: string
 }
 
 type EmployeeFilterRecord = Employee & {
@@ -336,7 +338,12 @@ export default function EmployeeTable({
   employees,
   departments,
   role = "hr",
+  grantedPermissions,
+  detailBasePath = "/dashboard/employees",
 }: EmployeeTableProps) {
+  const canExportEmployees = grantedPermissions
+    ? grantedPermissions.includes("employees.directory:export")
+    : true;
   const searchParams = useSearchParams()
   const { dashboardFilter,clearDashboardFilter } = useEmployeeDashboardFilter();
   const pathname = usePathname()
@@ -1114,6 +1121,7 @@ export default function EmployeeTable({
 
   // Download one employee's details as excel.
   const handleDownloadEmployee = async (emp: Employee) => {
+    if (!canExportEmployees) return;
     try {
       const experienceLevel =
         (emp as EmployeeFilterRecord).experience_level === "fresher"
@@ -1780,6 +1788,7 @@ export default function EmployeeTable({
 
   // Download selected employees as one excel file.
   const handleDownloadSelectedEmployees = async () => {
+    if (!canExportEmployees) return;
     const employeesToDownload = filteredEmployees.filter((emp) =>
       selectedEmployees.includes(emp.id)
     );
@@ -2871,15 +2880,17 @@ export default function EmployeeTable({
                     Clear selection
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={handleDownloadSelectedEmployees}
-                  disabled={selectedEmployees.length === 0 || isDownloading}
-                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-300"
-                >
-                  <Download className="h-4 w-4" />
-                  {isDownloading ? "Generating Excel..." : `Download Selected${selectedEmployees.length ? ` (${selectedEmployees.length})` : ""}`}
-                </button>
+                {canExportEmployees && (
+                  <button
+                    type="button"
+                    onClick={handleDownloadSelectedEmployees}
+                    disabled={selectedEmployees.length === 0 || isDownloading}
+                    className="inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                  >
+                    <Download className="h-4 w-4" />
+                    {isDownloading ? "Generating Excel..." : `Download Selected${selectedEmployees.length ? ` (${selectedEmployees.length})` : ""}`}
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -2957,10 +2968,10 @@ export default function EmployeeTable({
                     role="link"
                     tabIndex={0}
                     aria-label={`View ${emp.first_name} ${emp.last_name}`}
-                    onClick={() => router.push(`/dashboard/employees/${emp.id}`)}
+                    onClick={() => router.push(`${detailBasePath}/${emp.id}`)}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" && event.target === event.currentTarget) {
-                        router.push(`/dashboard/employees/${emp.id}`)
+                        router.push(`${detailBasePath}/${emp.id}`)
                       }
                     }}
                     className={`group cursor-pointer transition-colors hover:bg-indigo-50/35 ${
@@ -2993,7 +3004,7 @@ export default function EmployeeTable({
                           </div>
                         )}
                         <div className="min-w-0">
-                          <Link href={`/dashboard/employees/${emp.id}`} onClick={(event) => event.stopPropagation()} className="block truncate text-sm font-bold text-slate-800 transition hover:text-indigo-700">
+                          <Link href={`${detailBasePath}/${emp.id}`} onClick={(event) => event.stopPropagation()} className="block truncate text-sm font-bold text-slate-800 transition hover:text-indigo-700">
                             {emp.first_name} {emp.last_name}
                           </Link>
                           <p className="mt-0.5 max-w-[220px] truncate text-xs text-slate-400">{emp.email || "No email available"}</p>
@@ -3160,7 +3171,7 @@ export default function EmployeeTable({
                     </td>
                     <td className="sticky right-0 z-20 border-l border-slate-200 border-b border-slate-100 bg-white px-2 py-2 text-center shadow-[-2px_0_5px_-2px_rgba(0,0,0,0.1)]">
                       <div className="flex items-center justify-end gap-1">
-                        <Link href={`/dashboard/employees/${emp.id}`} onClick={(event) => event.stopPropagation()} className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-indigo-100 hover:text-indigo-700" title="View employee details" aria-label={`View ${emp.first_name} ${emp.last_name}`}>
+                        <Link href={`${detailBasePath}/${emp.id}`} onClick={(event) => event.stopPropagation()} className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-indigo-100 hover:text-indigo-700" title="View employee details" aria-label={`View ${emp.first_name} ${emp.last_name}`}>
                           <Eye className="h-4 w-4" />
                         </Link>
                         <button type="button"   onClick={(event) => {

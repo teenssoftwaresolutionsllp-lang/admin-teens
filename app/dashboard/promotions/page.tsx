@@ -1,6 +1,6 @@
 import { createClient } from "@/lib/supabase-server";
 import { DataStore } from "@/lib/data-store";
-import PromotionsManager from "../../../components/admin/PromotionsManager";
+import PromotionsTabsClient from "../../../components/admin/PromotionsTabsClient";
 import { redirect } from "next/navigation";
 
 export default async function PromotionsPage() {
@@ -37,12 +37,12 @@ export default async function PromotionsPage() {
       first_name: employee.first_name,
       last_name: employee.last_name,
       designation: employee.designation ?? null,
-      department: employee.department ?? null,
+      department: employee.department?.name ?? null,
       salary: employee.salary ?? null,
     }));
 
   return (
-    <PromotionsManager
+    <PromotionsTabsClient
       role={role as "hr" | "ceo"}
       employees={employees}
     />

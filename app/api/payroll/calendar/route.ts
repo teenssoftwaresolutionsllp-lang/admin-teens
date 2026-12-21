@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
-import { createAdminClient, createClient } from "@/lib/supabase-server";
+import { createAdminClient } from "@/lib/supabase-server";
 import { DataStore } from "@/lib/data-store";
+import { requireHrPermission, type HrAction } from "@/lib/hr-permissions";
 
 // =========================================================
 // HELPERS
@@ -33,56 +34,34 @@ function getMonthDates(
 // =========================================================
 
 
-async function checkPayrollAccess() {
-  const supabase = await createClient();
+async function checkPayrollAccess(
+  action: HrAction = "view",
+  employeeId?: string | null
+) {
+  let targetDepartmentId: string | null | undefined = undefined;
+  if (employeeId) {
+    const admin = await createAdminClient();
+    const { data: emp } = await admin
+      .from("employees")
+      .select("department_id")
+      .eq("id", employeeId)
+      .maybeSingle();
+    targetDepartmentId = emp?.department_id ?? null;
+  }
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const guard = await requireHrPermission("payroll.runs", action, {
+    targetDepartmentId,
+  });
 
-  if (!user) {
+  if (!guard.ok) {
     return {
       ok: false as const,
-      status: 401,
-      error: "Unauthorized",
+      status: guard.status,
+      error: guard.error,
     };
   }
 
-  const { data: profile, error: profileError } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  if (profileError) {
-    throw new Error(`Failed to load profile: ${profileError.message}`);
-  }
-
-  if (profile?.role === "ceo" || profile?.role === "hr") {
-    return { ok: true as const, user };
-  }
-
-  const admin = await createAdminClient();
-
-  const { data: employee, error: employeeError } = await admin
-    .from("employees")
-    .select("is_payroll_hr")
-    .eq("user_id", user.id)
-    .maybeSingle();
-
-  if (employeeError) {
-    throw new Error(`Failed to load employee permissions: ${employeeError.message}`);
-  }
-
-  if (employee?.is_payroll_hr === true) {
-    return { ok: true as const, user };
-  }
-
-  return {
-    ok: false as const,
-    status: 403,
-    error: "Forbidden: Payroll HR or CEO access required",
-  };
+  return { ok: true as const, user: { id: guard.context.userId } };
 }
 
 async function getEmployeeCalendarId(
@@ -166,19 +145,6 @@ export async function GET(
     // AUTHENTICATION
     // -------------------------------------------------------
 
-    const access = await checkPayrollAccess();
-
-    if (!access.ok) {
-      return NextResponse.json(
-        { error: access.error },
-        { status: access.status }
-      );
-    }
-
-    // -------------------------------------------------------
-    // QUERY PARAMETERS
-    // -------------------------------------------------------
-
     const { searchParams } =
       new URL(request.url);
 
@@ -186,6 +152,15 @@ export async function GET(
       searchParams.get(
         "employeeId"
       );
+
+    const access = await checkPayrollAccess("view", employeeId);
+
+    if (!access.ok) {
+      return NextResponse.json(
+        { error: access.error },
+        { status: access.status }
+      );
+    }
 
     const month =
       Number(
@@ -516,19 +491,6 @@ export async function POST(
     // AUTHENTICATION
     // -------------------------------------------------------
 
-    const access = await checkPayrollAccess();
-
-    if (!access.ok) {
-      return NextResponse.json(
-        { error: access.error },
-        { status: access.status }
-      );
-    }
-
-    // -------------------------------------------------------
-    // REQUEST BODY
-    // -------------------------------------------------------
-
     const body =
       await request.json();
 
@@ -537,6 +499,15 @@ export async function POST(
       date,
       enabled,
     } = body;
+
+    const access = await checkPayrollAccess("execute", employeeId);
+
+    if (!access.ok) {
+      return NextResponse.json(
+        { error: access.error },
+        { status: access.status }
+      );
+    }
 
     if (!employeeId) {
       return NextResponse.json(

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import type { UploadApiErrorResponse, UploadApiResponse} from "cloudinary";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { requireJoiningCandidatePermission } from "@/lib/joining-auth";
 import { generateOfferLetterPdf,generateInternshipOfferLetterPdf } from "@/lib/joining/offer-letter";
 import { cloudinary } from "@/lib/cloudinary-client";
 import {
@@ -126,52 +126,23 @@ function validateCandidateStatutory(
 }
 
 
-async function authorizeHr() {
-  const supabase = await createClient();
-
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
-
-  if (authError || !user) {
+async function authorizeHr(candidateId: string) {
+  const guard = await requireJoiningCandidatePermission(
+    candidateId,
+    "onboarding.offers",
+    "create"
+  );
+  if (!guard.ok) {
     return {
       ok: false as const,
-      error: "Unauthorized",
-      status: 401,
+      error: guard.error,
+      status: guard.status,
     };
   }
-
-  const admin = await createAdminClient();
-
-  const { data: profile, error } = await admin
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  if (error) {
-    console.error("Offer role check failed:", error.message);
-
-    return {
-      ok: false as const,
-      error: "Unable to verify access",
-      status: 500,
-    };
-  }
-
-  if (profile?.role !== "hr") {
-    return {
-      ok: false as const,
-      error: "HR access required",
-      status: 403,
-    };
-  }
-
   return {
     ok: true as const,
-    admin,
-    user,
+    admin: guard.admin,
+    user: { id: guard.context.userId },
   };
 }
 
@@ -223,21 +194,14 @@ export async function PATCH(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const auth = await authorizeHr();
+    const { id } = await context.params;
+
+    const auth = await authorizeHr(id);
 
     if (!auth.ok) {
       return NextResponse.json(
         { error: auth.error },
         { status: auth.status }
-      );
-    }
-
-    const { id } = await context.params;
-
-    if (!uuidPattern.test(id)) {
-      return NextResponse.json(
-        { error: "Invalid candidate ID." },
-        { status: 400 }
       );
     }
 
@@ -848,21 +812,14 @@ export async function POST(
   let documentSaved = false;
 
   try {
-    const auth = await authorizeHr();
+    const { id } = await context.params;
+
+    const auth = await authorizeHr(id);
 
     if (!auth.ok) {
       return NextResponse.json(
         { error: auth.error },
         { status: auth.status }
-      );
-    }
-
-    const { id } = await context.params;
-
-    if (!uuidPattern.test(id)) {
-      return NextResponse.json(
-        { error: "Invalid candidate ID." },
-        { status: 400 }
       );
     }
 

@@ -1,43 +1,22 @@
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { createAdminClient } from "@/lib/supabase-server";
 import { NextResponse } from "next/server";
+import { requireHrPermission } from "@/lib/hr-permissions";
 
 export async function POST(request: Request) {
   try {
-    const supabase = await createClient();
-
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: "Unauthorized." },
-        { status: 401 }
-      );
-    }
-
-    const admin = await createAdminClient();
-
-    const { data: profile, error: profileError } = await admin
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (profileError) throw profileError;
-
-    if (!profile || !["hr", "ceo"].includes(profile.role)) {
-      return NextResponse.json(
-        { error: "Only HR and CEO can update attendance settings." },
-        { status: 403 }
-      );
-    }
-
     const body = await request.json();
+    const admin = await createAdminClient();
 
     // GLOBAL SETTING
     if (body.scope === "global") {
+      const guard = await requireHrPermission("attendance.shifts", "configure");
+      if (!guard.ok || guard.allowedDepartmentIds !== null) {
+        return NextResponse.json(
+          { error: "Company-wide attendance configuration permission required." },
+          { status: 403 }
+        );
+      }
+      const user = { id: guard.context.userId };
       const enabled =
         body.countApprovedLeavesTowardWeeklyMinimum;
 
@@ -89,7 +68,7 @@ export async function POST(request: Request) {
 
       const { data: employee, error: employeeError } = await admin
         .from("employees")
-        .select("id")
+        .select("id, department_id")
         .eq("id", employeeId)
         .maybeSingle();
 
@@ -101,6 +80,20 @@ export async function POST(request: Request) {
           { status: 404 }
         );
       }
+
+      const guard = await requireHrPermission("attendance.shifts", "configure", {
+        targetDepartmentId: employee.department_id ?? null,
+        targetEmployeeId: employee.id,
+      });
+
+      if (!guard.ok) {
+        return NextResponse.json(
+          { error: guard.error },
+          { status: guard.status }
+        );
+      }
+
+      const user = { id: guard.context.userId };
 
       const settingKey = `employee:${employeeId}`;
 

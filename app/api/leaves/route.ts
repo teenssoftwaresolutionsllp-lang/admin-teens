@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { DataStore } from "@/lib/data-store";
 import { createClient, createAdminClient } from "@/lib/supabase-server";
+import {
+  getAllowedDepartmentIds,
+  getHrAccessContext,
+  hasPermission,
+} from "@/lib/hr-permissions";
 
 export const dynamic = "force-dynamic";
 
@@ -164,17 +169,64 @@ export async function GET(request: Request) {
       );
     }
 
-    const { searchParams } = new URL(request.url);
+    const hrCtx = await getHrAccessContext();
+    if (!hrCtx) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
 
-    const employeeId =
+    const { searchParams } = new URL(request.url);
+    const requestedEmployeeId =
       searchParams.get("employeeId") || undefined;
 
-    const requests = await DataStore.getLeaveRequests(employeeId);
+    const isSelfQuery =
+      Boolean(requestedEmployeeId) &&
+      Boolean(hrCtx.employeeId) &&
+      requestedEmployeeId === hrCtx.employeeId;
+
+    let requests = await DataStore.getLeaveRequests(requestedEmployeeId);
+
+    if (!isSelfQuery && !hrCtx.isFullHrOrCeo) {
+      if (!hasPermission(hrCtx, "leave.requests", "view")) {
+        // Regular employees querying without employeeId only see their own leave requests
+        requests = hrCtx.employeeId
+          ? requests.filter((r) => r.employee_id === hrCtx.employeeId)
+          : [];
+      } else {
+        const allowedDeptIds = getAllowedDepartmentIds(
+          hrCtx,
+          "leave.requests",
+          "view"
+        );
+        if (allowedDeptIds !== null) {
+          if (allowedDeptIds.length === 0) {
+            requests = [];
+          } else {
+            const allEmployees = await DataStore.getEmployees();
+            const allowedEmpIds = new Set(
+              allEmployees
+                .filter(
+                  (e) =>
+                    e.department_id && allowedDeptIds.includes(e.department_id)
+                )
+                .map((e) => e.id)
+            );
+            requests = requests.filter((r) => allowedEmpIds.has(r.employee_id));
+          }
+        }
+      }
+    }
+
     const leaveTypes = await DataStore.getLeaveTypes();
 
-    const leaveBalances = employeeId
-      ? await DataStore.getLeaveBalances(employeeId)
-      : [];
+    const canViewBalances =
+      isSelfQuery ||
+      hrCtx.isFullHrOrCeo ||
+      hasPermission(hrCtx, "leave.balances", "view");
+
+    const leaveBalances =
+      requestedEmployeeId && canViewBalances
+        ? await DataStore.getLeaveBalances(requestedEmployeeId)
+        : [];
 
     return NextResponse.json(
       {
