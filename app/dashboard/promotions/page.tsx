@@ -36,6 +36,7 @@ export default async function PromotionsPage() {
       employee_id: employee.employee_id,
       first_name: employee.first_name,
       last_name: employee.last_name,
+      email: employee.email ?? null,
       designation: employee.designation ?? null,
       department: employee.department?.name ?? null,
       salary: employee.salary ?? null,
