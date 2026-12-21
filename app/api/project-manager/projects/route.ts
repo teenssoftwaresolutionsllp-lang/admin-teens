@@ -102,7 +102,9 @@ export async function POST(request: NextRequest) {
 
     // 8. Validate optional date fields
     if (
-      start_date &&
+      start_date !== undefined &&
+      start_date !== null &&
+      start_date !== "" &&
       typeof start_date !== "string"
     ) {
       return NextResponse.json(
@@ -115,7 +117,9 @@ export async function POST(request: NextRequest) {
     }
 
     if (
-      end_date &&
+      end_date !== undefined &&
+      end_date !== null &&
+      end_date !== "" &&
       typeof end_date !== "string"
     ) {
       return NextResponse.json(
