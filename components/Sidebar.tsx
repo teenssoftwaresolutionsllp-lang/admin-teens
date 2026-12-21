@@ -192,6 +192,12 @@ export default function Sidebar({
       icon: FileUser,
       roles: ["hr"],
     },
+    {
+      name: "Onboarding",
+      href: "/dashboard/employees/add",
+      icon: UserPlus,
+      roles: ["hr"],
+    },
 
     ...(isTeamReportDesignation(designation)
       ? [
@@ -209,12 +215,6 @@ export default function Sidebar({
       icon: Users,
       roles: ["ceo", "hr"],
       children: [
-        {
-          name: "Onboarding",
-          href: "/dashboard/employees/add",
-          icon: UserPlus,
-          roles: ["hr"],
-        },
         {
           name: "Employee Directory",
           href: "/dashboard/employees",

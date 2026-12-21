@@ -308,13 +308,15 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
       setNotifications(result.notifications);
       setNotificationError("");
     } catch (error) {
-      console.error("Failed to fetch notifications:", error);
+      const message =
+        error instanceof TypeError
+          ? "Unable to connect to notifications. Check your connection and try again."
+          : error instanceof Error
+            ? error.message
+            : "Unable to load notifications.";
 
-      setNotificationError(
-        error instanceof Error
-          ? error.message
-          : "Unable to load notifications."
-      );
+      console.warn("Notifications request failed:", message);
+      setNotificationError(message);
     } finally {
       setLoadingNotifications(false);
     }
