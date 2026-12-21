@@ -111,6 +111,8 @@ export default async function PortalLayout({
     await adminClient
       .from("employees")
       .select(`
+        first_name,
+        last_name,
         profile_photo_url,
         designation,
         status,
@@ -143,6 +145,8 @@ export default async function PortalLayout({
       await adminClient
         .from("employees")
         .select(`
+          first_name,
+          last_name,
           profile_photo_url,
           designation,
           status,
@@ -172,6 +176,14 @@ export default async function PortalLayout({
 
   const employeePhotoUrl = employee?.profile_photo_url ?? null;
   const employeeDesignation = employee?.designation ?? null;
+  const firstName = employee?.first_name?.trim() ?? "";
+  const lastName = employee?.last_name?.trim() ?? "";
+  const employeeFullName = firstName.includes(" ")
+    ? firstName
+    : [firstName, lastName].filter(Boolean).join(" ");
+  const portalProfile: Profile = employeeFullName
+    ? { ...profile, full_name: employeeFullName }
+    : profile;
 
   const restrictedResignedAccess =
     hasRestrictedResignedAccess(employee);
@@ -191,7 +203,7 @@ export default async function PortalLayout({
 
   return (
     <PortalShell
-      profile={profile}
+      profile={portalProfile}
       employeePhotoUrl={employeePhotoUrl}
       employeeDesignation={employeeDesignation}
       restrictedResignedAccess={restrictedResignedAccess}

@@ -411,12 +411,6 @@ export default function Sidebar({
       icon: ShieldCheck,
       roles: ["employee"],
     },
-    {
-      name: "My Resignation",
-      href: "/portal/resignation",
-      icon: FileText,
-      roles: ["employee"],
-    },
     ...(isReportingManager || isBenchManager || isManager || isHR
       ? [
           {

@@ -330,7 +330,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
   const supabase = createSupabaseBrowserClient();
 
   const initialFetch = window.setTimeout(() => {
-    void fetchNotifications();
+    void refreshNotifications();
   }, 0);
 
   const channel = supabase
@@ -343,14 +343,14 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
         table: "notifications",
       },
       () => {
-        void fetchNotifications();
+        void refreshNotifications();
       }
     )
     .subscribe();
 
   const refreshWhenVisible = () => {
     if (document.visibilityState === "visible") {
-      void fetchNotifications();
+      void refreshNotifications();
     }
   };
 
@@ -365,7 +365,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
 
     void supabase.removeChannel(channel);
   };
-  }, [fetchNotifications]);
+  }, [refreshNotifications]);
 
   useEffect(() => {
     const handleOutsideClick = (event: MouseEvent) => {

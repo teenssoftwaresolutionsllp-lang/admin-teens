@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { createClient } from "@/lib/supabase-browser";
 
 
 type RevertRequest = {
@@ -20,8 +19,8 @@ type ResignationRequest = {
   notice_period_days: number;
   planned_last_working_date: string;
   reason: string;
-  document_url: string;
-  document_name: string;
+  document_url?: string | null;
+  document_name?: string | null;
   status: "pending" | "approved" | "rejected" | "withdrawn" | "reverted";
   rejection_reason?: string | null;
   reviewed_at?: string | null;
@@ -33,14 +32,6 @@ type ResignationRequest = {
 type Props = {
   employeeId: string;
 };
-
-const MAX_FILE_SIZE = 5 * 1024 * 1024;
-const ALLOWED_TYPES = [
-  "application/pdf",
-  "image/jpeg",
-  "image/png",
-];
-const ALLOWED_EXTENSIONS = ["pdf", "jpg", "jpeg", "png"];
 
 function getLocalDateString() {
   const today = new Date();
@@ -78,7 +69,6 @@ export default function ResignationForm({ employeeId }: Props) {
   const [requests, setRequests] = useState<ResignationRequest[]>([]);
   const [resignationDate, setResignationDate] = useState("");
   const [reason, setReason] = useState("");
-  const [file, setFile] = useState<File | null>(null);
   const [revertReason, setRevertReason] = useState("");
 
   const [today, setToday] = useState(getLocalDateString);
@@ -199,36 +189,6 @@ export default function ResignationForm({ employeeId }: Props) {
     setResignationDate(value);
   }
 
-  function handleFileChange(selectedFile: File | null) {
-    setError("");
-    setSuccess("");
-
-    if (!selectedFile) {
-      setFile(null);
-      return;
-    }
-
-    const extension = selectedFile.name.split(".").pop()?.toLowerCase();
-
-    if (
-      !ALLOWED_TYPES.includes(selectedFile.type) ||
-      !extension ||
-      !ALLOWED_EXTENSIONS.includes(extension)
-    ) {
-      setFile(null);
-      setError("Upload a valid resignation letter in PDF, JPG, JPEG, or PNG format.");
-      return;
-    }
-
-    if (selectedFile.size > MAX_FILE_SIZE) {
-      setFile(null);
-      setError("Document size must not exceed 5 MB.");
-      return;
-    }
-
-    setFile(selectedFile);
-  }
-
   async function handleSubmit(
     event: React.FormEvent<HTMLFormElement>
   ) {
@@ -257,48 +217,9 @@ export default function ResignationForm({ employeeId }: Props) {
       return;
     }
 
-    if (!file) {
-      setError("Please attach your resignation letter.");
-      return;
-    }
-
-    const extension = file.name.split(".").pop()?.toLowerCase();
-
-    if (
-      !ALLOWED_TYPES.includes(file.type) ||
-      !extension ||
-      !ALLOWED_EXTENSIONS.includes(extension)
-    ) {
-      setError("Upload a valid resignation letter in PDF, JPG, JPEG, or PNG format.");
-      return;
-    }
-
-    if (file.size > MAX_FILE_SIZE) {
-      setError("Document size must not exceed 5 MB.");
-      return;
-    }
-
     setSubmitting(true);
 
     try {
-      const supabase = createClient();
-
-      const documentPath =
-        `${employeeId}/${crypto.randomUUID()}.${extension}`;
-
-      const { error: uploadError } = await supabase.storage
-        .from("employee-exit-documents")
-        .upload(documentPath, file, {
-          contentType: file.type,
-          upsert: false,
-        });
-
-      if (uploadError) {
-        throw new Error(
-          `Resignation letter upload failed: ${uploadError.message}. Check the storage bucket permissions.`
-        );
-      }
-
       // Recheck the date immediately before submitting the request.
       const submissionDate = getLocalDateString();
 
@@ -317,8 +238,6 @@ export default function ResignationForm({ employeeId }: Props) {
           employee_id: employeeId,
           resignation_date: resignationDate,
           reason: reason.trim(),
-          document_url: documentPath,
-          document_name: `Resignation Letter - ${file.name}`,
         }),
       });
 
@@ -333,15 +252,6 @@ export default function ResignationForm({ employeeId }: Props) {
       setSuccess("Your resignation request has been submitted to HR.");
       setResignationDate("");
       setReason("");
-      setFile(null);
-
-      const input = document.getElementById(
-        "resignation-document"
-      ) as HTMLInputElement | null;
-
-      if (input) {
-        input.value = "";
-      }
 
       await loadRequests();
     } catch (err) {
@@ -512,42 +422,6 @@ export default function ResignationForm({ employeeId }: Props) {
               />
             </div>
 
-            {/* Resignation Letter */}
-            {/* <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 md:p-5">
-              <h3 className="text-sm font-semibold text-gray-900">
-                Resignation Letter *
-              </h3>
-
-              <p className="mb-4 mt-1 text-sm text-gray-600">
-                Upload your resignation letter as a PDF or image.
-              </p>
-
-              <div>
-                <label
-                  htmlFor="resignation-document"
-                  className="mb-1 block text-sm font-medium text-gray-700"
-                >
-                  Choose Resignation Letter *
-                </label>
-
-                <input
-                  id="resignation-document"
-                  type="file"
-                  required
-                  accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
-                  onChange={(event) =>
-                    handleFileChange(event.target.files?.[0] ?? null)
-                  }
-                  className="block w-full cursor-pointer text-sm text-gray-700 file:mr-3 file:cursor-pointer file:rounded-lg file:border-0 file:bg-indigo-100 file:px-4 file:py-2 file:font-medium file:text-indigo-700 hover:file:bg-indigo-200"
-                />
-
-                <p className="mt-2 text-xs text-gray-500">
-                  PDF, JPG, JPEG, or PNG. Maximum size: 5 MB.
-                </p>
-              </div>
-            </div> */}
-
-
             {error && (
               <p
                 role="alert"
@@ -661,9 +535,9 @@ export default function ResignationForm({ employeeId }: Props) {
                     )}
 
                     <p>Reason: {request.reason}</p>
-                    <p>
-                      Document: {request.document_name || "Resignation Letter attached"}
-                    </p>
+                    {request.document_name && (
+                      <p>Document: {request.document_name}</p>
+                    )}
 
                     {request.rejection_reason && (
                       <p className="rounded-lg bg-red-50 p-3 text-red-800">

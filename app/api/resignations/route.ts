@@ -5,8 +5,6 @@ type ResignationBody = {
   employee_id?: unknown;
   resignation_date?: unknown;
   reason?: unknown;
-  document_url?: unknown;
-  document_name?: unknown;
 };
 
 export async function GET() {
@@ -152,8 +150,6 @@ export async function POST(request: Request) {
       employee_id,
       resignation_date,
       reason,
-      document_url,
-      document_name,
     } = body;
 
     // 3. Validate employee-submitted fields.
@@ -164,12 +160,7 @@ export async function POST(request: Request) {
       typeof resignation_date !== "string" ||
       typeof reason !== "string" ||
       !reason.trim() ||
-      reason.trim().length > 5000 ||
-      typeof document_url !== "string" ||
-      !document_url.trim() ||
-      typeof document_name !== "string" ||
-      !document_name.trim() ||
-      document_name.length > 255
+      reason.trim().length > 5000
     ) {
       return NextResponse.json(
         { error: "Please provide all required resignation details." },
@@ -226,37 +217,7 @@ export async function POST(request: Request) {
       );
     }
 
-    // 5. Ensure the document path belongs to this employee.
-    const expectedPrefix = `${employee.id}/`;
-
-    if (
-      !document_url.startsWith(expectedPrefix) ||
-      document_url.includes("..") ||
-      document_url.startsWith("/") ||
-      document_url.includes("\\") ||
-      document_url.includes("?") ||
-      document_url.includes("#")
-    ) {
-      return NextResponse.json(
-        { error: "Invalid supporting document path." },
-        { status: 400 }
-      );
-    }
-
-    // 6. Verify that the uploaded document exists in the expected bucket.
-    const { data: file, error: fileError } = await admin.storage
-      .from("employee-exit-documents")
-      .download(document_url);
-
-    if (fileError || !file) {
-      console.error("Resignation document verification failed:", fileError);
-      return NextResponse.json(
-        { error: "Supporting document was not found. Please upload it again." },
-        { status: 400 }
-      );
-    }
-
-    // 7. Prevent duplicate pending requests.
+    // 5. Prevent duplicate pending requests.
     const { data: existingRequest, error: existingError } = await admin
       .from("resignation_requests")
       .select("id")
@@ -279,16 +240,13 @@ export async function POST(request: Request) {
       );
     }
 
-    // 8. Insert a pending request without changing the employee record.
-    // The database column defaults for notice fields must allow this insert.
+    // 6. Insert a pending request without changing the employee record.
     const { data: resignation, error: insertError } = await admin
       .from("resignation_requests")
       .insert({
         employee_id: employee.id,
         resignation_date,
         reason: reason.trim(),
-        document_url,
-        document_name: document_name.trim(),
         status: "pending",
         submitted_by: user.id,
       })
@@ -309,7 +267,7 @@ export async function POST(request: Request) {
         return NextResponse.json(
           {
             error:
-              "The resignation table still requires notice-period details. Its database constraints must be updated before submission can work.",
+              "The resignation database schema is outdated. Apply the latest migrations and try again.",
           },
           { status: 500 }
         );
@@ -322,7 +280,7 @@ export async function POST(request: Request) {
     }
 
 
-    // 9. Notify every HR user after successful submission.
+    // 7. Notify every HR user after successful submission.
     // Notification failures must not undo the resignation request.
     const { data: hrUsers, error: hrUsersError } = await admin
       .from("profiles")

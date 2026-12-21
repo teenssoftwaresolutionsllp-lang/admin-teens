@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { NextResponse } from 'next/server';
 import { createClient, createAdminClient } from '@/lib/supabase-server';
 
@@ -249,7 +250,27 @@ export async function POST(request: Request) {
           : "/portal"
         : "/dashboard";
 
-    return NextResponse.json({
+    const sessionRecordId = randomUUID();
+    const { error: sessionRecordError } = await hrAdmin
+      .from("employee_sessions")
+      .insert({
+        id: sessionRecordId,
+        user_id: authData.user.id,
+        employee_id: employee?.id ?? null,
+        source: "app",
+      });
+
+    if (sessionRecordError) {
+      console.error("Login session history insert failed:", sessionRecordError);
+      await supabase.auth.signOut();
+
+      return NextResponse.json(
+        { error: "Unable to record your login session. Please try again." },
+        { status: 500 }
+      );
+    }
+
+    const response = NextResponse.json({
       user: authData.user,
       profile: profile || null,
       role,
@@ -259,6 +280,14 @@ export async function POST(request: Request) {
       redirectTo,
     });
 
+    response.cookies.set("hrms_session_record_id", sessionRecordId, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+      path: "/",
+    });
+
+    return response;
   } catch (error) {
     console.error('Login error:', error);
 
