@@ -10,6 +10,8 @@ import { toast } from "react-hot-toast";
 import { Award } from "lucide-react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
+import { createPortal } from "react-dom";
+import ResignationForm from "@/components/portal/ResignationForm";
 
 import {
   useEffect,
@@ -544,7 +546,8 @@ type ProfileTabId =
   | "document"
   | "statutory"
   | "accessory"
-  | "gratuity";
+  | "gratuity"
+  | "resignation";
 
 interface ProfileTab {
   id: ProfileTabId;
@@ -588,18 +591,7 @@ export default function EmployeeProfileView({
     );
   };
   
-const [activeTab, setActiveTab] = useState<
-  | "personal"
-  | "address"
-  | "education"
-  | "certifications"
-  | "bank"
-  | "employment"
-  | "document"
-  | "statutory"
-  | "accessory"
-  | "gratuity"
->("personal");
+const [activeTab, setActiveTab] = useState<ProfileTabId>("personal");
   
 
   const [isEditModalOpen, setIsEditModalOpen] =
@@ -2521,6 +2513,7 @@ const tabs: ProfileTab[] = [
     icon: LaptopMinimal,
   },
   { id: "gratuity", label: "Gratuity", icon: Landmark },
+  { id: "resignation", label: "My Resignation", icon: FileText },
 ];;
 
   return (
@@ -4451,6 +4444,20 @@ const tabs: ProfileTab[] = [
             </div>
           )}
 
+          {activeTab === "resignation" && (
+            <div className="space-y-4">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">
+                  My Resignation
+                </h3>
+                <p className="mt-1 text-sm text-slate-500">
+                  Submit your resignation and track its approval status.
+                </p>
+              </div>
+              <ResignationForm employeeId={employeeData.id} />
+            </div>
+          )}
+
         </div>
 
         </section>
@@ -4464,23 +4471,21 @@ const tabs: ProfileTab[] = [
           makes the modal exactly center of the viewport.
       ============================================================ */}
 
-      {isEditModalOpen && (
-        <div
-          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/45 p-4"
-          onMouseDown={(event) => {
-            if (
-              event.target === event.currentTarget
-            ) {
-              closeEditModal();
-            }
-          }}
-        >
-      <div
-        className="relative translate-y-6 w-full max-w-2xl max-h-[85vh] overflow-hidden rounded-2xl bg-white shadow-2xl flex flex-col"
-        onMouseDown={(event) => event.stopPropagation()
-
-        }
-      >
+      {isEditModalOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[100] flex items-center justify-center bg-black/45 p-4"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) {
+                closeEditModal();
+              }
+            }}
+          >
+            <div
+              className="relative translate-y-6 w-full max-w-2xl max-h-[85vh] overflow-hidden rounded-2xl bg-white shadow-2xl flex flex-col"
+              onMouseDown={(event) => event.stopPropagation()}
+            >
 
 
             {/* ======================================================
@@ -6591,10 +6596,10 @@ const tabs: ProfileTab[] = [
               </form>
             )}
 
-          </div>
-
-        </div>
-      )}
+            </div>
+          </div>,
+          document.body,
+        )}
 
     </div>
   );
