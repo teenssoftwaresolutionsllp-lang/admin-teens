@@ -38,6 +38,7 @@ interface LeaveManagerProps {
   employees: Employee[];
   leaveBalances: EmployeeLeaveBalance[];
   leaveRestorations: LeaveAttendanceRestoration[];
+  grantedPermissions?: string[];
 }
 
 type EmployeeWithDetails = Employee & {
@@ -194,7 +195,11 @@ export default function LeaveManager({
   employees,
   leaveBalances,
   leaveRestorations,
+  grantedPermissions,
 }: LeaveManagerProps) {
+  const canConfigurePolicies = grantedPermissions
+    ? grantedPermissions.includes("leave.policies:configure")
+    : true;
   const [types, setTypes] = useState<LeaveType[]>(initialLeaveTypes);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -238,6 +243,7 @@ export default function LeaveManager({
   // ------------------------------------------
 
   const handleTogglePaid = (id: string) => {
+    if (!canConfigurePolicies) return;
     setTypes((prev) =>
       prev.map((type) =>
         type.id === id
@@ -250,6 +256,7 @@ export default function LeaveManager({
   };
 
   const handleUpdateQuota = async (id: string, quota: number) => {
+    if (!canConfigurePolicies) return;
     if (!Number.isFinite(quota) || quota < 0) return;
 
     try {
@@ -1304,7 +1311,7 @@ export default function LeaveManager({
                         if (value !== type.annual_quota) void handleUpdateQuota(type.id, value);
                       }}
                       className="w-16 px-2 py-1.5 rounded-lg border border-slate-200 text-center font-semibold outline-none focus:ring-2 focus:ring-indigo-500"
-                      disabled={type.code === "LOP"}
+                      disabled={type.code === "LOP" || !canConfigurePolicies}
                     />
                   </td>
                   <td className="px-3 py-3">
@@ -1313,7 +1320,7 @@ export default function LeaveManager({
                     </span>
                   </td>
                   <td className="px-3 py-3 text-right">
-                    {type.code !== "LOP" && (
+                    {type.code !== "LOP" && canConfigurePolicies && (
                       <button type="button" onClick={() => handleTogglePaid(type.id)} className="text-[10px] font-bold text-indigo-600 hover:text-indigo-800 whitespace-nowrap">Toggle</button>
                     )}
                   </td>

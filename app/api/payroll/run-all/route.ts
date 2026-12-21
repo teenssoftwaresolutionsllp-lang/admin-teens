@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createAdminClient, createClient } from "@/lib/supabase-server";
+import { createAdminClient } from "@/lib/supabase-server";
 import {
   calculateMasterPayrollRow,
   calculateRegisterTotals,
@@ -11,6 +11,7 @@ import {
   RawLeaveRequest,
 } from "@/lib/payroll/master-payroll-engine";
 import { getPendingFinalAttendanceForPayroll } from "@/lib/payroll/attendance-readiness";
+import { requireHrPermission } from "@/lib/hr-permissions";
 
 export const dynamic = "force-dynamic";
 
@@ -30,55 +31,21 @@ const MONTH_NAMES = [
 ];
 
 async function checkAdminAuth() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return { ok: false, error: "Unauthorized", status: 401 };
-  }
-
-  const { data: profile, error: profileError } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  if (profileError) {
-    throw new Error(`Failed to load profile: ${profileError.message}`);
-  }
-
-  let hasPayrollAccess =
-    profile?.role === "ceo" || profile?.role === "hr";
-
-  if (!hasPayrollAccess) {
-    const admin = await createAdminClient();
-
-    const { data: employee, error: employeeError } = await admin
-      .from("employees")
-      .select("is_payroll_hr")
-      .eq("user_id", user.id)
-      .maybeSingle();
-
-    if (employeeError) {
-      throw new Error(
-        `Failed to load payroll permissions: ${employeeError.message}`
-      );
-    }
-
-    hasPayrollAccess = employee?.is_payroll_hr === true;
-  }
-
-  if (!hasPayrollAccess) {
+  const guard = await requireHrPermission("payroll.runs", "execute");
+  if (!guard.ok) {
     return {
-      ok: false,
-      error: "Forbidden: Payroll HR or CEO access required",
-      status: 403,
+      ok: false as const,
+      error: guard.error,
+      status: guard.status,
     };
   }
 
-  return { ok: true, user, role: profile?.role ?? "employee" };
+  return {
+    ok: true as const,
+    user: { id: guard.context.userId },
+    role: guard.context.role,
+    allowedDepartmentIds: guard.allowedDepartmentIds,
+  };
 }
 
 export async function POST(request: NextRequest) {
@@ -155,7 +122,7 @@ export async function POST(request: NextRequest) {
     const admin = await createAdminClient();
 
     // 1. Fetch eligible active/on-notice employees.
-    const { data: employeeRows, error: empError } = await admin
+    let empQuery = admin
       .from("employees")
       .select(`
         id,
@@ -188,6 +155,15 @@ export async function POST(request: NextRequest) {
       .lte("joining_date", monthEnd)
       .or(`exit_date.is.null,exit_date.gte.${monthStart}`)
       .order("employee_id", { ascending: true });
+
+    if (auth.allowedDepartmentIds !== null) {
+      empQuery =
+        auth.allowedDepartmentIds.length > 0
+          ? empQuery.in("department_id", auth.allowedDepartmentIds)
+          : empQuery.limit(0);
+    }
+
+    const { data: employeeRows, error: empError } = await empQuery;
 
     if (empError) {
       console.error(

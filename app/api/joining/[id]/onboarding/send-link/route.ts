@@ -5,10 +5,8 @@ import {
   randomUUID,
 } from "node:crypto";
 import { Resend } from "resend";
-import {
-  createClient,
-  createAdminClient,
-} from "@/lib/supabase-server";
+import { createAdminClient } from "@/lib/supabase-server";
+import { requireJoiningCandidatePermission } from "@/lib/joining-auth";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -89,55 +87,24 @@ async function rollbackTokenGeneration(
   }
 }
 
-async function authorizeHrOrCeo() {
-  const supabase = await createClient();
-
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
-
-  if (authError || !user) {
+async function authorizeHrOrCeo(candidateId: string) {
+  const guard = await requireJoiningCandidatePermission(
+    candidateId,
+    "onboarding.links",
+    "execute"
+  );
+  if (!guard.ok) {
     return {
       ok: false as const,
-      error: "Unauthorized",
-      status: 401,
+      error: guard.error,
+      status: guard.status,
     };
   }
-
-  const admin = await createAdminClient();
-
-  const { data: profile, error } = await admin
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  if (error) {
-    console.error("[Onboarding Link] Role lookup failed:", error);
-
-    return {
-      ok: false as const,
-      error: "Unable to verify access.",
-      status: 500,
-    };
-  }
-
-  const role = String(profile?.role || "").toLowerCase();
-
-  if (!["hr", "ceo"].includes(role)) {
-    return {
-      ok: false as const,
-      error: "HR or CEO access required.",
-      status: 403,
-    };
-  }
-
   return {
     ok: true as const,
-    admin,
-    user,
-    role: role as "hr" | "ceo",
+    admin: guard.admin,
+    user: { id: guard.context.userId },
+    role: guard.context.role as "hr" | "ceo",
   };
 }
 
@@ -146,17 +113,13 @@ export async function POST(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    // 1. Authenticate HR or CEO.
-    const auth = await authorizeHrOrCeo();
+    // 1. Validate candidate ID and authorize HR/CEO for candidate department.
+    const { id: candidateId } = await context.params;
+
+    const auth = await authorizeHrOrCeo(candidateId);
 
     if (!auth.ok) {
       return responseError(auth.error, auth.status);
-    }
-
-    const { id: candidateId } = await context.params;
-
-    if (!UUID_PATTERN.test(candidateId)) {
-      return responseError("Invalid candidate ID.", 400);
     }
 
     const body = await request.json().catch(() => ({}));

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { logHrAuditEvent } from "@/lib/hr-permissions";
 
 type RouteContext = {
   params: Promise<{ id: string }>;
@@ -153,6 +154,47 @@ export async function PATCH(
         { error: "Unable to process this promotion decision." },
         { status: 500 }
       );
+    }
+
+    // Activate or revoke any pending specialized HR assignments linked to this promotion.
+    if (decision === "approved") {
+      const { data: activatedAssignments } = await admin
+        .from("hr_role_assignments")
+        .update({
+          status: "active",
+          approved_by: user.id,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("promotion_id", id)
+        .eq("status", "pending")
+        .select("id, hr_role");
+
+      if (activatedAssignments && activatedAssignments.length > 0) {
+        await logHrAuditEvent({
+          actorUserId: user.id,
+          targetEmployeeId: updatedPromotion.employee_id,
+          eventType: "promotion_assignments_activated",
+          metadata: {
+            promotionId: id,
+            assignments: activatedAssignments.map((a) => ({
+              id: a.id,
+              hrRole: a.hr_role,
+            })),
+          },
+        });
+      }
+    } else {
+      await admin
+        .from("hr_role_assignments")
+        .update({
+          status: "revoked",
+          revoked_by: user.id,
+          revoked_at: new Date().toISOString(),
+          revoke_reason: rejectionReason,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("promotion_id", id)
+        .eq("status", "pending");
     }
 
 

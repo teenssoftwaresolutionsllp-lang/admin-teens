@@ -1,8 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import {
-  createClient,
-  createAdminClient,
-} from "@/lib/supabase-server";
+import { createAdminClient } from "@/lib/supabase-server";
+import { requireHrPermission } from "@/lib/hr-permissions";
 
 const ALLOWED_STATUSES = ["present", "absent", "half_day"] as const;
 
@@ -53,40 +51,7 @@ function getISTDateAtMinutes(date: string, minutes: number): Date {
 
 export async function POST(request: NextRequest) {
   try {
-    // 1. Verify logged-in user.
-    const supabase = await createClient();
-
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return errorResponse("Unauthorized. Please log in again.", 401);
-    }
-
-    const admin = await createAdminClient();
-
-    // 2. Verify HR / CEO permission.
-    const { data: profile, error: profileError } = await admin
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (profileError) {
-      console.error("HR decision profile lookup failed:", profileError);
-      return errorResponse("Unable to verify user permissions.", 500);
-    }
-
-    if (!profile || !["hr", "ceo"].includes(profile.role)) {
-      return errorResponse(
-        "Only HR and CEO can submit attendance decisions.",
-        403
-      );
-    }
-
-    // 3. Validate request.
+    // 1. Validate request and load target employee for permission & department scope.
     let body: Record<string, unknown>;
 
     try {
@@ -115,6 +80,24 @@ export async function POST(request: NextRequest) {
     ) {
       return errorResponse("Invalid employee ID.");
     }
+
+    const admin = await createAdminClient();
+    const { data: targetEmp } = await admin
+      .from("employees")
+      .select("department_id")
+      .eq("id", employeeId)
+      .maybeSingle();
+
+    const guard = await requireHrPermission("attendance.logs", "edit", {
+      targetDepartmentId: targetEmp?.department_id ?? null,
+      targetEmployeeId: employeeId,
+    });
+
+    if (!guard.ok) {
+      return errorResponse(guard.error, guard.status);
+    }
+
+    const user = { id: guard.context.userId };
 
     if (!isValidDate(attendanceDate)) {
       return errorResponse("Invalid attendance date.");

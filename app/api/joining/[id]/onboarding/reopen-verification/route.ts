@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { requireJoiningCandidatePermission } from "@/lib/joining-auth";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -22,42 +22,20 @@ export async function POST(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const supabase = await createClient();
-
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return responseError("Unauthorized", 401);
-    }
-
     const { id: candidateId } = await context.params;
 
-    if (!UUID_PATTERN.test(candidateId)) {
-      return responseError("Invalid candidate ID.", 400);
+    const guard = await requireJoiningCandidatePermission(
+      candidateId,
+      "onboarding.documents",
+      "review"
+    );
+
+    if (!guard.ok) {
+      return responseError(guard.error, guard.status);
     }
 
-    const admin = await createAdminClient();
-
-    const { data: profile, error: profileError } = await admin
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (profileError) {
-      console.error("[Reopen Verification] Profile lookup failed:", profileError);
-      return responseError("Unable to verify access.", 500);
-    }
-
-    if (String(profile?.role ?? "").toLowerCase() !== "hr") {
-      return responseError(
-        "Only HR users can reopen onboarding verification.",
-        403
-      );
-    }
+    const admin = guard.admin;
+    const user = { id: guard.context.userId };
 
     const { data, error } = await admin.rpc(
       "reopen_candidate_onboarding_verification",

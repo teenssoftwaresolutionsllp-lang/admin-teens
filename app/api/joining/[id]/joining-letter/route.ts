@@ -7,7 +7,8 @@ import { Resend } from "resend";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { createAdminClient } from "@/lib/supabase-server";
+import { requireJoiningCandidatePermission } from "@/lib/joining-auth";
 import { generateJoiningLetterPdf } from "@/lib/joining/joining-letter";
 import { cloudinary } from "@/lib/cloudinary-client";
 
@@ -55,43 +56,16 @@ function uploadPrivatePdf(
   });
 }
 
-async function authorizeHr() {
-  const supabase = await createClient();
-
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
-
-  if (authError || !user) {
-    return { error: "Unauthorized", status: 401 as const };
+async function authorizeHr(candidateId: string) {
+  const guard = await requireJoiningCandidatePermission(
+    candidateId,
+    "onboarding.joining",
+    "execute"
+  );
+  if (!guard.ok) {
+    return { error: guard.error, status: guard.status };
   }
-
-  const admin = await createAdminClient();
-
-  const { data: profile, error } = await admin
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  if (error) {
-    console.error("[Joining Letter] Role check failed:", error.message);
-
-    return {
-      error: "Unable to verify access",
-      status: 500 as const,
-    };
-  }
-
-  if (profile?.role !== "hr") {
-    return {
-      error: "HR access required",
-      status: 403 as const,
-    };
-  }
-
-  return { admin, user };
+  return { admin: guard.admin, user: { id: guard.context.userId } };
 }
 
 /**
@@ -136,27 +110,16 @@ export async function POST(
   let candidateId: string | null = null;
 
   try {
-    // 1. Authenticate and authorize HR.
-    const auth = await authorizeHr();
+    // 1. Validate candidate ID and authorize HR for candidate department.
+    const { id } = await context.params;
+    candidateId = id;
+
+    const auth = await authorizeHr(id);
 
     if ("error" in auth) {
       return NextResponse.json(
         { error: auth.error },
         { status: auth.status }
-      );
-    }
-
-    // 2. Validate candidate ID.
-    const { id } = await context.params;
-    candidateId = id;
-
-    const uuidPattern =
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-    if (!uuidPattern.test(id)) {
-      return NextResponse.json(
-        { error: "Invalid candidate ID." },
-        { status: 400 }
       );
     }
 

@@ -1,66 +1,42 @@
 import { NextResponse } from "next/server";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { createAdminClient, createClient } from "@/lib/supabase-server";
+import { requireHrPermission, type HrAction } from "@/lib/hr-permissions";
 
 // =============================================================
 // HELPER - VERIFY HR ACCESS
 // =============================================================
 
-async function verifyHRAccess(supabase: Awaited<ReturnType<typeof createClient>>) {
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
-
-  if (authError || !user) {
-    return {
-      user: null,
-      response: NextResponse.json(
-        { error: "Unauthorized" },
-        { status: 401 }
-      ),
-    };
-  }
-
-  const { data: profile, error: profileError } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  if (profileError) {
-    throw new Error(`Failed to load profile: ${profileError.message}`);
-  }
-
-  let hasAccess = profile?.role === "hr";
-
-  if (!hasAccess) {
+async function verifyHRAccess(
+  _supabase: Awaited<ReturnType<typeof createClient>>,
+  action: HrAction = "edit",
+  employeeId?: string | null
+) {
+  let targetDepartmentId: string | null | undefined = undefined;
+  if (employeeId) {
     const admin = await createAdminClient();
-
-    const { data: employee, error: employeeError } = await admin
+    const { data: emp } = await admin
       .from("employees")
-      .select("is_payroll_hr")
-      .eq("user_id", user.id)
+      .select("department_id")
+      .eq("id", employeeId)
       .maybeSingle();
-
-    if (employeeError) {
-      throw new Error(`Failed to load payroll permissions: ${employeeError.message}`);
-    }
-
-    hasAccess = employee?.is_payroll_hr === true;
+    targetDepartmentId = emp?.department_id ?? null;
   }
 
-  if (!hasAccess) {
+  const guard = await requireHrPermission("payroll.assignments", action, {
+    targetDepartmentId,
+  });
+  if (!guard.ok) {
     return {
       user: null,
       response: NextResponse.json(
-        { error: "Payroll HR or full HR access required." },
-        { status: 403 }
+        { error: guard.error },
+        { status: guard.status }
       ),
     };
   }
 
   return {
-    user,
+    user: { id: guard.context.userId },
     response: null,
   };
 }
@@ -73,12 +49,6 @@ export async function GET(request: Request) {
   try {
     const supabase = await createClient();
 
-    const { response } = await verifyHRAccess(supabase);
-
-    if (response) {
-      return response;
-    }
-
     const { searchParams } = new URL(request.url);
     const employeeId = searchParams.get("employeeId");
 
@@ -87,6 +57,12 @@ export async function GET(request: Request) {
         { error: "Employee ID is required." },
         { status: 400 }
       );
+    }
+
+    const { response } = await verifyHRAccess(supabase, "view", employeeId);
+
+    if (response) {
+      return response;
     }
 
     // GET EMPLOYEE COMPONENTS
@@ -233,12 +209,6 @@ export async function PATCH(request: Request) {
   try {
     const supabase = await createClient();
 
-    const { response } = await verifyHRAccess(supabase);
-
-    if (response) {
-      return response;
-    }
-
     const body = await request.json();
 
     const {
@@ -248,6 +218,30 @@ export async function PATCH(request: Request) {
       is_active,
       affects_lop,
     } = body;
+
+    if (typeof id !== "string" || !id.trim()) {
+      return NextResponse.json(
+        { error: "Employee salary component ID is required." },
+        { status: 400 }
+      );
+    }
+
+    const adminForLookup = await createAdminClient();
+    const { data: compRow } = await adminForLookup
+      .from("employee_salary_components")
+      .select("employee_id")
+      .eq("id", id)
+      .maybeSingle();
+
+    const { response } = await verifyHRAccess(
+      supabase,
+      "edit",
+      compRow?.employee_id ?? null
+    );
+
+    if (response) {
+      return response;
+    }
 
     // VALIDATE EMPLOYEE COMPONENT ID
 

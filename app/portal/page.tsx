@@ -3,6 +3,7 @@ import {
   createAdminClient,
 } from "@/lib/supabase-server";
 import { DataStore } from "@/lib/data-store";
+import { getHrAccessContext } from "@/lib/hr-permissions";
 import ClockInWidget from "@/components/portal/ClockInWidget";
 import Link from "next/link";
 import Image from "next/image";
@@ -36,6 +37,7 @@ export default async function EmployeePortalPage() {
   }
 
   const employee = await DataStore.getEmployeeByUserId(user.id);
+  const hrCtx = await getHrAccessContext();
 
   if (!employee) {
     return (
@@ -513,12 +515,7 @@ export default async function EmployeePortalPage() {
         </div>
 
         <div className="ml-3 flex shrink-0 items-center gap-3">
-          {(
-            employee?.is_payroll_hr === true ||
-            employee?.is_onboarding_hr === true ||
-            employee?.is_recruitment_hr === true ||
-            employee?.is_attendance_hr === true
-          ) && (
+          {hrCtx?.isPromotedHR && (
             <Link
               href="/hr-workspace"
               className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 sm:px-4 sm:text-sm"

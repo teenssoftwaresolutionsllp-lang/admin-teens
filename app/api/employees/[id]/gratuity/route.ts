@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase-server";
 import { calculateGratuity } from "@/lib/calculations";
+import { getHrAccessContext, hasPermission } from "@/lib/hr-permissions";
 
 export async function GET(request: NextRequest,{ params }: { params: Promise<{ id: string }> }) 
 {
@@ -54,6 +55,7 @@ export async function GET(request: NextRequest,{ params }: { params: Promise<{ i
       .select(`
         id,
         user_id,
+        department_id,
         joining_date,
         salary,
         status,
@@ -70,10 +72,17 @@ export async function GET(request: NextRequest,{ params }: { params: Promise<{ i
     }
 
     if (role === "employee" && employee.user_id !== user.id) {
-      return NextResponse.json(
-        { error: "You are not authorized to access this employee's gratuity." },
-        { status: 403 }
-      );
+      const hrCtx = await getHrAccessContext();
+      const canView =
+        hasPermission(hrCtx, "payroll.assignments", "view", employee.department_id ?? null) ||
+        hasPermission(hrCtx, "employees.profiles", "view", employee.department_id ?? null);
+
+      if (!canView) {
+        return NextResponse.json(
+          { error: "You are not authorized to access this employee's gratuity." },
+          { status: 403 }
+        );
+      }
     }
 
     // =========================================================

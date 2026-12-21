@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createAdminClient, createClient } from "@/lib/supabase-server";
+import { createAdminClient } from "@/lib/supabase-server";
 import { getPendingFinalAttendanceForPayroll } from "@/lib/payroll/attendance-readiness";
+import { requireHrPermission } from "@/lib/hr-permissions";
 import {
   calculateMasterPayrollRow,
   calculateRegisterTotals,
@@ -30,55 +31,21 @@ const MONTH_NAMES = [
 ];
 
 async function checkAdminAuth() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return { ok: false, error: "Unauthorized", status: 401 };
-  }
-
-  const { data: profile, error: profileError } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  if (profileError) {
-    throw new Error(`Failed to load profile: ${profileError.message}`);
-  }
-
-  let hasPayrollAccess =
-    profile?.role === "ceo" || profile?.role === "hr";
-
-  if (!hasPayrollAccess) {
-    const admin = await createAdminClient();
-
-    const { data: employee, error: employeeError } = await admin
-      .from("employees")
-      .select("is_payroll_hr")
-      .eq("user_id", user.id)
-      .maybeSingle();
-
-    if (employeeError) {
-      throw new Error(
-        `Failed to load payroll permissions: ${employeeError.message}`
-      );
-    }
-
-    hasPayrollAccess = employee?.is_payroll_hr === true;
-  }
-
-  if (!hasPayrollAccess) {
+  const guard = await requireHrPermission("payroll.reports", "view");
+  if (!guard.ok) {
     return {
-      ok: false,
-      error: "Forbidden: Payroll HR or CEO access required",
-      status: 403,
+      ok: false as const,
+      error: guard.error,
+      status: guard.status,
     };
   }
 
-  return { ok: true, user, role: profile?.role ?? "employee" };
+  return {
+    ok: true as const,
+    user: { id: guard.context.userId },
+    role: guard.context.role,
+    allowedDepartmentIds: guard.allowedDepartmentIds,
+  };
 }
 
 export async function GET(request: NextRequest) {

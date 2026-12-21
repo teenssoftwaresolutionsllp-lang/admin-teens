@@ -1,45 +1,15 @@
 import { NextResponse } from 'next/server';
 import { DataStore } from '@/lib/data-store';
-import { createClient, createAdminClient } from '@/lib/supabase-server';
+import { createAdminClient } from '@/lib/supabase-server';
+import { requireHrPermission } from '@/lib/hr-permissions';
 
 export async function GET() {
   try {
-    const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const { data: profile, error: profileError } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('id', user.id)
-      .maybeSingle();
-
-    if (profileError) {
-      throw new Error(`Failed to load profile: ${profileError.message}`);
-    }
-
-    let hasPayrollAccess =
-      profile?.role === 'hr' || profile?.role === 'ceo';
-
-    if (!hasPayrollAccess) {
-      const admin = await createAdminClient();
-
-      const { data: employee, error: employeeError } = await admin
-        .from('employees')
-        .select('is_payroll_hr')
-        .eq('user_id', user.id)
-        .maybeSingle();
-
-      if (employeeError) {
-        throw new Error(`Failed to load payroll permissions: ${employeeError.message}`);
-      }
-
-      hasPayrollAccess = employee?.is_payroll_hr === true;
-    }
-
-    if (!hasPayrollAccess) {
+    const guard = await requireHrPermission('payroll.components', 'view');
+    if (!guard.ok) {
       return NextResponse.json(
-        { error: 'Payroll HR or CEO access required.' },
-        { status: 403 }
+        { error: guard.error },
+        { status: guard.status }
       );
     }
 
@@ -53,26 +23,11 @@ export async function GET() {
 
 export async function PATCH(request: Request) {
   try {
-    const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-
-    if (!user) {
+    const guard = await requireHrPermission("payroll.components", "configure");
+    if (!guard.ok) {
       return NextResponse.json(
-        { error: "Unauthorized" },
-        { status: 401 }
-      );
-    }
-
-    const { data: profile, error: profileError } = await supabase
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .single();
-
-    if (profileError || !profile || (profile.role !== "hr" && profile.role !== "ceo")) {
-      return NextResponse.json(
-        { error: "Only HR and CEO can update master salary components." },
-        { status: 403 }
+        { error: guard.error },
+        { status: guard.status }
       );
     }
 

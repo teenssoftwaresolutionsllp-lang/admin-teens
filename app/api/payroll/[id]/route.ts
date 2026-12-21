@@ -4,6 +4,7 @@ import {
   createClient,
   createAdminClient,
 } from "@/lib/supabase-server";
+import { getHrAccessContext, hasPermission } from "@/lib/hr-permissions";
 import { Payslip, Employee } from "@/lib/types";
 
 // Employer-paid amounts must never appear in employee payslip data.
@@ -102,46 +103,11 @@ export async function GET(
     }
 
     const adminClient = await createAdminClient();
+    const hrCtx = await getHrAccessContext();
 
-    // Read the authenticated user's actual database role.
-    const { data: profile, error: profileError } = await adminClient
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (profileError) {
-      console.error("Payslip role lookup failed:", profileError);
-      return NextResponse.json(
-        { error: "Unable to verify access" },
-        { status: 500 }
-      );
+    if (!hrCtx) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
-
-    const role = String(profile?.role || "").toLowerCase();
-
-    let hasPayrollAccess = role === "hr" || role === "ceo";
-
-    if (!hasPayrollAccess) {
-      const { data: ownEmployee, error: employeeError } =
-        await adminClient
-          .from("employees")
-          .select("is_payroll_hr")
-          .eq("user_id", user.id)
-          .maybeSingle();
-
-      if (employeeError) {
-        console.error("Payroll permission lookup failed:", employeeError);
-        return NextResponse.json(
-          { error: "Unable to verify payroll access" },
-          { status: 500 }
-        );
-      }
-
-      hasPayrollAccess = ownEmployee?.is_payroll_hr === true;
-    }
-
-    const isAdmin = hasPayrollAccess;
 
     const payslip = await DataStore.getPayslipById(id);
 
@@ -151,6 +117,20 @@ export async function GET(
         { status: 404 }
       );
     }
+
+    let targetDeptId: string | null = null;
+    if (!hrCtx.isFullHrOrCeo && payslip.employee_id) {
+      const { data: targetEmp } = await adminClient
+        .from("employees")
+        .select("department_id")
+        .eq("id", payslip.employee_id)
+        .maybeSingle();
+      targetDeptId = targetEmp?.department_id ?? null;
+    }
+
+    const isAdmin =
+      hrCtx.isFullHrOrCeo ||
+      hasPermission(hrCtx, "payroll.payslips", "view", targetDeptId);
 
     let employee: Partial<Employee> | null = null;
 
