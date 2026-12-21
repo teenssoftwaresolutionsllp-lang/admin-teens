@@ -3647,72 +3647,72 @@ export default function JoiningCandidates({
                         </button>
 
                         {/* Offer Action */}
-{offerDocuments[candidate.id] ? (
-  <button
-    type="button"
-    onClick={() =>
-      handlePreviewOffer(offerDocuments[candidate.id])
-    }
-    disabled={offerLoadingId === candidate.id}
-    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-xs transition hover:bg-slate-50"
-  >
-    <Eye className="h-3.5 w-3.5" />
-    View Offer
-  </button>
-) : candidate.status === "selected" && canCreateOffer ? (
-  <button
-    type="button"
-    onClick={() => void handleGenerateOffer(candidate)}
-    disabled={offerLoadingId === candidate.id}
-    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
-  >
-    <FileText className="h-3.5 w-3.5" />
-    {offerLoadingId === candidate.id ? "Generating..." : "Generate Offer"}
-  </button>
-) : null}
+                        {offerDocuments[candidate.id] ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handlePreviewOffer(offerDocuments[candidate.id])
+                            }
+                            disabled={offerLoadingId === candidate.id}
+                            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-xs transition hover:bg-slate-50"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            View Offer
+                          </button>
+                        ) : candidate.status === "selected" && canCreateOffer ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleGenerateOffer(candidate)}
+                            disabled={offerLoadingId === candidate.id}
+                            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
+                          >
+                            <FileText className="h-3.5 w-3.5" />
+                            {offerLoadingId === candidate.id ? "Generating..." : "Generate Offer"}
+                          </button>
+                        ) : null}
 
-{/* Edit Offer - above Send Email */}
-{(candidate.status === "selected" ||
-  candidate.status === "offer_sent") &&
-  (canCreateOffer || canEditCandidate) && (
-  <button
-    type="button"
-    onClick={() => handleEditOffer(candidate)}
-    disabled={offerLoadingId === candidate.id || offerEditSaving}
-    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 shadow-xs transition hover:bg-indigo-50 disabled:opacity-50"
-  >
-    <FileText className="h-3.5 w-3.5" />
-    Edit Offer
-  </button>
-)}
+                        {/* Edit Offer - above Send Email */}
+                        {(candidate.status === "selected" ||
+                          candidate.status === "offer_sent") &&
+                          (canCreateOffer || canEditCandidate) && (
+                          <button
+                            type="button"
+                            onClick={() => handleEditOffer(candidate)}
+                            disabled={offerLoadingId === candidate.id || offerEditSaving}
+                            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 shadow-xs transition hover:bg-indigo-50 disabled:opacity-50"
+                          >
+                            <FileText className="h-3.5 w-3.5" />
+                            Edit Offer
+                          </button>
+                        )}
 
-{/* Send Email - below Edit Offer */}
-{offerDocuments[candidate.id] &&
-  candidate.status !== "offer_declined" &&
-  candidate.status !== "offer_accepted" &&
-  !offerEmailSent &&
-  canSendOffer && (
-    <button
-      type="button"
-      onClick={() => void handleSendOfferEmail(candidate)}
-      disabled={offerLoadingId === candidate.id}
-      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
-    >
-      <Mail className="h-3.5 w-3.5" />
-      {offerLoadingId === candidate.id ? "Sending..." : "Send Email"}
-    </button>
-  )}
+                        {/* Send Email - below Edit Offer */}
+                        {offerDocuments[candidate.id] &&
+                          candidate.status !== "offer_declined" &&
+                          candidate.status !== "offer_accepted" &&
+                          !offerEmailSent &&
+                          canSendOffer && (
+                            <button
+                              type="button"
+                              onClick={() => void handleSendOfferEmail(candidate)}
+                              disabled={offerLoadingId === candidate.id}
+                              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <Mail className="h-3.5 w-3.5" />
+                              {offerLoadingId === candidate.id ? "Sending..." : "Send Email"}
+                            </button>
+                          )}
 
-{candidate.status === "offer_accepted" && canSubmitToAddEmployee && (
-  <button
-    type="button"
-    onClick={() => setConfirmMoveCandidate(candidate)}
-    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700"
-  >
-    <span>Move to Add Employee</span>
-    <ArrowRight className="h-3.5 w-3.5" />
-  </button>
-)}
+                        {candidate.status === "offer_accepted" && canSubmitToAddEmployee && (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmMoveCandidate(candidate)}
+                            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700"
+                          >
+                            <span>Move to Add Employee</span>
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
                     </td>
                     </tr>
