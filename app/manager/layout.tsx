@@ -114,7 +114,8 @@ export default async function ManagerLayout({
       employeePhotoUrl={employeePhotoUrl}
       employeeDesignation={employeeDesignation}
       restrictedResignedAccess={false}
-      isReportingManager
+      isReportingManager={employee?.is_reporting_manager === true}
+      isBenchManager={employee?.is_bench_manager === true}
     >
       {children}
     </PortalShell>

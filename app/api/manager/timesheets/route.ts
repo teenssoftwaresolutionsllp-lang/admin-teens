@@ -1,3 +1,4 @@
+
 import { NextResponse } from "next/server";
 import {
   createClient,
@@ -9,9 +10,23 @@ export const revalidate = 0;
 
 type TeamMember = {
   id: string;
+  user_id?: string | null;
   first_name: string | null;
   last_name: string | null;
   employee_id: string | null;
+  project_id: string;
+};
+
+type ProjectRecord = {
+  id: string;
+  name: string;
+  status?: string | null;
+};
+
+type ProjectSummary = {
+  projectId: string;
+  projectName: string;
+  employeeCount: number;
 };
 
 type TimesheetEntry = {
@@ -55,6 +70,8 @@ type EmployeeSubmissionStatus = {
   employeeUuid: string;
   employeeId: string;
   employee: string;
+  projectId: string;
+  projectName: string;
   timesheetId: string | null;
   status: "Submitted" | "Not Submitted";
   submitted: boolean;
@@ -77,6 +94,10 @@ function jsonResponse(
     },
   });
 }
+
+// =====================================================
+// DATE HELPERS
+// =====================================================
 
 function isValidDate(value: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
@@ -108,7 +129,9 @@ function getMonday(dateValue: string) {
 }
 
 function getWeekDates(weekStartDate: string) {
-  const start = new Date(`${weekStartDate}T00:00:00.000Z`);
+  const start = new Date(
+    `${weekStartDate}T00:00:00.000Z`
+  );
 
   return Array.from({ length: 7 }, (_, index) => {
     const date = new Date(start);
@@ -127,6 +150,10 @@ function getTodayIndia() {
   }).format(new Date());
 }
 
+// =====================================================
+// EMPLOYEE HELPERS
+// =====================================================
+
 function getEmployeeName(employee: TeamMember) {
   const fullName = [
     employee.first_name,
@@ -138,6 +165,10 @@ function getEmployeeName(employee: TeamMember) {
 
   return fullName || employee.employee_id || "Employee";
 }
+
+// =====================================================
+// TIMESHEET DISPLAY HELPERS
+// =====================================================
 
 function getDisplayProject(entry: TimesheetEntry) {
   if (
@@ -201,9 +232,12 @@ function isSubmittedStatus(status: unknown) {
   ].includes(status.trim().toLowerCase());
 }
 
+// =====================================================
+// SUBMITTED DATE HELPERS
+// =====================================================
+
 function getSubmittedDates(record: TimesheetRecord) {
   const submittedDates = new Set<string>();
-
   const data = record.timesheet_data;
 
   if (!data) {
@@ -273,6 +307,10 @@ function getSubmittedDates(record: TimesheetRecord) {
   return submittedDates;
 }
 
+// =====================================================
+// HOURS HELPERS
+// =====================================================
+
 function getEntryHours(
   entry: TimesheetEntry,
   date: string
@@ -311,6 +349,7 @@ export async function GET(request: Request) {
         {
           success: false,
           error: "Unauthorized. Please log in again.",
+          projects: [],
           timesheets: [],
           employeeStatuses: [],
           dailySubmissionStatuses: [],
@@ -321,7 +360,7 @@ export async function GET(request: Request) {
 
     const admin = await createAdminClient();
 
-    // 2. Get manager profile.
+    // 2. Get reporting manager.
 
     const {
       data: manager,
@@ -337,7 +376,6 @@ export async function GET(request: Request) {
         "Manager profile query error:",
         managerError
       );
-
       throw managerError;
     }
 
@@ -346,6 +384,7 @@ export async function GET(request: Request) {
         {
           success: false,
           error: "Manager employee profile not found.",
+          projects: [],
           timesheets: [],
           employeeStatuses: [],
           dailySubmissionStatuses: [],
@@ -362,6 +401,7 @@ export async function GET(request: Request) {
           success: false,
           error:
             "You are not authorized as a Reporting Manager.",
+          projects: [],
           timesheets: [],
           employeeStatuses: [],
           dailySubmissionStatuses: [],
@@ -370,12 +410,14 @@ export async function GET(request: Request) {
       );
     }
 
-    // 4. Read selected date/week.
+    // 4. Read selected date, week and project filter.
 
     const { searchParams } = new URL(request.url);
 
     const selectedDate = searchParams.get("date");
     const requestedWeek = searchParams.get("weekStartDate");
+    const selectedProjectId =
+      searchParams.get("projectId");
 
     let weekStartDate: string;
     let dailyFilter: string | null = null;
@@ -386,6 +428,7 @@ export async function GET(request: Request) {
           {
             success: false,
             error: "Invalid selected date.",
+            projects: [],
             timesheets: [],
             employeeStatuses: [],
             dailySubmissionStatuses: [],
@@ -407,6 +450,7 @@ export async function GET(request: Request) {
               success: false,
               error:
                 "Week start date must be a valid Monday.",
+              projects: [],
               timesheets: [],
               employeeStatuses: [],
               dailySubmissionStatuses: [],
@@ -421,6 +465,7 @@ export async function GET(request: Request) {
               success: false,
               error:
                 "Selected date does not belong to the requested week.",
+              projects: [],
               timesheets: [],
               employeeStatuses: [],
               dailySubmissionStatuses: [],
@@ -439,6 +484,7 @@ export async function GET(request: Request) {
             success: false,
             error:
               "Week start date must be a valid Monday.",
+            projects: [],
             timesheets: [],
             employeeStatuses: [],
             dailySubmissionStatuses: [],
@@ -454,7 +500,9 @@ export async function GET(request: Request) {
 
     const weekDates = getWeekDates(weekStartDate);
 
-    // 5. Fetch employees assigned to this manager.
+    // =================================================
+    // 5. FETCH ALL PROJECT-ASSIGNED TEAM MEMBERS
+    // =================================================
 
     const {
       data: teamMembers,
@@ -462,20 +510,112 @@ export async function GET(request: Request) {
     } = await admin
       .from("employees")
       .select(
-        "id, user_id, first_name, last_name, employee_id"
+        "id, user_id, first_name, last_name, employee_id, project_id"
       )
-      .eq("reporting_manager_id", manager.id);
+      .eq("reporting_manager_id", manager.id)
+      .not("project_id", "is", null)
+      .order("first_name", { ascending: true });
 
     if (teamError) {
       console.error(
         "Manager team query error:",
         teamError
       );
-
       throw teamError;
     }
 
-    const employees = (teamMembers ?? []) as TeamMember[];
+    const allEmployees = (teamMembers ?? []) as TeamMember[];
+
+    // =================================================
+    // 6. FETCH PROJECT NAMES
+    // =================================================
+
+    const projectIds = Array.from(
+      new Set(
+        allEmployees
+          .map((employee) => employee.project_id)
+          .filter(Boolean)
+      )
+    );
+
+    let projectRecords: ProjectRecord[] = [];
+
+    if (projectIds.length > 0) {
+      const {
+        data: projectsData,
+        error: projectsError,
+      } = await admin
+        .from("projects")
+        .select("id, name, status")
+        .in("id", projectIds);
+
+      if (projectsError) {
+        console.error(
+          "Project lookup error:",
+          projectsError
+        );
+        throw projectsError;
+      }
+
+      projectRecords = (projectsData ?? []) as ProjectRecord[];
+    }
+
+    const projectMap = new Map<string, ProjectRecord>(
+      projectRecords.map((project) => [
+        project.id,
+        project,
+      ])
+    );
+
+    // =================================================
+    // 7. BUILD PROJECT EMPLOYEE COUNTS
+    // =================================================
+
+    const projectCountMap = new Map<
+      string,
+      ProjectSummary
+    >();
+
+    allEmployees.forEach((employee) => {
+      const projectId = employee.project_id;
+      const project = projectMap.get(projectId);
+
+      const projectName =
+        project?.name?.trim() || "Unknown Project";
+
+      const existing = projectCountMap.get(projectId);
+
+      if (existing) {
+        existing.employeeCount += 1;
+      } else {
+        projectCountMap.set(projectId, {
+          projectId,
+          projectName,
+          employeeCount: 1,
+        });
+      }
+    });
+
+    const projects = Array.from(
+      projectCountMap.values()
+    ).sort((a, b) =>
+      a.projectName.localeCompare(b.projectName)
+    );
+
+    // =================================================
+    // 8. FILTER EMPLOYEES BY SELECTED PROJECT
+    // =================================================
+
+    const employees = selectedProjectId
+      ? allEmployees.filter(
+          (employee) =>
+            employee.project_id === selectedProjectId
+        )
+      : allEmployees;
+
+    // =================================================
+    // 9. EMPTY RESPONSE
+    // =================================================
 
     if (employees.length === 0) {
       return jsonResponse({
@@ -483,7 +623,11 @@ export async function GET(request: Request) {
         managerId: manager.id,
         weekStartDate,
         selectedDate: dailyFilter,
+        selectedProjectId,
         view: dailyFilter ? "day" : "week",
+        projects,
+        totalProjectCount: projects.length,
+        totalAssignedEmployeeCount: allEmployees.length,
         teamCount: 0,
         timesheetCount: 0,
         notSubmittedCount: 0,
@@ -492,7 +636,9 @@ export async function GET(request: Request) {
         timesheets: [],
         employeeStatuses: [],
         dailySubmissionStatuses: [],
-        message: "No employees are assigned to your team.",
+        message: selectedProjectId
+          ? "No employees are assigned to this project under your team."
+          : "No project-assigned employees are available in your team.",
       });
     }
 
@@ -500,26 +646,26 @@ export async function GET(request: Request) {
       (employee) => employee.id
     );
 
-    // 6. Fetch weekly records.
+    // =================================================
+    // 10. FETCH WEEKLY TIMESHEET RECORDS
+    // =================================================
 
     const {
       data: timesheetRecords,
       error: timesheetError,
     } = await admin
       .from("employee_timesheets")
-      .select(
-        `
-          id,
-          employee_id,
-          week_start_date,
-          timesheet_data,
-          status,
-          submitted_at,
-          manager_comments,
-          created_at,
-          updated_at
-        `
-      )
+      .select(`
+        id,
+        employee_id,
+        week_start_date,
+        timesheet_data,
+        status,
+        submitted_at,
+        manager_comments,
+        created_at,
+        updated_at
+      `)
       .in("employee_id", employeeIds)
       .eq("week_start_date", weekStartDate)
       .order("updated_at", {
@@ -531,11 +677,12 @@ export async function GET(request: Request) {
         "Manager timesheet database query error:",
         timesheetError
       );
-
       throw timesheetError;
     }
 
-    // 7. Create employee lookup.
+    // =================================================
+    // 11. CREATE EMPLOYEE LOOKUP
+    // =================================================
 
     const employeeMap = new Map<string, TeamMember>(
       employees.map((employee) => [
@@ -544,7 +691,9 @@ export async function GET(request: Request) {
       ])
     );
 
-    // 8. Prepare employee-level submission status.
+    // =================================================
+    // 12. PREPARE EMPLOYEE SUBMISSION STATUS
+    // =================================================
 
     const employeeStatusMap = new Map<
       string,
@@ -552,11 +701,16 @@ export async function GET(request: Request) {
     >();
 
     employees.forEach((employee) => {
+      const project = projectMap.get(employee.project_id);
+
       employeeStatusMap.set(employee.id, {
         employeeUuid: employee.id,
         employeeId:
           employee.employee_id || employee.id,
         employee: getEmployeeName(employee),
+        projectId: employee.project_id,
+        projectName:
+          project?.name?.trim() || "Unknown Project",
         timesheetId: null,
         status: "Not Submitted",
         submitted: false,
@@ -570,7 +724,9 @@ export async function GET(request: Request) {
       });
     });
 
-    // 9. Flatten submitted daily entries.
+    // =================================================
+    // 13. FLATTEN SUBMITTED DAILY ENTRIES
+    // =================================================
 
     const flattenedTimesheets: Record<
       string,
@@ -617,9 +773,7 @@ export async function GET(request: Request) {
         Object.entries(dailyHours).forEach(
           ([date]) => {
             if (!isValidDate(date)) return;
-
             if (!weekDates.includes(date)) return;
-
             if (!submittedDates.has(date)) return;
 
             if (dailyFilter && date !== dailyFilter) {
@@ -646,10 +800,19 @@ export async function GET(request: Request) {
               employeeId:
                 employee.employee_id || employee.id,
               employeeUuid: employee.id,
+
+              // Actual assigned project from employees table.
+              assignedProjectId: employee.project_id,
+              assignedProjectName:
+                employeeStatus.projectName,
+
               date,
               weekStartDate: record.week_start_date,
+
+              // Project/task entered in the timesheet.
               project: getDisplayProject(entry),
               task: getDisplayTask(entry),
+
               hours,
               status: "Submitted",
               submittedAt: record.submitted_at,
@@ -662,7 +825,9 @@ export async function GET(request: Request) {
       });
     }
 
-    // 10. Finalize employee-level status.
+    // =================================================
+    // 14. FINALIZE EMPLOYEE-LEVEL STATUS
+    // =================================================
 
     employeeStatusMap.forEach((employeeStatus) => {
       employeeStatus.submittedDates.sort();
@@ -714,7 +879,9 @@ export async function GET(request: Request) {
       }
     });
 
-    // 11. Sort timesheet entries.
+    // =================================================
+    // 15. SORT TIMESHEET ENTRIES
+    // =================================================
 
     flattenedTimesheets.sort((a, b) => {
       const dateCompare = String(a.date).localeCompare(
@@ -730,7 +897,9 @@ export async function GET(request: Request) {
       );
     });
 
-    // 12. Sort employee statuses.
+    // =================================================
+    // 16. SORT EMPLOYEE STATUSES
+    // =================================================
 
     const employeeStatuses = Array.from(
       employeeStatusMap.values()
@@ -738,7 +907,9 @@ export async function GET(request: Request) {
       a.employee.localeCompare(b.employee)
     );
 
-    // 13. Calculate total submitted hours.
+    // =================================================
+    // 17. CALCULATE TOTAL HOURS
+    // =================================================
 
     const totalHours = flattenedTimesheets.reduce(
       (total, item) =>
@@ -746,22 +917,35 @@ export async function GET(request: Request) {
       0
     );
 
-    // 14. Return response.
+    // =================================================
+    // 18. RETURN RESPONSE
+    // =================================================
 
     return jsonResponse({
       success: true,
       managerId: manager.id,
       weekStartDate,
       selectedDate: dailyFilter,
+      selectedProjectId,
       view: dailyFilter ? "day" : "week",
+
+      // All project assignments and counts.
+      projects,
+      totalProjectCount: projects.length,
+      totalAssignedEmployeeCount: allEmployees.length,
+
+      // Counts for the selected project, or all projects.
       teamCount: employees.length,
       timesheetCount: submittedEmployeeIds.size,
       notSubmittedCount:
         employees.length - submittedEmployeeIds.size,
+
       dailyEntryCount: flattenedTimesheets.length,
       totalHours,
+
       timesheets: flattenedTimesheets,
       employeeStatuses,
+
       dailySubmissionStatuses: employeeStatuses.map(
         (employee) => {
           const selectedDailyStatus = dailyFilter
@@ -778,11 +962,16 @@ export async function GET(request: Request) {
             employeeUuid: employee.employeeUuid,
             employeeId: employee.employeeId,
             employee: employee.employee,
+
+            projectId: employee.projectId,
+            projectName: employee.projectName,
+
             date: dailyFilter,
             submitted,
             status: submitted
               ? "Submitted"
               : "Not Submitted",
+
             submittedHours: dailyFilter
               ? selectedDailyStatus?.hours ?? 0
               : employee.submittedHours,
@@ -803,6 +992,7 @@ export async function GET(request: Request) {
           error instanceof Error
             ? error.message
             : "Unable to fetch team timesheets.",
+        projects: [],
         timesheets: [],
         employeeStatuses: [],
         dailySubmissionStatuses: [],

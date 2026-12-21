@@ -539,78 +539,63 @@ export default function ReportingManagerAssignments({
   }, [employees, assignableManagers]);
 
   // Filtered employees for Assignment table
-  const filteredEmployees = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
+const filteredEmployees = useMemo(() => {
+  const query = searchQuery.trim().toLowerCase();
 
-    return employees.filter((emp) => {
-      if (statusScope === "active_only" && !isOperationalEmployee(emp.status)) {
-        return false;
-      }
+  return employees.filter((emp) => {
+    // Only show employees who are not assigned to any project.
+    if (emp.project_id) {
+      return false;
+    }
 
-      if (assignmentFilter === "assigned" && !emp.reporting_manager_id) {
-        return false;
-      }
-      if (assignmentFilter === "unassigned" && emp.reporting_manager_id) {
-        return false;
-      }
+    if (statusScope === "active_only" && !isOperationalEmployee(emp.status)) {
+      return false;
+    }
+
+    if (
+      managerFilter !== "all" &&
+      emp.reporting_manager_id !== managerFilter
+    ) {
+      return false;
+    }
+
+    if (
+      departmentFilter !== "all" &&
+      emp.department_id !== departmentFilter
+    ) {
+      return false;
+    }
+
+    if (query) {
+      const fullName = getFullName(emp).toLowerCase();
+      const empCode = (emp.employee_id ?? "").toLowerCase();
+      const email = (emp.email ?? "").toLowerCase();
+      const designation = (emp.designation ?? "").toLowerCase();
+      const deptName = emp.department_id
+        ? (departmentMap.get(emp.department_id) ?? "").toLowerCase()
+        : "";
 
       if (
-        managerFilter !== "all" &&
-        emp.reporting_manager_id !== managerFilter
+        !fullName.includes(query) &&
+        !empCode.includes(query) &&
+        !email.includes(query) &&
+        !designation.includes(query) &&
+        !deptName.includes(query)
       ) {
         return false;
       }
+    }
 
-      if (
-        departmentFilter !== "all" &&
-        emp.department_id !== departmentFilter
-      ) {
-        return false;
-      }
-
-      if (projectFilter === "bench" && emp.project_id !== null) {
-        return false;
-      }
-      if (
-        projectFilter !== "all" &&
-        projectFilter !== "bench" &&
-        emp.project_id !== projectFilter
-      ) {
-        return false;
-      }
-
-      if (query) {
-        const fullName = getFullName(emp).toLowerCase();
-        const empCode = (emp.employee_id ?? "").toLowerCase();
-        const email = (emp.email ?? "").toLowerCase();
-        const designation = (emp.designation ?? "").toLowerCase();
-        const deptName = emp.department_id
-          ? (departmentMap.get(emp.department_id) ?? "").toLowerCase()
-          : "";
-
-        if (
-          !fullName.includes(query) &&
-          !empCode.includes(query) &&
-          !email.includes(query) &&
-          !designation.includes(query) &&
-          !deptName.includes(query)
-        ) {
-          return false;
-        }
-      }
-
-      return true;
-    });
-  }, [
-    employees,
-    statusScope,
-    assignmentFilter,
-    managerFilter,
-    departmentFilter,
-    projectFilter,
-    searchQuery,
-    departmentMap,
-  ]);
+    return true;
+  });
+}, [
+  employees,
+  statusScope,
+  managerFilter,
+  departmentFilter,
+  searchQuery,
+  departmentMap,
+]);
 
   const eligibleVisibleEmployees = filteredEmployees.filter((emp) =>
     isOperationalEmployee(emp.status)

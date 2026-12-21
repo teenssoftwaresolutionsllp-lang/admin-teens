@@ -46,7 +46,7 @@ export default function PortalShell({
   };
 
   return (
-    <div className="flex h-dvh min-h-0 flex-col overflow-hidden bg-slate-50 md:flex-row">
+    <div className="portal-shell flex h-dvh min-h-0 w-full min-w-0 flex-col overflow-hidden bg-slate-50 md:flex-row">
       <Sidebar
         role="employee"
         isReportingManager={isReportingManager}
@@ -60,14 +60,16 @@ export default function PortalShell({
         onMobileClose={handleMobileClose}
       />
 
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <Header
-          profile={headerProfile}
-          onMenuClick={handleMenuClick}
-        />
+      <div className="portal-main-content flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <div className="w-full min-w-0 shrink-0">
+          <Header
+            profile={headerProfile}
+            onMenuClick={handleMenuClick}
+          />
+        </div>
 
-        <main className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
-          <div className="animate-fade-in min-h-0">
+        <main className="portal-page-content min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain">
+          <div className="animate-fade-in min-h-full w-full min-w-0 p-3 sm:p-4 lg:p-6">
             <PortalContentGuard
               restrictedResignedAccess={restrictedResignedAccess}
             >

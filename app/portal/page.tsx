@@ -539,7 +539,7 @@ export default async function EmployeePortalPage() {
           <div className="flex items-center justify-between p-4">
             <div>
               <p className="text-xs font-medium text-slate-500">
-                Present This Month
+                Attendance for this Month
               </p>
               <p className="mt-2 text-3xl font-bold text-slate-800">
                 {presentThisMonth}

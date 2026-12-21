@@ -1,3 +1,4 @@
+
 import { createClient, createAdminClient } from "@/lib/supabase-server";
 import { redirect } from "next/navigation";
 import Link from "next/link";
@@ -41,7 +42,7 @@ export default async function ManagerProjectsPage() {
   // ADMIN CLIENT
   const admin = await createAdminClient();
 
-  // MANAGER DETAILS
+  // REPORTING MANAGER DETAILS
   const { data: manager, error: managerError } = await admin
     .from("employees")
     .select("id, first_name, last_name, is_reporting_manager")
@@ -76,12 +77,12 @@ export default async function ManagerProjectsPage() {
     console.error("Team fetch error:", teamError.message);
   }
 
-  // FILTER TEAM MEMBERS
+  // FILTER ACTIVE TEAM MEMBERS
   const teamMembers = (teamData || []).filter((member) => {
     const status = normalizeStatus(member.status);
 
     if (
-      ["terminated", "inactive", "laid_off"].includes(status)
+      ["terminated", "inactive", "laid_off", "resigned"].includes(status)
     ) {
       return false;
     }
@@ -99,11 +100,25 @@ export default async function ManagerProjectsPage() {
     return true;
   });
 
-  // PROJECT IDS
-  const projectIds = Array.from(
+  // FETCH PROJECTS ASSIGNED DIRECTLY TO THIS REPORTING MANAGER
+  const { data: assignmentData, error: assignmentError } = await admin
+    .from("project_reporting_managers")
+    .select("project_id")
+    .eq("reporting_manager_employee_id", manager.id)
+    .eq("is_active", true);
+
+  if (assignmentError) {
+    console.error(
+      "Reporting Manager project assignment fetch error:",
+      assignmentError.message
+    );
+  }
+
+  // PROJECT IDS FROM PROJECT MANAGER ASSIGNMENTS
+  const assignedProjectIds = Array.from(
     new Set(
-      teamMembers
-        .map((member) => member.project_id)
+      (assignmentData || [])
+        .map((assignment) => assignment.project_id)
         .filter(
           (id): id is string =>
             typeof id === "string" && id.length > 0
@@ -111,15 +126,15 @@ export default async function ManagerProjectsPage() {
     )
   );
 
-  // FETCH PROJECTS
+  // FETCH PROJECT DETAILS
   const { data: projectsData, error: projectsError } =
-    projectIds.length > 0
+    assignedProjectIds.length > 0
       ? await admin
           .from("projects")
           .select(
             "id, name, timezone, shift_start_time, shift_end_time"
           )
-          .in("id", projectIds)
+          .in("id", assignedProjectIds)
           .order("name", { ascending: true })
       : { data: [], error: null };
 
@@ -205,7 +220,7 @@ export default async function ManagerProjectsPage() {
               </h2>
             </div>
 
-            {/* ALWAYS TWO COLUMNS - INCLUDING MOBILE */}
+            {/* PROJECT GRID */}
             <div className="grid grid-cols-2 gap-2 sm:gap-3 lg:gap-4">
               {projects.map((project) => {
                 const memberCount = teamMembers.filter(

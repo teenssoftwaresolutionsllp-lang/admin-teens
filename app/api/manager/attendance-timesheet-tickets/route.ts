@@ -1,3 +1,4 @@
+
 import { NextRequest, NextResponse } from "next/server";
 import {
   createClient,
@@ -26,7 +27,7 @@ type ManagerAuthResult =
         id: string;
         user_id: string;
       };
-      admin:  Awaited<ReturnType<typeof createAdminClient>>;
+      admin: Awaited<ReturnType<typeof createAdminClient>>;
     }
   | {
       success: false;
@@ -63,9 +64,10 @@ function isValidDate(date: string): boolean {
   );
 }
 
-/**
- * Authenticate reporting manager.
- */
+// ======================================================
+// AUTHENTICATE REPORTING MANAGER
+// ======================================================
+
 async function getManager(): Promise<ManagerAuthResult> {
   const supabase = await createClient();
   const admin = await createAdminClient();
@@ -111,7 +113,7 @@ async function getManager(): Promise<ManagerAuthResult> {
     };
   }
 
-  if (profile.role !== "employee") {
+  if (String(profile.role).toLowerCase() !== "employee") {
     return {
       success: false,
       message: "Only reporting managers can create these tickets.",
@@ -165,13 +167,11 @@ async function getManager(): Promise<ManagerAuthResult> {
   };
 }
 
-/**
- * GET
- * Fetch tickets created by the logged-in manager.
- *
- * GET /api/manager/attendance-timesheet-tickets
- * GET /api/manager/attendance-timesheet-tickets?date=2026-12-07
- */
+// ======================================================
+// GET TICKETS
+// ONLY PROJECT-ASSIGNED EMPLOYEES
+// ======================================================
+
 export async function GET(request: NextRequest) {
   try {
     const auth = await getManager();
@@ -186,10 +186,42 @@ export async function GET(request: NextRequest) {
       return jsonError("Invalid attendance date.");
     }
 
+    // Fetch only this manager's employees with projects.
+    const { data: team, error: teamError } = await auth.admin
+      .from("employees")
+      .select("id")
+      .eq("reporting_manager_id", auth.manager.id)
+      .not("project_id", "is", null);
+
+    if (teamError) {
+      console.error(
+        "Project-assigned team lookup failed:",
+        teamError
+      );
+
+      return jsonError(
+        "Unable to fetch project-assigned team members.",
+        500
+      );
+    }
+
+    const employeeIds = (team || []).map(
+      (employee) => employee.id
+    );
+
+    // No project-assigned employees means no tickets.
+    if (employeeIds.length === 0) {
+      return NextResponse.json({
+        success: true,
+        tickets: [],
+      });
+    }
+
     let query = auth.admin
       .from("attendance_timesheet_tickets")
       .select("*")
       .eq("manager_id", auth.manager.id)
+      .in("employee_id", employeeIds)
       .order("created_at", { ascending: false });
 
     if (date) {
@@ -199,7 +231,10 @@ export async function GET(request: NextRequest) {
     const { data: tickets, error } = await query;
 
     if (error) {
-      console.error("Fetch attendance-timesheet tickets failed:", error);
+      console.error(
+        "Fetch attendance-timesheet tickets failed:",
+        error
+      );
 
       return jsonError(
         "Unable to fetch attendance-timesheet tickets.",
@@ -212,19 +247,20 @@ export async function GET(request: NextRequest) {
       tickets: tickets ?? [],
     });
   } catch (error) {
-    console.error("GET attendance-timesheet tickets error:", error);
+    console.error(
+      "GET attendance-timesheet tickets error:",
+      error
+    );
 
     return jsonError("Internal server error.", 500);
   }
 }
 
-/**
- * POST
- * Create ticket and notify the correct recipient.
- *
- * timesheet_not_submitted -> Employee
- * attendance_missing      -> HR
- */
+// ======================================================
+// POST CREATE TICKET
+// ONLY PROJECT-ASSIGNED EMPLOYEES
+// ======================================================
+
 export async function POST(request: NextRequest) {
   try {
     // 1. Authenticate manager.
@@ -293,17 +329,29 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 6. Verify employee belongs to this manager.
+    // 6. Verify employee belongs to manager
+    // AND already has an assigned project.
     const { data: employee, error: employeeError } =
       await admin
         .from("employees")
-        .select("id, user_id, employee_id, first_name, last_name")
+        .select(`
+          id,
+          user_id,
+          employee_id,
+          first_name,
+          last_name,
+          project_id
+        `)
         .eq("id", employeeId)
         .eq("reporting_manager_id", manager.id)
+        .not("project_id", "is", null)
         .maybeSingle();
 
     if (employeeError) {
-      console.error("Employee lookup failed:", employeeError);
+      console.error(
+        "Employee lookup failed:",
+        employeeError
+      );
 
       return jsonError(
         "Unable to verify employee.",
@@ -313,7 +361,7 @@ export async function POST(request: NextRequest) {
 
     if (!employee) {
       return jsonError(
-        "This employee is not assigned to your team.",
+        "This employee is not assigned to your project team.",
         403
       );
     }
@@ -393,13 +441,17 @@ export async function POST(request: NextRequest) {
           .eq("role", "hr");
 
       if (hrError) {
-        console.error("HR recipient lookup failed:", hrError);
+        console.error(
+          "HR recipient lookup failed:",
+          hrError
+        );
 
         return jsonError(
           "Unable to find HR notification recipients.",
           500
         );
       }
+
       recipients = Array.from(
         new Set(
           (hrUsers ?? [])
@@ -440,7 +492,10 @@ export async function POST(request: NextRequest) {
         .single();
 
     if (insertError || !ticket) {
-      console.error("Ticket insertion failed:", insertError);
+      console.error(
+        "Ticket insertion failed:",
+        insertError
+      );
 
       if (insertError?.code === "23505") {
         return NextResponse.json(
