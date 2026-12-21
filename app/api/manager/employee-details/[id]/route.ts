@@ -1,3 +1,4 @@
+
 import { NextRequest, NextResponse } from "next/server";
 import {
   createClient,
@@ -29,7 +30,7 @@ export async function GET(
       );
     }
 
-    // Find the logged-in manager's employee record.
+    // Find logged-in manager.
     const { data: manager, error: managerError } = await admin
       .from("employees")
       .select("id, user_id")
@@ -43,7 +44,7 @@ export async function GET(
       );
     }
 
-    // Fetch the requested employee.
+    // Fetch employee.
     const { data: employee, error: employeeError } = await admin
       .from("employees")
       .select("*")
@@ -57,10 +58,68 @@ export async function GET(
       );
     }
 
-    // Only allow the manager to view their assigned team members.
-    if (String(employee.reporting_manager_id) !== String(manager.id)) {
+    // Verify Reporting Manager.
+    if (
+      String(employee.reporting_manager_id) !== String(manager.id)
+    ) {
       return NextResponse.json(
         { success: false, error: "You cannot view this employee." },
+        { status: 403 }
+      );
+    }
+
+    // Check whether employee has an assigned project.
+    const hasAssignedProject = (value: unknown): boolean => {
+      if (Array.isArray(value)) {
+        return value.some((item) => {
+          if (typeof item === "string") {
+            return item.trim().length > 0;
+          }
+
+          if (item && typeof item === "object") {
+            const project = item as Record<string, unknown>;
+            return Boolean(
+              project.project_id ||
+              project.id ||
+              project.project_name ||
+              project.name
+            );
+          }
+
+          return false;
+        });
+      }
+
+      if (typeof value === "string") {
+        return value.trim().length > 0;
+      }
+
+      if (value && typeof value === "object") {
+        const project = value as Record<string, unknown>;
+        return Boolean(
+          project.project_id ||
+          project.id ||
+          project.project_name ||
+          project.name
+        );
+      }
+
+      return false;
+    };
+
+    const projects =
+      employee.assigned_projects ??
+      employee.project_names ??
+      employee.project_name ??
+      employee.project ??
+      [];
+
+    if (!hasAssignedProject(projects)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "This employee is not assigned to any project.",
+        },
         { status: 403 }
       );
     }
@@ -69,17 +128,11 @@ export async function GET(
     const lastName = employee.last_name || "";
 
     const skills = employee.technical_skills ?? [];
+
     const certifications = [
       employee.professional_certification_name,
       employee.professional_certification_organization,
     ].filter(Boolean);
-
-    const projects =
-      employee.assigned_projects ??
-      employee.project_names ??
-      employee.project_name ??
-      employee.project ??
-      [];
 
     const shift = {
       name: employee.shift_name ?? employee.shift ?? "",
@@ -92,13 +145,15 @@ export async function GET(
       success: true,
       employee: {
         id: employee.id,
-        employeeId: employee.employee_id ?? employee.employee_code ?? "",
+        employeeId:
+          employee.employee_id ?? employee.employee_code ?? "",
         firstName,
         lastName,
         fullName: `${firstName} ${lastName}`.trim(),
         skills,
         certifications,
-        designation: employee.designation ?? employee.job_title ?? "",
+        designation:
+          employee.designation ?? employee.job_title ?? "",
         projects,
         shift,
       },
@@ -107,7 +162,10 @@ export async function GET(
     console.error("Manager employee details error:", error);
 
     return NextResponse.json(
-      { success: false, error: "Unable to load employee details." },
+      {
+        success: false,
+        error: "Unable to load employee details.",
+      },
       { status: 500 }
     );
   }

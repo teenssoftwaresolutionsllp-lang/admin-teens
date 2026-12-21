@@ -1,3 +1,4 @@
+
 import {
   createClient,
   createAdminClient,
@@ -7,14 +8,12 @@ import { redirect } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
 
-import ManagerLeaveActions from "@/components/manager/ApprovalManagerLeave";
 import TeamWFHRequests from "@/components/manager/TeamWFHRequest";
 import AddEmployeeButton from "@/components/manager/AddEmployeeButton";
 
 import {
   FolderKanban,
   Users,
-  Plane,
   UserCheck,
   CalendarCheck,
   BriefcaseBusiness,
@@ -298,20 +297,28 @@ export default async function ManagerPage() {
   const attendance = attendanceData || [];
 
   // PRESENT COUNT
-  const presentCount = attendance.filter((item) => {
-    const status = normalizeStatus(item.status);
+  const presentEmployeeIds = new Set(
+    attendance
+      .filter((item) => {
+        const status = normalizeStatus(item.status);
 
-    return (
-      status.includes("present") ||
-      status.includes("late") ||
-      Boolean(item.check_in_time)
-    );
-  }).length;
+        return (
+          status.includes("present") ||
+          status.includes("late") ||
+          Boolean(item.check_in_time)
+        );
+      })
+      .map((item) => item.employee_id)
+  );
+
+  const presentCount = presentEmployeeIds.size;
 
   // LATE COUNT
-  const lateCount = attendance.filter(
-    (item) => item.is_late === true
-  ).length;
+  const lateCount = new Set(
+    attendance
+      .filter((item) => item.is_late === true)
+      .map((item) => item.employee_id)
+  ).size;
 
   // APPROVED WFH
   const {
@@ -341,19 +348,9 @@ export default async function ManagerPage() {
   const wfhCount = approvedWfhEmployeeIds.size;
 
   // WFO COUNT
-  const wfoCount = attendance.filter((item) => {
-    const status = normalizeStatus(item.status);
-
-    const isPresent =
-      status.includes("present") ||
-      status.includes("late") ||
-      Boolean(item.check_in_time);
-
-    return (
-      isPresent &&
-      !approvedWfhEmployeeIds.has(item.employee_id)
-    );
-  }).length;
+  const wfoCount = Array.from(presentEmployeeIds).filter(
+    (employeeId) => !approvedWfhEmployeeIds.has(employeeId)
+  ).length;
 
   // ATTENDANCE DISPLAY ROWS
   const attendanceDisplayRows = teamMembers
@@ -370,35 +367,6 @@ export default async function ManagerPage() {
       ),
       isApprovedWfh: approvedWfhEmployeeIds.has(member.id),
     }));
-
-  // LEAVE REQUESTS
-  const {
-    data: leaveRequestsData,
-    error: leaveRequestsError,
-  } = teamIds.length > 0
-    ? await admin
-        .from("leave_requests")
-        .select(
-          "id, employee_id, start_date, end_date, total_days, reason, status, created_at"
-        )
-        .in("employee_id", teamIds)
-        .order("created_at", { ascending: false })
-        .limit(20)
-    : { data: [], error: null };
-
-  if (leaveRequestsError) {
-    console.error(
-      "Manager leave requests error:",
-      leaveRequestsError.message
-    );
-  }
-
-  const leaveRequests = (leaveRequestsData || []).filter(
-    (leave) =>
-      normalizeStatus(leave.status) === "pending_manager"
-  );
-
-  const pendingLeaves = leaveRequests;
 
   // WFH REQUESTS
   const {
@@ -455,16 +423,16 @@ export default async function ManagerPage() {
     {
       title: "Present Today",
       value: presentCount,
-      subtitle: "Team attendance records",
+      subtitle: "Team members present today",
       icon: UserCheck,
       iconColor: "text-emerald-600",
       iconBg: "bg-emerald-50",
     },
     {
-      title: "Pending Leaves",
-      value: pendingLeaves.length,
-      subtitle: "Waiting for your approval",
-      icon: Plane,
+      title: "WFH Today",
+      value: wfhCount,
+      subtitle: "Approved work from home",
+      icon: House,
       iconColor: "text-orange-600",
       iconBg: "bg-orange-50",
     },
@@ -495,30 +463,29 @@ export default async function ManagerPage() {
               Projects
             </Link>
 
-            {/* ADD EMPLOYEE POPUP */}
             <AddEmployeeButton />
           </div>
         </div>
 
         {/* STATISTICS */}
-        <div className="mb-5 grid grid-cols-4 gap-1.5 sm:gap-3">
+        <div className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-3">
           {stats.map((stat) => {
             const Icon = stat.icon;
 
             return (
               <div
                 key={stat.title}
-                className="min-w-0 rounded-lg border border-slate-200 bg-white p-1.5 shadow-sm sm:rounded-xl sm:p-3"
+                className="min-w-0 rounded-lg border border-slate-200 bg-white p-2 shadow-sm sm:rounded-xl sm:p-3"
               >
-                <div className="flex min-w-0 flex-col items-start gap-1 sm:flex-row sm:items-center sm:gap-2">
+                <div className="flex min-w-0 items-center gap-2">
                   <div
-                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full sm:h-8 sm:w-8 ${stat.iconBg} ${stat.iconColor}`}
+                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full sm:h-8 sm:w-8 ${stat.iconBg} ${stat.iconColor}`}
                   >
-                    <Icon className="h-3 w-3 sm:h-4 sm:w-4" />
+                    <Icon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                   </div>
 
                   <div className="min-w-0">
-                    <p className="break-words text-[8px] font-medium leading-tight text-slate-500 sm:text-[11px]">
+                    <p className="break-words text-[9px] font-medium leading-tight text-slate-500 sm:text-[11px]">
                       {stat.title}
                     </p>
 
@@ -761,165 +728,67 @@ export default async function ManagerPage() {
           </div>
         </div>
 
-        {/* LEAVE REQUESTS AND TEAM MEMBERS */}
-        <div className="mb-5 grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-5">
+        {/* TEAM MEMBERS */}
+        <div className="mb-5 min-w-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
+          <div className="mb-4 flex items-center justify-between gap-2">
+            <h2 className="text-[11px] font-bold sm:text-xs">
+              Team Members
+            </h2>
 
-          {/* TEAM LEAVE REQUESTS */}
-          <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm lg:col-span-3 sm:p-4">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-[11px] font-bold sm:text-xs">
-                  Team Leave Requests
-                </h2>
-
-                <p className="mt-1 text-[9px] text-slate-400">
-                  Review leave requests submitted by your team
-                </p>
-              </div>
-
-              <span className="rounded-full bg-orange-50 px-2 py-1 text-[8px] font-semibold text-orange-700 sm:text-[9px]">
-                {pendingLeaves.length} Awaiting Review
-              </span>
-            </div>
-
-            {leaveRequests.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-slate-200 py-8 text-center">
-                <Plane className="mx-auto mb-2 h-7 w-7 text-slate-300" />
-
-                <p className="text-xs font-medium text-slate-600">
-                  No leave requests
-                </p>
-
-                <p className="mt-1 text-[10px] text-slate-400">
-                  Your team&apos;s leave requests will appear here.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                {leaveRequests.map((leave) => {
-                  const isManagerPending =
-                    normalizeStatus(leave.status) === "pending_manager";
-
-                  return (
-                    <div
-                      key={leave.id}
-                      className="min-w-0 rounded-lg border border-slate-100 p-2.5 sm:p-3"
-                    >
-                      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-orange-50 text-orange-600">
-                            <Plane className="h-3.5 w-3.5" />
-                          </div>
-
-                          <div className="min-w-0">
-                            <p className="truncate text-[10px] font-bold sm:text-xs">
-                              {getEmployeeName(leave.employee_id)}
-                            </p>
-
-                            <p className="mt-1 text-[9px] text-slate-500">
-                              {formatDate(leave.start_date)} -{" "}
-                              {formatDate(leave.end_date)}
-                            </p>
-
-                            <p className="mt-1 line-clamp-1 text-[9px] text-slate-400">
-                              {leave.reason || "No reason provided"}
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="shrink-0 text-right">
-                          <span
-                            className={`rounded-full px-2 py-1 text-[8px] font-semibold sm:text-[9px] ${statusStyle(
-                              leave.status
-                            )}`}
-                          >
-                            {leave.status || "Unknown"}
-                          </span>
-
-                          <p className="mt-1 text-[9px] text-slate-400">
-                            {leave.total_days ?? 0} day(s)
-                          </p>
-                        </div>
-                      </div>
-
-                      {isManagerPending && (
-                        <div className="mt-3 border-t border-slate-100 pt-3">
-                          <p className="mb-2 text-[9px] font-medium text-orange-700 sm:text-[10px]">
-                            This request is waiting for your approval.
-                          </p>
-
-                          <ManagerLeaveActions leaveId={leave.id} />
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+            <Link
+              href="/manager/team"
+              className="shrink-0 text-[9px] font-medium text-purple-700 hover:underline sm:text-[10px]"
+            >
+              View All
+            </Link>
           </div>
 
-          {/* TEAM MEMBERS */}
-          <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm lg:col-span-2 sm:p-4">
-            <div className="mb-4 flex items-center justify-between gap-2">
-              <h2 className="text-[11px] font-bold sm:text-xs">
-                Team Members
-              </h2>
+          <div className="mb-3 grid grid-cols-[1.4fr_1fr] gap-2 text-[9px] font-medium text-slate-400">
+            <span>Name</span>
+            <span>Designation</span>
+          </div>
 
-              <Link
-                href="/manager/team"
-                className="shrink-0 text-[9px] font-medium text-purple-700 hover:underline sm:text-[10px]"
-              >
-                View All
-              </Link>
+          {teamMembers.length === 0 ? (
+            <div className="py-7 text-center">
+              <Users className="mx-auto mb-2 h-7 w-7 text-slate-300" />
+
+              <p className="text-[10px] text-slate-500 sm:text-xs">
+                No employees assigned to you.
+              </p>
             </div>
+          ) : (
+            <div className="max-h-[310px] space-y-3 overflow-y-auto">
+              {teamMembers.slice(0, 8).map((member) => (
+                <div
+                  key={member.id}
+                  className="grid min-w-0 grid-cols-[1.4fr_1fr] items-center gap-2"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <EmployeeAvatar
+                      photoUrl={member.profile_photo_url}
+                      firstName={member.first_name}
+                      lastName={member.last_name}
+                      size={29}
+                    />
 
-            <div className="mb-3 grid grid-cols-[1.4fr_1fr] gap-2 text-[9px] font-medium text-slate-400">
-              <span>Name</span>
-              <span>Designation</span>
-            </div>
+                    <div className="min-w-0">
+                      <p className="truncate text-[9px] font-bold sm:text-[10px]">
+                        {member.first_name} {member.last_name}
+                      </p>
 
-            {teamMembers.length === 0 ? (
-              <div className="py-7 text-center">
-                <Users className="mx-auto mb-2 h-7 w-7 text-slate-300" />
-
-                <p className="text-[10px] text-slate-500 sm:text-xs">
-                  No employees assigned to you.
-                </p>
-              </div>
-            ) : (
-              <div className="max-h-[310px] space-y-3 overflow-y-auto">
-                {teamMembers.slice(0, 8).map((member) => (
-                  <div
-                    key={member.id}
-                    className="grid min-w-0 grid-cols-[1.4fr_1fr] items-center gap-2"
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <EmployeeAvatar
-                        photoUrl={member.profile_photo_url}
-                        firstName={member.first_name}
-                        lastName={member.last_name}
-                        size={29}
-                      />
-
-                      <div className="min-w-0">
-                        <p className="truncate text-[9px] font-bold sm:text-[10px]">
-                          {member.first_name} {member.last_name}
-                        </p>
-
-                        <p className="truncate text-[8px] text-slate-400">
-                          {member.email}
-                        </p>
-                      </div>
+                      <p className="truncate text-[8px] text-slate-400">
+                        {member.email}
+                      </p>
                     </div>
-
-                    <span className="truncate text-[9px] text-slate-600">
-                      {member.designation || "Employee"}
-                    </span>
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
+
+                  <span className="truncate text-[9px] text-slate-600">
+                    {member.designation || "Employee"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* TEAM WFH REQUESTS */}

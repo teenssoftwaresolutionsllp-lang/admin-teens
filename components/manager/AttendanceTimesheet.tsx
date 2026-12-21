@@ -50,11 +50,25 @@ type Attendance = {
   shiftName?: string;
   shiftStartTime?: string;
   shiftEndTime?: string;
+  assignedProjectName?: string;
 };
 type EmployeeSubmissionStatus = {
   employeeUuid: string;
   employeeId: string;
   submittedDates: string[];
+  employee?: string;
+  projectName?: string;
+  status?: string;
+  submittedHours?: number;
+};
+
+type ProjectSearchResult = {
+  employeeUuid: string;
+  employeeId: string;
+  employee: string;
+  projectName: string;
+  status: string;
+  submittedHours: number;
 };
 
 type DailyStatus =
@@ -289,6 +303,11 @@ function normalizeAttendance(item: ApiRecord): Attendance {
       "shift_end_time",
       "shiftEnd",
       "shift_end"
+    ),
+    assignedProjectName: getApiString(
+      item,
+      "assignedProjectName",
+      "assigned_project_name"
     ),
       leaveApproved: Boolean(
       getApiValue(item, "leaveApproved", "leave_approved")
@@ -663,6 +682,64 @@ export default function AttendanceTimesheet({
       ),
     [attendance, selectedDate, search]
   );
+
+  const projectSearchResults = useMemo(() => {
+    if (!search) return [];
+
+    const results = new Map<string, ProjectSearchResult>();
+    const timesheetResultKeys = new Set<string>();
+
+    employeeStatuses.forEach((status) => {
+      if (!status.projectName?.toLowerCase().includes(search)) return;
+
+      const key = status.employeeUuid || status.employeeId;
+      if (!key) return;
+
+      results.set(key, {
+        employeeUuid: status.employeeUuid,
+        employeeId: status.employeeId,
+        employee: status.employee || status.employeeId || "Unknown employee",
+        projectName: status.projectName,
+        status: status.status || "Not Submitted",
+        submittedHours: Number(status.submittedHours) || 0,
+      });
+    });
+
+    timesheets
+      .filter(
+        (item) =>
+          item.date === selectedDate &&
+          [item.project, item.task].some((value) =>
+            value.toLowerCase().includes(search)
+          )
+      )
+      .forEach((item) => {
+        const key = item.employeeUuid || item.employeeId;
+        if (!key) return;
+
+        const existing = results.get(key);
+        if (existing) {
+          if (timesheetResultKeys.has(key)) {
+            existing.submittedHours += item.hours;
+          }
+          return;
+        }
+
+        results.set(key, {
+          employeeUuid: item.employeeUuid,
+          employeeId: item.employeeId,
+          employee: item.employee,
+          projectName: item.project || item.task || "Not specified",
+          status: item.status,
+          submittedHours: item.hours,
+        });
+        timesheetResultKeys.add(key);
+      });
+
+    return Array.from(results.values()).sort((a, b) =>
+      a.employee.localeCompare(b.employee)
+    );
+  }, [employeeStatuses, search, selectedDate, timesheets]);
 
   const filteredTickets = useMemo(
     () =>
@@ -1385,8 +1462,11 @@ async function submitDailyAttendanceToHR() {
 
     return Array.from(
       new Set(
-        entries
-          .map((entry) => entry.project.trim())
+        [
+          item.assignedProjectName || "",
+          ...entries.map((entry) => entry.project),
+        ]
+          .map((project) => project.trim())
           .filter(Boolean)
       )
     );
@@ -1593,12 +1673,15 @@ return (
                   .filter(Boolean)
                   .join(" ")}
               />
-            ) : filteredAttendance.length === 0 ? (
+            ) : filteredAttendance.length === 0 &&
+              projectSearchResults.length === 0 ? (
               <EmptyState
                 title="No team members found"
                 description="No employees were returned by the manager attendance API."
               />
             ) : (
+              <>
+              {filteredAttendance.length > 0 && (
               <div className="max-h-[550px] overflow-auto manager-scrollbar">
                 <table className="w-full min-w-[1450px] text-left text-sm">
                   <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600">
@@ -1791,12 +1874,103 @@ return (
                   </tbody>
                 </table>
               </div>
+              )}
+              {projectSearchResults.length > 0 && (
+                <div className="max-h-[550px] overflow-auto manager-scrollbar">
+                  <table className="w-full min-w-[900px] text-left text-sm">
+                    <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600">
+                      <tr>
+                        {[
+                          "Employee",
+                          "Employee ID",
+                          "Project",
+                          "Date",
+                          "Timesheet Status",
+                          "Timesheet Hours",
+                        ].map((label) => (
+                          <th
+                            key={label}
+                            className="whitespace-nowrap px-5 py-3 font-medium"
+                          >
+                            {label}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {projectSearchResults.map((result) => (
+                        <tr
+                          key={result.employeeUuid || result.employeeId}
+                          className="hover:bg-gray-50"
+                        >
+                          <td className="px-5 py-3 font-medium">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const employeeRecord = attendance.find(
+                                  (item) =>
+                                    (result.employeeUuid &&
+                                      item.employeeUuid === result.employeeUuid) ||
+                                    (result.employeeId &&
+                                      item.employeeId === result.employeeId)
+                                );
+                                setSelectedEmployeeDetails(
+                                  employeeRecord || {
+                                    id: result.employeeUuid || result.employeeId,
+                                    employee: result.employee,
+                                    employeeId: result.employeeId,
+                                    employeeUuid: result.employeeUuid,
+                                    date: selectedDate,
+                                    checkIn: "-",
+                                    checkOut: "-",
+                                    hours: 0,
+                                    status: result.status,
+                                    assignedProjectName: result.projectName,
+                                  }
+                                );
+                              }}
+                              className="text-left font-semibold text-blue-700 underline-offset-2 hover:text-blue-900 hover:underline"
+                              title="View employee details"
+                            >
+                              {result.employee}
+                            </button>
+                          </td>
+                          <td className="px-5 py-3 text-gray-600">
+                            {result.employeeId || "-"}
+                          </td>
+                          <td className="px-5 py-3 text-gray-700">
+                            {result.projectName}
+                          </td>
+                          <td className="whitespace-nowrap px-5 py-3 text-gray-600">
+                            {formatDate(selectedDate)}
+                          </td>
+                          <td className="px-5 py-3">
+                            <StatusBadge status={result.status} />
+                          </td>
+                          <td className="whitespace-nowrap px-5 py-3 text-gray-700">
+                            {result.submittedHours.toFixed(2)} hrs
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              </>
             )}
 
-            <FooterCount
-              count={filteredAttendance.length}
-              label="team members"
-            />
+            {filteredAttendance.length > 0 && (
+              <FooterCount
+                count={filteredAttendance.length}
+                label="team members"
+              />
+            )}
+            {projectSearchResults.length > 0 && (
+              <FooterCount
+                count={projectSearchResults.length}
+                label="project employees"
+              />
+            )}
           </section>
         )}
 

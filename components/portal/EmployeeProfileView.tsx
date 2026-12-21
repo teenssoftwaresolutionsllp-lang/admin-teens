@@ -2482,7 +2482,7 @@ const tabs: ProfileTab[] = [
   },
   {
     id: "address",
-    label: "Address & Emergency",
+    label: "Address & Emergency Contacts",
     icon: MapPin,
   },
   {
@@ -3063,7 +3063,7 @@ const tabs: ProfileTab[] = [
                 <div>
 
                   <h3 className="text-lg font-bold text-slate-900">
-                    Address & Emergency
+                    Address & Emergency 
                   </h3>
 
                 </div>

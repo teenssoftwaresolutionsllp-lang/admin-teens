@@ -60,6 +60,7 @@ interface SidebarProps {
   restrictedResignedAccess?: boolean;
   isReportingManager?: boolean;
   isBenchManager?: boolean;
+  isProjectManager?: boolean;
   isManager?: boolean;
   isHR?: boolean;
   mobileOpen?: boolean;
@@ -72,6 +73,7 @@ export default function Sidebar({
   restrictedResignedAccess = false,
   isReportingManager = false,
   isBenchManager = false,
+  isProjectManager = false,
   isManager = false,
   isHR = false,
   mobileOpen = false,
@@ -90,6 +92,22 @@ export default function Sidebar({
   ]);
 
   // ==========================================
+  // ROUTE DETECTION
+  // ==========================================
+
+  const isManagerRoute =
+    pathname === "/manager" ||
+    pathname.startsWith("/manager/");
+
+  const isBenchManagerRoute =
+    pathname === "/bench-workspace" ||
+    pathname.startsWith("/bench-workspace/");
+
+  const isProjectManagerRoute =
+    pathname === "/project-manager" ||
+    pathname.startsWith("/project-manager/");
+
+  // ==========================================
   // MOBILE SCROLL LOCK
   // ==========================================
 
@@ -97,6 +115,7 @@ export default function Sidebar({
     if (!mobileOpen) return;
 
     const previousOverflow = document.body.style.overflow;
+
     document.body.style.overflow = "hidden";
 
     const handleEscape = (event: KeyboardEvent) => {
@@ -113,7 +132,9 @@ export default function Sidebar({
     };
   }, [mobileOpen, onMobileClose]);
 
-  // Close drawer after route navigation.
+  // ==========================================
+  // CLOSE MOBILE DRAWER AFTER NAVIGATION
+  // ==========================================
 
   useEffect(() => {
     onMobileClose?.();
@@ -227,7 +248,6 @@ export default function Sidebar({
           icon: UserCheck,
           roles: ["hr"],
         },
-
         {
           name: "Promotions",
           href: "/dashboard/promotions",
@@ -388,7 +408,7 @@ export default function Sidebar({
       roles: ["employee"],
     },
     {
-      name: "Compensations",
+      name: "Compensation",
       href: "/portal/payslips",
       icon: FileText,
       roles: ["employee"],
@@ -417,7 +437,12 @@ export default function Sidebar({
       icon: FileText,
       roles: ["employee"],
     },
-    ...(isReportingManager || isBenchManager || isManager || isHR
+
+    ...(isReportingManager ||
+    isBenchManager ||
+    isProjectManager ||
+    isManager ||
+    isHR
       ? [
           {
             name: "Switch Workspace",
@@ -453,6 +478,12 @@ export default function Sidebar({
       roles: ["employee"],
     },
     {
+      name: "Leaves",
+      href: "/manager/leaves",
+      icon: CalendarDays,
+      roles: ["employee"],
+    },
+    {
       name: "Team Members",
       href: "/manager/team",
       icon: Users,
@@ -477,25 +508,143 @@ export default function Sidebar({
   // ==========================================
 
   const benchManagerNavItems: SidebarNavItem[] = [
-    { name: "Home", href: "/bench-workspace", icon: LayoutDashboard, roles: ["employee"] },
-    { name: "Projects", href: "/bench-workspace/projects", icon: FolderKanban, roles: ["employee"] },
-    { name: "My Tasks", href: "/bench-workspace/tasks", icon: ListTodo, roles: ["employee"] },
-    { name: "Kanban Desk", href: "/bench-workspace/kanban", icon: LayoutGrid, roles: ["employee"] },
-    { name: "Message", href: "/bench-workspace/messages", icon: MessageCircle, roles: ["employee"] },
-    { name: "Calendar", href: "/bench-workspace/calendar", icon: CalendarDays, roles: ["employee"] },
-    { name: "Attendance & Timesheet", href: "/bench-workspace/attendance-timesheet", icon: GitCompareArrows, roles: ["employee"] },
-    { name: "Bench Employees", href: "/bench-workspace/team", icon: Users, roles: ["employee"] },
-    { name: "Account Settings", href: "/bench-workspace/settings", icon: Settings, roles: ["employee"] },
-    { name: "Switch Workspace", href: "/workspace", icon: ArrowLeft, roles: ["employee"] },
+    {
+      name: "Home",
+      href: "/bench-workspace",
+      icon: LayoutDashboard,
+      roles: ["employee"],
+    },
+    {
+      name: "Projects",
+      href: "/bench-workspace/projects",
+      icon: FolderKanban,
+      roles: ["employee"],
+    },
+    {
+      name: "My Tasks",
+      href: "/bench-workspace/tasks",
+      icon: ListTodo,
+      roles: ["employee"],
+    },
+    {
+      name: "Kanban Desk",
+      href: "/bench-workspace/kanban",
+      icon: LayoutGrid,
+      roles: ["employee"],
+    },
+    {
+      name: "Message",
+      href: "/bench-workspace/messages",
+      icon: MessageCircle,
+      roles: ["employee"],
+    },
+    {
+      name: "Calendar",
+      href: "/bench-workspace/calendar",
+      icon: CalendarDays,
+      roles: ["employee"],
+    },
+    {
+      name: "Attendance & Timesheet",
+      href: "/bench-workspace/attendance-timesheet",
+      icon: GitCompareArrows,
+      roles: ["employee"],
+    },
+    {
+      name: "Bench Employees",
+      href: "/bench-workspace/team",
+      icon: Users,
+      roles: ["employee"],
+    },
+    {
+      name: "Account Settings",
+      href: "/bench-workspace/settings",
+      icon: Settings,
+      roles: ["employee"],
+    },
+    {
+      name: "Switch Workspace",
+      href: "/workspace",
+      icon: ArrowLeft,
+      roles: ["employee"],
+    },
   ];
 
   // ==========================================
-  // VISIBLE SIDEBAR ITEMS
+  // PROJECT MANAGER MENU
   // ==========================================
 
-  const isManagerRoute = pathname === "/manager" || pathname.startsWith("/manager/");
-  const isBenchManagerRoute =
-    pathname === "/bench-workspace" || pathname.startsWith("/bench-workspace/");
+const projectManagerNavItems: SidebarNavItem[] = [
+  {
+    name: "Dashboard",
+    href: "/manager-workspace",
+    icon: LayoutDashboard,
+    roles: ["employee"],
+  },
+  {
+    name: "Projects",
+    href: "/manager-workspace/projects",
+    icon: FolderKanban,
+    roles: ["employee"],
+  },
+  {
+    name: "Project Assignments",
+    href: "/manager-workspace/assignments",
+    icon: GitCompareArrows,
+    roles: ["employee"],
+  },
+  {
+    name: "Reporting Managers",
+    href: "/manager-workspace/reporting-managers",
+    icon: UserCheck,
+    roles: ["employee"],
+  },
+  {
+    name: "Project Employees",
+    href: "/manager-workspace/employees",
+    icon: Users,
+    roles: ["employee"],
+  },
+  {
+    name: "Task Management",
+    href: "/manager-workspace/tasks",
+    icon: ListTodo,
+    roles: ["employee"],
+  },
+  {
+    name: "Kanban Board",
+    href: "/manager-workspace/kanban",
+    icon: LayoutGrid,
+    roles: ["employee"],
+  },
+  {
+    name: "Project Calendar",
+    href: "/manager-workspace/calendar",
+    icon: CalendarDays,
+    roles: ["employee"],
+  },
+  {
+    name: "Project Reports",
+    href: "/manager-workspace/reports",
+    icon: FileText,
+    roles: ["employee"],
+  },
+  {
+    name: "Account Settings",
+    href: "/manager-workspace/settings",
+    icon: Settings,
+    roles: ["employee"],
+  },
+  {
+    name: "Switch Workspace",
+    href: "/workspace",
+    icon: ArrowLeft,
+    roles: ["employee"],
+  },
+];
+  // ==========================================
+  // VISIBLE SIDEBAR ITEMS
+  // ==========================================
 
   const visibleItems: SidebarNavItem[] = (
     role === "employee"
@@ -503,11 +652,13 @@ export default function Sidebar({
         ? employeeNavItems.filter((item) =>
             ["My Profile", "Compensations"].includes(item.name)
           )
-        : isBenchManagerRoute
-          ? benchManagerNavItems
-          : isManagerRoute
-            ? reportingManagerNavItems
-            : employeeNavItems
+        : isProjectManager || isProjectManagerRoute
+          ? projectManagerNavItems
+          : isBenchManagerRoute
+            ? benchManagerNavItems
+            : isManagerRoute
+              ? reportingManagerNavItems
+              : employeeNavItems
       : adminNavItems
   ).filter((item) => item.roles.includes(role));
 
@@ -730,11 +881,13 @@ export default function Sidebar({
 
             <span className="block truncate text-[10px] font-medium uppercase tracking-wide text-slate-400">
               {role === "employee"
-                ? isBenchManager
-                  ? "Bench Manager Portal"
-                  : isReportingManager
-                    ? "Reporting Manager Portal"
-                    : "Employee Portal"
+                ? isProjectManager || isProjectManagerRoute
+                  ? "Project Manager Portal"
+                  : isBenchManager
+                    ? "Bench Manager Portal"
+                    : isReportingManager
+                      ? "Reporting Manager Portal"
+                      : "Employee Portal"
                 : `${role?.toUpperCase() || "USER"} Workspace`}
             </span>
           </div>

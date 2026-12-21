@@ -1998,7 +1998,7 @@ export default function ApprovalsHub({
                               ) : (
                                 <CheckCircle className="h-3.5 w-3.5" />
                               )}
-                              Approve & Apply
+                              Approve
                             </button>
                           </div>
                         )}

@@ -43,8 +43,15 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
 
+  const isProjectManager =
+    profile.role === "employee" &&
+    (pathname === "/manager-workspace" ||
+      pathname.startsWith("/manager-workspace/"));
+
   const isReportingManager =
-    profile.role === "employee" && pathname.startsWith("/manager");
+    profile.role === "employee" &&
+    !isProjectManager &&
+    (pathname === "/manager" || pathname.startsWith("/manager/"));
 
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
@@ -59,6 +66,21 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
   ).length;
 
   const getPageTitle = () => {
+    // PROJECT MANAGER PAGES
+    if (pathname === "/project-manager") return "Project Manager Dashboard";
+    if (pathname === "/project-manager/projects") return "Projects";
+    if (pathname === "/project-manager/assignments")
+      return "Project Assignments";
+    if (pathname === "/project-manager/reporting-managers")
+      return "Reporting Managers";
+    if (pathname === "/project-manager/employees") return "Project Employees";
+    if (pathname === "/project-manager/tasks") return "Task Management";
+    if (pathname === "/project-manager/kanban") return "Kanban Board";
+    if (pathname === "/project-manager/calendar") return "Project Calendar";
+    if (pathname === "/project-manager/reports") return "Project Reports";
+    if (pathname === "/project-manager/settings") return "Account Settings";
+
+    // REPORTING MANAGER PAGES
     if (pathname === "/manager") return "Reporting Manager Dashboard";
     if (pathname === "/manager/projects") return "My Projects";
     if (pathname === "/manager/tasks") return "My Tasks";
@@ -73,6 +95,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     if (pathname === "/manager/team") return "Team Members";
     if (pathname === "/manager/settings") return "Account Settings";
 
+    // CEO / HR PAGES
     if (pathname === "/dashboard") {
       return profile.role === "ceo"
         ? "Executive CEO Overview"
@@ -97,6 +120,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     }
 
     if (pathname === "/dashboard/approvals") return "Approvals Hub";
+
     if (pathname === "/dashboard/attendance") {
       return "Organization Attendance & Shifts";
     }
@@ -117,6 +141,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
       return "Company Events & Announcements - Holiday Calendars";
     }
 
+    // EMPLOYEE PAGES
     if (pathname === "/portal/profile") return "My Employee Profile";
     if (pathname === "/portal/attendance") return "Attendance";
     if (pathname === "/portal/timesheet") return "My Timesheet";
@@ -134,6 +159,13 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
   };
 
   const getRoleBadge = (role: string) => {
+    if (isProjectManager) {
+      return {
+        label: "Project Manager",
+        color: "bg-indigo-100 text-indigo-800",
+      };
+    }
+
     if (isReportingManager) {
       return {
         label: "Reporting Manager",
@@ -234,63 +266,66 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
 
   // FETCH NOTIFICATIONS
 
-  const fetchNotifications = useCallback(async (): Promise<NotificationFetchResult> => {
-    const response = await fetch("/api/notifications", {
-      method: "GET",
-      cache: "no-store",
-      credentials: "same-origin",
-      headers: {
-        Accept: "application/json",
-      },
-    });
-
-    if (response.status === 401) {
-      return { unauthorized: true };
-    }
-
-    const contentType = response.headers.get("content-type") || "";
-
-    if (!contentType.toLowerCase().includes("application/json")) {
-      const responseText = await response.text();
-
-      console.error("Notifications API returned unexpected content:", {
-        status: response.status,
-        url: response.url,
-        redirected: response.redirected,
-        contentType,
-        response: responseText.substring(0, 1000),
+  const fetchNotifications = useCallback(
+    async (): Promise<NotificationFetchResult> => {
+      const response = await fetch("/api/notifications", {
+        method: "GET",
+        cache: "no-store",
+        credentials: "same-origin",
+        headers: {
+          Accept: "application/json",
+        },
       });
 
-      throw new Error(`Notifications API error: HTTP ${response.status}.`);
-    }
+      if (response.status === 401) {
+        return { unauthorized: true };
+      }
 
-    const data = await response.json();
+      const contentType = response.headers.get("content-type") || "";
 
-    if (!response.ok) {
-      throw new Error(
-        data.error ||
-          data.message ||
-          `Failed to load notifications. Status: ${response.status}`
-      );
-    }
+      if (!contentType.toLowerCase().includes("application/json")) {
+        const responseText = await response.text();
 
-    const items: NotificationItem[] = Array.isArray(data.notifications)
-      ? data.notifications
-      : [];
+        console.error("Notifications API returned unexpected content:", {
+          status: response.status,
+          url: response.url,
+          redirected: response.redirected,
+          contentType,
+          response: responseText.substring(0, 1000),
+        });
 
-    return {
-      unauthorized: false,
-      notifications: items.map((item) => ({
-        id: item.id,
-        title: item.title || "Notification",
-        message: item.message || "",
-        type: item.type || "general",
-        time: item.time,
-        created_at: item.created_at,
-        read: Boolean(item.read),
-      })),
-    };
-  }, []);
+        throw new Error(`Notifications API error: HTTP ${response.status}.`);
+      }
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          data.error ||
+            data.message ||
+            `Failed to load notifications. Status: ${response.status}`
+        );
+      }
+
+      const items: NotificationItem[] = Array.isArray(data.notifications)
+        ? data.notifications
+        : [];
+
+      return {
+        unauthorized: false,
+        notifications: items.map((item) => ({
+          id: item.id,
+          title: item.title || "Notification",
+          message: item.message || "",
+          type: item.type || "general",
+          time: item.time,
+          created_at: item.created_at,
+          read: Boolean(item.read),
+        })),
+      };
+    },
+    []
+  );
 
   const refreshNotifications = useCallback(async () => {
     setLoadingNotifications(true);
@@ -358,26 +393,26 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
 
     void loadInitialNotifications();
 
-  const channel = supabase
-    .channel("header-notifications-realtime")
-    .on(
-      "postgres_changes",
-      {
-        event: "*",
-        schema: "public",
-        table: "notifications",
-      },
-      () => {
-        void refreshNotifications();
-      }
-    )
-    .subscribe();
+    const channel = supabase
+      .channel("header-notifications-realtime")
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "notifications",
+        },
+        () => {
+          void refreshNotifications();
+        }
+      )
+      .subscribe();
 
     const refreshWhenVisible = () => {
       if (document.visibilityState === "visible") {
         void refreshNotifications();
       }
-  };
+    };
 
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === "visible") {
@@ -385,8 +420,8 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
       }
     }, 60_000);
 
-  window.addEventListener("focus", refreshWhenVisible);
-  document.addEventListener("visibilitychange", refreshWhenVisible);
+    window.addEventListener("focus", refreshWhenVisible);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
 
     return () => {
       cancelled = true;
@@ -543,6 +578,16 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
 
   const badge = getRoleBadge(profile.role);
 
+  // PROFILE DESTINATION
+
+  const profileHref = isProjectManager
+    ? "/project-manager/settings"
+    : isReportingManager
+      ? "/portal/profile"
+      : profile.role === "employee"
+        ? "/portal/profile"
+        : "/dashboard";
+
   // HEADER UI
 
   return (
@@ -559,9 +604,19 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
           <Menu className="h-5 w-5" />
         </button>
 
-        <h1 className="min-w-0 truncate text-sm font-bold leading-tight tracking-tight text-slate-900 sm:text-lg lg:text-xl">
-          {getPageTitle()}
-        </h1>
+        <div className="min-w-0">
+          <h1 className="min-w-0 truncate text-sm font-bold leading-tight tracking-tight text-slate-900 sm:text-lg lg:text-xl">
+            {getPageTitle()}
+          </h1>
+
+          {(isProjectManager || isReportingManager) && (
+            <p className="mt-0.5 hidden text-[10px] font-medium tracking-wide text-slate-400 sm:block">
+              {isProjectManager
+                ? "PROJECT MANAGEMENT WORKSPACE"
+                : "REPORTING MANAGEMENT WORKSPACE"}
+            </p>
+          )}
+        </div>
       </div>
 
       <div className="flex flex-shrink-0 items-center gap-2 sm:gap-4">
@@ -685,7 +740,8 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                             notification.type
                           )}`}
                         >
-                          {notification.type?.toLowerCase() === "announcement" ? (
+                          {notification.type?.toLowerCase() ===
+                          "announcement" ? (
                             <Megaphone className="h-4 w-4" />
                           ) : (
                             <BellRing className="h-4 w-4" />
@@ -693,8 +749,11 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                         </div>
 
                         <div className="min-w-0 flex-1">
-                          {notification.type?.toLowerCase() === "announcement" &&
-                          profile.role === "employee" ? (
+                          {notification.type?.toLowerCase() ===
+                            "announcement" &&
+                          profile.role === "employee" &&
+                          !isProjectManager &&
+                          !isReportingManager ? (
                             <Link
                               href="/portal#company-events"
                               onClick={() => setNotificationsOpen(false)}
@@ -775,11 +834,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
           </div>
 
           <Link
-            href={
-              profile.role === "employee"
-                ? "/portal/profile"
-                : "/dashboard"
-            }
+            href={profileHref}
             title="View profile"
             aria-label="View profile"
             className="flex-shrink-0 rounded-full outline-none ring-indigo-500 focus-visible:ring-2"

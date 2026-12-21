@@ -1,3 +1,4 @@
+
 import {
   createClient,
   createAdminClient,
@@ -29,6 +30,7 @@ function isActiveEmployee(status?: string | null) {
     "inactive",
     "terminated_member",
     "resigned_member",
+    "laid_off",
   ].includes(value);
 }
 
@@ -75,7 +77,7 @@ export default async function ManagerTeamPage() {
     redirect("/portal");
   }
 
-  // FETCH TEAM MEMBERS
+  // FETCH ONLY EMPLOYEES WITH ASSIGNED PROJECTS
   const { data: employees, error: employeeError } = await admin
     .from("employees")
     .select(`
@@ -89,6 +91,7 @@ export default async function ManagerTeamPage() {
       project_id
     `)
     .eq("reporting_manager_id", manager.id)
+    .not("project_id", "is", null)
     .order("first_name", { ascending: true });
 
   if (employeeError) {
@@ -98,7 +101,7 @@ export default async function ManagerTeamPage() {
     );
   }
 
-  // REMOVE RESIGNED AND TERMINATED EMPLOYEES
+  // REMOVE INACTIVE AND EXITED EMPLOYEES
   const activeEmployees = (employees || []).filter(
     (employee) => isActiveEmployee(employee.status)
   );
@@ -140,7 +143,6 @@ export default async function ManagerTeamPage() {
 
       {/* HEADER */}
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
-
         <div>
           <Link
             href="/manager"
@@ -155,7 +157,7 @@ export default async function ManagerTeamPage() {
           </h1>
 
           <p className="mt-1 text-sm text-slate-500">
-            View all active employees assigned to you.
+            View active employees with projects assigned to you.
           </p>
         </div>
 
@@ -167,7 +169,7 @@ export default async function ManagerTeamPage() {
 
           <div>
             <p className="text-xs text-slate-500">
-              Active Team Members
+              Active Project Team Members
             </p>
 
             <p className="text-xl font-bold text-slate-900">
@@ -180,7 +182,6 @@ export default async function ManagerTeamPage() {
       {/* EMPLOYEE TABLE CARD */}
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
 
-        {/* TABLE HEADER */}
         <div className="border-b border-slate-100 p-5">
           <h2 className="text-base font-bold">
             Employee Details
@@ -196,21 +197,18 @@ export default async function ManagerTeamPage() {
             <Users className="mx-auto mb-3 h-10 w-10 text-slate-300" />
 
             <h3 className="text-sm font-semibold text-slate-700">
-              No active team members found
+              No project-assigned team members found
             </h3>
 
             <p className="mt-1 text-xs text-slate-400">
-              Active employees assigned to you will appear here.
+              Employees with assigned projects will appear here.
             </p>
           </div>
         ) : (
           <>
-            {/* SCROLLABLE TABLE */}
             <div className="max-h-[550px] overflow-x-auto overflow-y-auto">
-
               <table className="w-full min-w-[800px] border-collapse text-left">
 
-                {/* STICKY TABLE HEADER */}
                 <thead className="sticky top-0 z-10 bg-slate-100">
                   <tr>
                     <th className="px-6 py-4 text-xs font-bold uppercase tracking-wide text-slate-600">
@@ -239,9 +237,7 @@ export default async function ManagerTeamPage() {
                   </tr>
                 </thead>
 
-                {/* TABLE BODY */}
                 <tbody className="divide-y divide-slate-100">
-
                   {activeEmployees.map((employee, index) => {
                     const fullName = [
                       employee.first_name,
@@ -286,7 +282,7 @@ export default async function ManagerTeamPage() {
                             <BriefcaseBusiness className="h-4 w-4 shrink-0 text-purple-500" />
 
                             <span className="text-sm text-slate-700">
-                              {projectName || "Not Assigned"}
+                              {projectName || "Project not found"}
                             </span>
                           </div>
                         </td>
@@ -299,22 +295,19 @@ export default async function ManagerTeamPage() {
                       </tr>
                     );
                   })}
-
                 </tbody>
               </table>
             </div>
 
             {/* TABLE FOOTER */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 bg-slate-50 px-6 py-4">
-
               <p className="text-xs text-slate-500">
-                Showing {activeEmployees.length} active employees
+                Showing {activeEmployees.length} active project-assigned employees
               </p>
 
               <p className="text-xs font-medium text-slate-600">
                 Reporting Manager Team
               </p>
-
             </div>
           </>
         )}
