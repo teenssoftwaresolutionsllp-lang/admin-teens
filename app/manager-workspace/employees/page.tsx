@@ -270,8 +270,16 @@ export default function ProjectEmployeesPage() {
     }
   }, []);
 
+
+  // Load projects when the page opens
   useEffect(() => {
-    void loadEmployees();
+    const timer = window.setTimeout(() => {
+      loadEmployees();
+    }, 0);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [loadEmployees]);
 
   // Search and status filter

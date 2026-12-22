@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -91,20 +90,17 @@ function formatDueDate(value: string) {
 export default function ManagerWorkspaceProjectsPage() {
   const router = useRouter();
 
-  // Shared workspace profile
   const [profile, setProfile] = useState<Profile | null>(null);
   const [profileLoading, setProfileLoading] = useState(true);
 
-  // Sidebar mobile state
   const [mobileOpen, setMobileOpen] = useState(false);
 
-  // Projects state
   const [projects, setProjects] = useState<Project[]>([]);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  // Load the same logged-in profile used by the dashboard Header
+  // Load logged-in profile
   useEffect(() => {
     let cancelled = false;
 
@@ -171,46 +167,58 @@ export default function ManagerWorkspaceProjectsPage() {
       }
     }
 
-    void loadProfile();
+    loadProfile().catch((err: unknown) => {
+      console.error("Profile loading failed:", err);
+    });
 
     return () => {
       cancelled = true;
     };
   }, [router]);
 
-  // Load all projects
-  const loadProjects = useCallback(async () => {
+  // Load projects without using the void operator
+  const loadProjects = useCallback((): void => {
     setLoading(true);
     setError("");
 
-    try {
-      const response = await fetch("/api/project-manager/dashboard", {
-        method: "GET",
-        cache: "no-store",
+    fetch("/api/project-manager/dashboard", {
+      method: "GET",
+      cache: "no-store",
+    })
+      .then(async (response) => {
+        const result: DashboardResponse = await response.json();
+
+        if (!response.ok || !result.success) {
+          throw new Error(
+            result.message || "Unable to load projects."
+          );
+        }
+
+        setProjects((result.projects ?? []).map(mapProject));
+      })
+      .catch((err: unknown) => {
+        console.error("Projects loading error:", err);
+
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Unable to load projects."
+        );
+      })
+      .finally(() => {
+        setLoading(false);
       });
-
-      const result: DashboardResponse = await response.json();
-
-      if (!response.ok || !result.success) {
-        throw new Error(result.message || "Unable to load projects.");
-      }
-
-      setProjects((result.projects ?? []).map(mapProject));
-    } catch (err) {
-      console.error("Projects loading error:", err);
-
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to load projects."
-      );
-    } finally {
-      setLoading(false);
-    }
   }, []);
 
+  // Load projects when the page opens
   useEffect(() => {
-    void loadProjects();
+    const timer = window.setTimeout(() => {
+      loadProjects();
+    }, 0);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [loadProjects]);
 
   // Search projects
@@ -236,10 +244,7 @@ export default function ManagerWorkspaceProjectsPage() {
   const activeCount = projects.filter((project) => {
     const status = project.status.toLowerCase();
 
-    return (
-      status === "active" ||
-      status.includes("progress")
-    );
+    return status === "active" || status.includes("progress");
   }).length;
 
   const completedCount = projects.filter((project) =>
@@ -248,8 +253,7 @@ export default function ManagerWorkspaceProjectsPage() {
 
   return (
     <div className="pm-page flex h-[100dvh] min-h-0 w-full overflow-hidden bg-[#F4F6FB] text-slate-900">
-
-      {/* SAME PROJECT MANAGER SIDEBAR */}
+      {/* SIDEBAR */}
       <Sidebar
         role="employee"
         isProjectManager={true}
@@ -259,8 +263,7 @@ export default function ManagerWorkspaceProjectsPage() {
 
       {/* MAIN CONTENT */}
       <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-
-        {/* SAME HEADER AS DASHBOARD */}
+        {/* HEADER */}
         {profileLoading ? (
           <div className="flex h-16 shrink-0 items-center justify-center border-b border-slate-200 bg-white">
             <RefreshCw className="h-5 w-5 animate-spin text-blue-600" />
@@ -275,10 +278,9 @@ export default function ManagerWorkspaceProjectsPage() {
           />
         ) : null}
 
-        {/* INDEPENDENT MAIN CONTENT SCROLLBAR */}
+        {/* MAIN CONTENT SCROLLBAR */}
         <div className="pm-content-scroll min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
           <div className="mx-auto w-full max-w-[1700px] space-y-6 p-4 sm:p-5 lg:p-6">
-
             {/* PAGE HEADER */}
             <section className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
               <div>
@@ -300,7 +302,7 @@ export default function ManagerWorkspaceProjectsPage() {
 
               <button
                 type="button"
-                onClick={() => void loadProjects()}
+                onClick={loadProjects}
                 disabled={loading}
                 className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-50"
               >
@@ -330,7 +332,6 @@ export default function ManagerWorkspaceProjectsPage() {
 
             {/* STATISTICS */}
             <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-
               <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
                 <div className="flex items-center justify-between">
                   <p className="text-sm text-slate-500">
@@ -381,12 +382,10 @@ export default function ManagerWorkspaceProjectsPage() {
                   Successfully completed
                 </p>
               </div>
-
             </section>
 
             {/* PROJECT LIST */}
             <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-
               <div className="flex flex-col justify-between gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:p-5">
                 <div>
                   <h2 className="text-base font-bold text-slate-900">
@@ -436,29 +435,23 @@ export default function ManagerWorkspaceProjectsPage() {
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[850px] text-left">
-
                     <thead>
                       <tr className="border-b border-slate-100 bg-slate-50 text-xs text-slate-500">
                         <th className="px-5 py-4 font-semibold">
                           Project
                         </th>
-
                         <th className="px-4 py-4 font-semibold">
                           Manager
                         </th>
-
                         <th className="px-4 py-4 font-semibold">
                           Employees
                         </th>
-
                         <th className="px-4 py-4 font-semibold">
                           Progress
                         </th>
-
                         <th className="px-4 py-4 font-semibold">
                           Status
                         </th>
-
                         <th className="px-4 py-4 font-semibold">
                           Due Date
                         </th>
@@ -492,9 +485,7 @@ export default function ManagerWorkspaceProjectsPage() {
                           <td className="px-4 py-4">
                             <div className="w-28">
                               <div className="mb-1 flex justify-between text-[10px] font-semibold text-slate-600">
-                                <span>
-                                  {project.progress}%
-                                </span>
+                                <span>{project.progress}%</span>
                               </div>
 
                               <div className="h-2 overflow-hidden rounded-full bg-slate-100">
@@ -527,20 +518,16 @@ export default function ManagerWorkspaceProjectsPage() {
                                 size={14}
                                 className="text-slate-400"
                               />
-
                               {formatDueDate(project.dueDate)}
                             </span>
                           </td>
                         </tr>
                       ))}
                     </tbody>
-
                   </table>
                 </div>
               )}
-
             </section>
-
           </div>
         </div>
       </main>

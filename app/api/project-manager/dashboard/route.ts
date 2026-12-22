@@ -7,6 +7,8 @@ import {
 
 export const dynamic = "force-dynamic";
 
+type AdminClient = Awaited<ReturnType<typeof createAdminClient>>;
+
 type ProjectStatus =
   | "In Progress"
   | "Planning"
@@ -42,8 +44,21 @@ type EmployeeRecord = {
   last_name: string | null;
   status: string | null;
   is_reporting_manager: boolean | null;
+  is_bench_manager?: boolean | null;
   exit_date?: string | null;
   planned_last_working_date?: string | null;
+};
+
+type BenchAssignment = {
+  id: string;
+  employee_id: string;
+  bench_manager_id: string;
+  start_date: string | null;
+  end_date: string | null;
+  bench_status: string | null;
+  readiness_status: string | null;
+  allocation_pct: number | null;
+  is_current: boolean;
 };
 
 type PendingAssignment = {
@@ -162,7 +177,10 @@ function getErrorMessage(error: unknown): string {
   return String(error);
 }
 
-async function verifyProjectManager(userId: string, admin: any) {
+async function verifyProjectManager(
+  userId: string,
+  admin: AdminClient
+) {
   const { data, error } = await admin
     .from("employees")
     .select("id, user_id, is_manager")
@@ -175,7 +193,8 @@ async function verifyProjectManager(userId: string, admin: any) {
 }
 
 // --------------------------------------------------
-// GET: PROJECT MANAGER DASHBOARD AND ASSIGNMENTS
+// GET: PROJECT MANAGER DASHBOARD
+// REPORTING MANAGERS + BENCH MANAGERS
 // --------------------------------------------------
 
 export async function GET() {
@@ -197,7 +216,7 @@ export async function GET() {
       );
     }
 
-    const admin: any = await createAdminClient();
+    const admin = await createAdminClient();
 
     const currentEmployee = await verifyProjectManager(user.id, admin);
 
@@ -211,7 +230,10 @@ export async function GET() {
       );
     }
 
-    // Fetch Reporting Managers.
+    // --------------------------------------------------
+    // 1. FETCH REPORTING MANAGERS
+    // --------------------------------------------------
+
     const { data: managerData, error: managerError } = await admin
       .from("employees")
       .select(
@@ -221,11 +243,32 @@ export async function GET() {
 
     if (managerError) throw managerError;
 
-    const activeReportingManagers: EmployeeRecord[] = (
-      (managerData || []) as EmployeeRecord[]
+    const activeReportingManagers = (
+      (managerData || []) as unknown as EmployeeRecord[]
     ).filter(isActiveEmployee);
 
-    // Fetch projects.
+    // --------------------------------------------------
+    // 2. FETCH BENCH MANAGERS SEPARATELY
+    // --------------------------------------------------
+
+    const { data: benchManagerData, error: benchManagerError } =
+      await admin
+        .from("employees")
+        .select(
+          "id, first_name, last_name, status, exit_date, planned_last_working_date, is_bench_manager"
+        )
+        .eq("is_bench_manager", true);
+
+    if (benchManagerError) throw benchManagerError;
+
+    const activeBenchManagers = (
+      (benchManagerData || []) as unknown as EmployeeRecord[]
+    ).filter(isActiveEmployee);
+
+    // --------------------------------------------------
+    // 3. FETCH PROJECTS
+    // --------------------------------------------------
+
     const { data: projectData, error: projectError } = await admin
       .from("projects")
       .select(
@@ -235,63 +278,209 @@ export async function GET() {
 
     if (projectError) throw projectError;
 
-    const projects: ProjectRecord[] = projectData || [];
-
-    const reportingManagers = activeReportingManagers.map((manager) => ({
-      id: manager.id,
-      name: getFullName(manager.first_name, manager.last_name),
-      initials: getInitials(manager.first_name, manager.last_name),
-      projects: 0,
-      employees: 0,
-      workload: null,
-      color: "blue",
-    }));
-
-    if (projects.length === 0) {
-      return NextResponse.json({
-        success: true,
-        statistics: {
-          totalProjects: 0,
-          activeProjects: 0,
-          totalReportingManagers: activeReportingManagers.length,
-          totalProjectEmployees: 0,
-          unassignedProjects: 0,
-        },
-        projects: [],
-        reportingManagers,
-        assignments: [],
-      });
-    }
-
+    const projects = (projectData || []) as unknown as ProjectRecord[];
     const projectIds = projects.map((project) => project.id);
 
-    // Fetch active project-to-Reporting-Manager assignments.
-    const { data: assignmentData, error: assignmentError } = await admin
-      .from("project_reporting_managers")
-      .select(
-        "id, project_id, reporting_manager_employee_id, is_active"
-      )
-      .in("project_id", projectIds)
-      .eq("is_active", true);
+    // --------------------------------------------------
+    // 4. FETCH PROJECT REPORTING MANAGER ASSIGNMENTS
+    // --------------------------------------------------
 
-    if (assignmentError) throw assignmentError;
+    let assignments: ManagerAssignment[] = [];
 
-    const assignments: ManagerAssignment[] = assignmentData || [];
+    if (projectIds.length > 0) {
+      const { data: assignmentData, error: assignmentError } =
+        await admin
+          .from("project_reporting_managers")
+          .select(
+            "id, project_id, reporting_manager_employee_id, is_active"
+          )
+          .in("project_id", projectIds)
+          .eq("is_active", true);
 
-    // Fetch employees belonging to these projects.
-    const { data: employeeData, error: employeesError } = await admin
-      .from("employees")
-      .select(
-        "id, project_id, reporting_manager_id, first_name, last_name, status, is_reporting_manager, exit_date, planned_last_working_date"
-      )
-      .in("project_id", projectIds);
+      if (assignmentError) throw assignmentError;
 
-    if (employeesError) throw employeesError;
+      assignments = (
+        assignmentData || []
+      ) as unknown as ManagerAssignment[];
+    }
 
-    const allEmployees: EmployeeRecord[] = employeeData || [];
-    const activeEmployees = allEmployees.filter(isActiveEmployee);
+    // --------------------------------------------------
+    // 5. FETCH PROJECT EMPLOYEES
+    // --------------------------------------------------
 
-    // Build project overview.
+    let activeEmployees: EmployeeRecord[] = [];
+
+    if (projectIds.length > 0) {
+      const { data: employeeData, error: employeesError } = await admin
+        .from("employees")
+        .select(
+          "id, project_id, reporting_manager_id, first_name, last_name, status, is_reporting_manager, exit_date, planned_last_working_date"
+        )
+        .in("project_id", projectIds);
+
+      if (employeesError) throw employeesError;
+
+      activeEmployees = (
+        (employeeData || []) as unknown as EmployeeRecord[]
+      ).filter(isActiveEmployee);
+    }
+
+    // --------------------------------------------------
+    // 6. FETCH CURRENT BENCH ASSIGNMENTS
+    // --------------------------------------------------
+
+    const { data: benchAssignmentData, error: benchAssignmentError } =
+      await admin
+        .from("bench_assignments")
+        .select(
+          "id, employee_id, bench_manager_id, start_date, end_date, bench_status, readiness_status, allocation_pct, is_current"
+        )
+        .eq("is_current", true);
+
+    if (benchAssignmentError) throw benchAssignmentError;
+
+    const currentBenchAssignments = (
+      (benchAssignmentData || []) as unknown as BenchAssignment[]
+    );
+
+    const benchEmployeeIds = [
+      ...new Set(
+        currentBenchAssignments.map((assignment) => assignment.employee_id)
+      ),
+    ];
+
+    // --------------------------------------------------
+    // 7. FETCH EMPLOYEE DETAILS FOR BENCH ASSIGNMENTS
+    // --------------------------------------------------
+
+    let benchEmployees: EmployeeRecord[] = [];
+
+    if (benchEmployeeIds.length > 0) {
+      const { data: benchEmployeeData, error: benchEmployeeError } =
+        await admin
+          .from("employees")
+          .select(
+            "id, project_id, first_name, last_name, status, is_reporting_manager, exit_date, planned_last_working_date"
+          )
+          .in("id", benchEmployeeIds);
+
+      if (benchEmployeeError) throw benchEmployeeError;
+
+      benchEmployees = (
+        (benchEmployeeData || []) as unknown as EmployeeRecord[]
+      ).filter(isActiveEmployee);
+    }
+
+    // Only projects that are currently active should exclude an employee
+    // from the current bench list.
+    const activeProjectIds = new Set(
+      projects
+        .filter((project) => {
+          const status = getProjectStatus(project.status);
+          return status === "In Progress";
+        })
+        .map((project) => project.id)
+    );
+
+    const activeBenchEmployeeIds = new Set(
+      benchEmployees
+        .filter(
+          (employee) =>
+            !employee.is_reporting_manager &&
+            (!employee.project_id ||
+              !activeProjectIds.has(employee.project_id))
+        )
+        .map((employee) => employee.id)
+    );
+
+    // --------------------------------------------------
+    // 8. BUILD BENCH MANAGER DATA
+    // --------------------------------------------------
+
+    const benchManagers = activeBenchManagers.map((manager) => {
+      const managerAssignments = currentBenchAssignments.filter(
+        (assignment) => assignment.bench_manager_id === manager.id
+      );
+
+      const managerEmployees = managerAssignments
+        .filter((assignment) =>
+          activeBenchEmployeeIds.has(assignment.employee_id)
+        )
+        .map((assignment) => {
+          const employee = benchEmployees.find(
+            (item) => item.id === assignment.employee_id
+          );
+
+          if (!employee) return null;
+
+          return {
+            id: employee.id,
+            name: getFullName(
+              employee.first_name,
+              employee.last_name
+            ),
+            initials: getInitials(
+              employee.first_name,
+              employee.last_name
+            ),
+            benchAssignmentId: assignment.id,
+            startDate: formatDate(assignment.start_date),
+            benchStatus: assignment.bench_status || "Available",
+            readinessStatus:
+              assignment.readiness_status || "Not Set",
+            allocationPercentage: assignment.allocation_pct ?? 0,
+          };
+        })
+        .filter((employee) => employee !== null);
+
+      return {
+        id: manager.id,
+        name: getFullName(manager.first_name, manager.last_name),
+        initials: getInitials(manager.first_name, manager.last_name),
+        totalBenchEmployees: managerEmployees.length,
+        employees: managerEmployees,
+      };
+    });
+
+    // --------------------------------------------------
+    // 9. BUILD REPORTING MANAGER DATA
+    // --------------------------------------------------
+
+    const reportingManagerStats = activeReportingManagers.map((manager) => {
+      const managerAssignments = assignments.filter(
+        (assignment) =>
+          assignment.reporting_manager_employee_id === manager.id
+      );
+
+      const managerProjectIds = [
+        ...new Set(
+          managerAssignments.map((assignment) => assignment.project_id)
+        ),
+      ];
+
+      const managerEmployees = activeEmployees.filter(
+        (employee) =>
+          employee.reporting_manager_id === manager.id &&
+          employee.is_reporting_manager !== true &&
+          typeof employee.project_id === "string" &&
+          managerProjectIds.includes(employee.project_id)
+      );
+
+      return {
+        id: manager.id,
+        name: getFullName(manager.first_name, manager.last_name),
+        initials: getInitials(manager.first_name, manager.last_name),
+        projects: managerProjectIds.length,
+        employees: managerEmployees.length,
+        workload: null,
+        color: "blue",
+      };
+    });
+
+    // --------------------------------------------------
+    // 10. BUILD PROJECT OVERVIEW
+    // --------------------------------------------------
+
     const projectOverview = projects.map((project, index) => {
       const projectAssignments = assignments.filter(
         (assignment) => assignment.project_id === project.id
@@ -343,39 +532,10 @@ export async function GET() {
       };
     });
 
-    // Build Reporting Manager statistics.
-    const reportingManagerStats = activeReportingManagers.map((manager) => {
-      const managerAssignments = assignments.filter(
-        (assignment) =>
-          assignment.reporting_manager_employee_id === manager.id
-      );
+    // --------------------------------------------------
+    // 11. BUILD PENDING ASSIGNMENT ROWS
+    // --------------------------------------------------
 
-      const managerProjectIds = [
-        ...new Set(
-          managerAssignments.map((assignment) => assignment.project_id)
-        ),
-      ];
-
-      const managerEmployees = activeEmployees.filter(
-        (employee) =>
-          employee.reporting_manager_id === manager.id &&
-          employee.is_reporting_manager !== true &&
-          typeof employee.project_id === "string" &&
-          managerProjectIds.includes(employee.project_id)
-      );
-
-      return {
-        id: manager.id,
-        name: getFullName(manager.first_name, manager.last_name),
-        initials: getInitials(manager.first_name, manager.last_name),
-        projects: managerProjectIds.length,
-        employees: managerEmployees.length,
-        workload: null,
-        color: "blue",
-      };
-    });
-
-    // Build actual project assignments and pending allocations.
     const assignmentRows: PendingAssignment[] = [];
 
     for (const assignment of assignments) {
@@ -430,6 +590,10 @@ export async function GET() {
       }
     }
 
+    // --------------------------------------------------
+    // 12. DASHBOARD STATISTICS
+    // --------------------------------------------------
+
     const totalProjects = projects.length;
 
     const activeProjects = projectOverview.filter(
@@ -449,17 +613,31 @@ export async function GET() {
         )
     ).length;
 
+    const totalBenchEmployees = benchManagers.reduce(
+      (total, manager) => total + manager.totalBenchEmployees,
+      0
+    );
+
+    // --------------------------------------------------
+    // 13. RESPONSE
+    // --------------------------------------------------
+
     return NextResponse.json({
       success: true,
+
       statistics: {
         totalProjects,
         activeProjects,
         totalReportingManagers: activeReportingManagers.length,
         totalProjectEmployees,
         unassignedProjects,
+        totalBenchManagers: activeBenchManagers.length,
+        totalBenchEmployees,
       },
+
       projects: projectOverview,
       reportingManagers: reportingManagerStats,
+      benchManagers,
       assignments: assignmentRows,
     });
   } catch (error: unknown) {
@@ -476,7 +654,7 @@ export async function GET() {
 }
 
 // --------------------------------------------------
-// POST: ASSIGN PROJECT TO ONE OR MULTIPLE MANAGERS
+// POST: ASSIGN PROJECT TO REPORTING MANAGERS
 // --------------------------------------------------
 
 export async function POST(request: Request) {
@@ -498,7 +676,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const admin: any = await createAdminClient();
+    const admin = await createAdminClient();
 
     const currentEmployee = await verifyProjectManager(user.id, admin);
 
@@ -512,7 +690,19 @@ export async function POST(request: Request) {
       );
     }
 
-    const body: unknown = await request.json();
+    let body: unknown;
+
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json(
+        {
+          success: false,
+          message: "Invalid request body.",
+        },
+        { status: 400 }
+      );
+    }
 
     if (typeof body !== "object" || body === null) {
       return NextResponse.json(
@@ -534,7 +724,6 @@ export async function POST(request: Request) {
         ? requestBody.project_id.trim()
         : "";
 
-    // Validate and normalize Reporting Manager IDs.
     const managerIds: string[] = Array.isArray(
       requestBody.reporting_manager_ids
     )
@@ -589,7 +778,7 @@ export async function POST(request: Request) {
       );
     }
 
-    // Verify selected Reporting Managers.
+    // Verify Reporting Managers.
     const { data: managerData, error: managerError } = await admin
       .from("employees")
       .select(
@@ -601,7 +790,7 @@ export async function POST(request: Request) {
     if (managerError) throw managerError;
 
     const validManagerIds = (
-      (managerData || []) as EmployeeRecord[]
+      (managerData || []) as unknown as EmployeeRecord[]
     )
       .filter(isActiveEmployee)
       .map((manager) => manager.id);
@@ -620,7 +809,7 @@ export async function POST(request: Request) {
       );
     }
 
-    // Fetch existing project assignments.
+    // Fetch existing assignments.
     const { data: existingData, error: existingError } = await admin
       .from("project_reporting_managers")
       .select(
@@ -630,9 +819,11 @@ export async function POST(request: Request) {
 
     if (existingError) throw existingError;
 
-    const existing: ManagerAssignment[] = existingData || [];
+    const existing = (
+      (existingData || []) as unknown as ManagerAssignment[]
+    );
 
-    // Deactivate managers removed from the selection.
+    // Deactivate managers removed from selection.
     const toDeactivate = existing.filter(
       (item) =>
         item.is_active &&
@@ -648,7 +839,7 @@ export async function POST(request: Request) {
       if (error) throw error;
     }
 
-    // Insert new assignments or reactivate previous assignments.
+    // Insert new assignments or reactivate old assignments.
     for (const managerId of validManagerIds) {
       const existingRecord = existing.find(
         (item) => item.reporting_manager_employee_id === managerId
