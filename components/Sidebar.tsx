@@ -856,29 +856,31 @@ const projectManagerNavItems: SidebarNavItem[] = [
           className={`flex min-h-[84px] shrink-0 items-center border-b border-slate-800 p-4 sm:p-5 ${
             isCollapsed
               ? "justify-center"
-              : "gap-3"
+              : "flex-col items-start justify-center gap-1.5"
           }`}
         >
-          <div className="shrink-0 rounded-lg bg-white p-1">
+          <div
+            className={`shrink-0 rounded-md bg-white ${
+              isCollapsed ? "p-1" : "px-2 py-1"
+            }`}
+          >
             <Image
-              src="/logo.png"
-              alt="Teens Software Solutions Logo"
-              width={50}
-              height={32}
-              className="object-contain"
+              src="/dashboard-teens-hrm-logo.png"
+              alt="Teens HRM"
+              width={846}
+              height={158}
+              unoptimized
+              loading="eager"
+              className="rounded-sm object-contain"
               style={{
-                width: "30px",
+                width: isCollapsed ? "36px" : "188px",
                 height: "auto",
               }}
             />
           </div>
 
-          <div className={isCollapsed ? "hidden" : "min-w-0"}>
-            <span className="block truncate text-sm font-semibold leading-tight sm:text-base">
-              Teens Software
-            </span>
-
-            <span className="block truncate text-[10px] font-medium uppercase tracking-wide text-slate-400">
+          <div className={isCollapsed ? "hidden" : "w-full min-w-0"}>
+            <span className="block w-full truncate text-center text-[10px] font-medium uppercase tracking-wide text-slate-400">
               {role === "employee"
                 ? isProjectManager || isProjectManagerRoute
                   ? "Project Manager Portal"
@@ -894,7 +896,7 @@ const projectManagerNavItems: SidebarNavItem[] = [
 
         {/* NAVIGATION MENU */}
 
-        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3 py-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div className="dashboard-sidebar-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3 py-4">
           <div className="space-y-1">
             {visibleItems.map((item) => renderNavItem(item))}
           </div>

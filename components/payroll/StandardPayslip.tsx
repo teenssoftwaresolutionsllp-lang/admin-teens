@@ -95,7 +95,7 @@ export default function StandardPayslip({
       <header className="flex flex-col justify-between gap-4 border-b-2 border-slate-800 pb-4 sm:flex-row sm:items-center">
         <div className="flex items-center gap-3">
           <Image
-            src="/logo.png"
+            src="/teens-hrm-logo.png"
             alt="Teens Software Solutions LLP"
             width={100}
             height={65}

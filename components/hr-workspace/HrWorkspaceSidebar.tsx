@@ -423,26 +423,34 @@ export default function HrWorkspaceSidebar({
   const navContent = (
     <div className="flex h-full flex-col bg-slate-900 text-white">
       <div
-        className={`flex min-h-[84px] shrink-0 items-center border-b border-slate-800 p-4 sm:p-5 ${
-          collapsed ? "justify-center" : "gap-3"
+        className={`relative flex min-h-[84px] shrink-0 items-center border-b border-slate-800 p-4 sm:p-5 ${
+          collapsed
+            ? "justify-center"
+            : "flex-col items-start justify-center gap-1.5"
         }`}
       >
-        <div className="shrink-0 rounded-lg bg-white p-1">
+        <div
+          className={`shrink-0 rounded-md bg-white ${
+            collapsed ? "p-1" : "px-2 py-1"
+          }`}
+        >
           <Image
-            src="/logo.png"
-            alt="Teens Software Solutions Logo"
-            width={50}
-            height={32}
-            className="object-contain"
-            style={{ width: "30px", height: "auto" }}
+            src="/dashboard-teens-hrm-logo.png"
+            alt="Teens HRM"
+            width={846}
+            height={158}
+            unoptimized
+            loading="eager"
+            className="rounded-sm object-contain"
+            style={{
+              width: collapsed ? "36px" : "188px",
+              height: "auto",
+            }}
           />
         </div>
 
-        <div className={collapsed ? "hidden" : "min-w-0 flex-1"}>
-          <span className="block truncate text-sm font-semibold leading-tight sm:text-base">
-            Teens Software
-          </span>
-          <span className="block truncate text-[10px] font-medium uppercase tracking-wide text-slate-400">
+        <div className={collapsed ? "hidden" : "w-full min-w-0"}>
+          <span className="block w-full truncate text-center text-[10px] font-medium uppercase tracking-wide text-slate-400">
             HR Workspace • {scopeSummary}
           </span>
         </div>
@@ -451,7 +459,7 @@ export default function HrWorkspaceSidebar({
           <button
             type="button"
             onClick={onMobileClose}
-            className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white md:hidden"
+            className="absolute right-3 top-3 rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white md:hidden"
             aria-label="Close sidebar"
           >
             <X className="h-4 w-4" />
@@ -459,7 +467,7 @@ export default function HrWorkspaceSidebar({
         )}
       </div>
 
-      <nav className="min-h-0 flex-1 space-y-1 overflow-x-hidden overflow-y-auto px-3 py-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <nav className="dashboard-sidebar-scroll min-h-0 flex-1 space-y-1 overflow-x-hidden overflow-y-auto px-3 py-4">
         {navItems.map((item) => renderNavItem(item))}
       </nav>
 

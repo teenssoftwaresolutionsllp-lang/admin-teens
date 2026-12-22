@@ -271,7 +271,7 @@ export async function generateOfferLetterPdf(
   // ============================================================
   // 2. HEADER: COMPANY LOGO & SLOGAN
   // ============================================================
-  const logoPath = path.join(process.cwd(), "public", "logo.png");
+  const logoPath = path.join(process.cwd(), "public", "teens-hrm-logo.png");
   if (fs.existsSync(logoPath)) {
     try {
       document.image(logoPath, marginX, 22, { width: 145 });
@@ -1120,7 +1120,7 @@ export async function generateInternshipOfferLetterPdf(
     .fill();
 
   // Company logo
-  const logoPath = path.join(process.cwd(), "public", "logo.png");
+  const logoPath = path.join(process.cwd(), "public", "teens-hrm-logo.png");
 
   if (fs.existsSync(logoPath)) {
     try {
