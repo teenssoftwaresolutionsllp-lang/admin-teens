@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, RefreshCw } from "lucide-react";
+import { showAppAlert, showAppConfirm } from "@/lib/app-dialog";
 
 interface Props {
   candidateId: string;
@@ -19,8 +20,12 @@ export default function ResendExpiredOnboardingLinkAction({
   async function handleResend() {
     if (loading || verificationCompleted) return;
 
-    const confirmed = window.confirm(
-      "The previous onboarding link has expired. Send a new secure onboarding link with a fresh 7-day validity to the candidate's registered personal email?"
+    const confirmed = await showAppConfirm(
+      "The previous onboarding link has expired. Send a new secure onboarding link with a fresh 7-day validity to the candidate's registered personal email?",
+      {
+        title: "Resend onboarding link",
+        confirmLabel: "Send link",
+      }
     );
 
     if (!confirmed) return;
@@ -50,18 +55,20 @@ export default function ResendExpiredOnboardingLinkAction({
         );
       }
 
-      window.alert(
-        result.message || "A new onboarding link was sent successfully."
+      await showAppAlert(
+        result.message || "A new onboarding link was sent successfully.",
+        "Onboarding link sent"
       );
 
       router.refresh();
     } catch (error) {
       console.error("[Expired Onboarding Link] Resend failed:", error);
 
-      window.alert(
+      await showAppAlert(
         error instanceof Error
           ? error.message
-          : "Unable to resend the onboarding link."
+          : "Unable to resend the onboarding link.",
+        "Unable to resend link"
       );
     } finally {
       setLoading(false);

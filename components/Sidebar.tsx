@@ -6,6 +6,7 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import type { ElementType } from "react";
+import { showAppAlert } from "@/lib/app-dialog";
 
 import {
   Award,
@@ -192,7 +193,7 @@ export default function Sidebar({
       window.location.replace("/login");
     } catch (error) {
       console.error("Logout failed:", error);
-      alert("Logout failed. Please try again.");
+      void showAppAlert("Logout failed. Please try again.", "Logout failed");
     }
   };
 

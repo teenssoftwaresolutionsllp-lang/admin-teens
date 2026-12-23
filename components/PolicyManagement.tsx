@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { showAppAlert, showAppConfirm } from "@/lib/app-dialog";
 import {
   Plus,
   Pencil,
@@ -148,18 +149,24 @@ export default function PolicyManagement({
 
   const savePolicy = async () => {
     if (!title.trim()) {
-      alert("Policy title is required.");
+      await showAppAlert("Policy title is required.", "Missing policy title");
       return;
     }
 
     if (!description.trim()) {
-      alert("Policy description is required.");
+      await showAppAlert(
+        "Policy description is required.",
+        "Missing policy description"
+      );
       return;
     }
 
     if (selectedFile) {
       if (selectedFile.size > MAX_FILE_SIZE) {
-        alert("Maximum document size is 10 MB.");
+        await showAppAlert(
+          "Maximum document size is 10 MB.",
+          "File is too large"
+        );
         return;
       }
 
@@ -167,7 +174,10 @@ export default function PolicyManagement({
         selectedFile.name.split(".").pop()?.toLowerCase();
 
       if (!["pdf", "doc", "docx"].includes(extension || "")) {
-        alert("Only PDF, DOC and DOCX files are allowed.");
+        await showAppAlert(
+          "Only PDF, DOC and DOCX files are allowed.",
+          "Unsupported file type"
+        );
         return;
       }
     }
@@ -239,10 +249,11 @@ export default function PolicyManagement({
       setShowForm(false);
       resetForm();
     } catch (error) {
-      alert(
+      await showAppAlert(
         error instanceof Error
           ? error.message
-          : "Failed to save policy."
+          : "Failed to save policy.",
+        "Unable to save policy"
       );
     } finally {
       setIsSaving(false);
@@ -250,8 +261,13 @@ export default function PolicyManagement({
   };
 
   const archivePolicy = async (id: string) => {
-    const confirmed = window.confirm(
-      "Are you sure you want to archive this policy? It will no longer be visible to employees, but its history and document will be preserved."
+    const confirmed = await showAppConfirm(
+      "Are you sure you want to archive this policy? It will no longer be visible to employees, but its history and document will be preserved.",
+      {
+        title: "Archive policy",
+        confirmLabel: "Archive",
+        destructive: true,
+      }
     );
 
     if (!confirmed) return;
@@ -277,10 +293,11 @@ export default function PolicyManagement({
         )
       );
     } catch (error) {
-      alert(
+      await showAppAlert(
         error instanceof Error
           ? error.message
-          : "Failed to archive policy."
+          : "Failed to archive policy.",
+        "Unable to archive policy"
       );
     }
   };
@@ -561,7 +578,10 @@ export default function PolicyManagement({
                       const file = event.target.files?.[0] || null;
 
                       if (file && file.size > MAX_FILE_SIZE) {
-                        alert("Maximum document size is 10 MB.");
+                        void showAppAlert(
+                          "Maximum document size is 10 MB.",
+                          "File is too large"
+                        );
                         event.target.value = "";
                         setSelectedFile(null);
                         return;

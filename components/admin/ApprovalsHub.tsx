@@ -305,17 +305,6 @@ export default function ApprovalsHub({
         },() => {
           router.refresh();
         })
-        .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "notifications",
-        },
-        () => {
-          router.refresh();
-        }
-      )
       .subscribe((status) => {
         console.log("HR Approvals Realtime status:", status);
       });

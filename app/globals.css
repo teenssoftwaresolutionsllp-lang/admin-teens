@@ -43,6 +43,12 @@ body {
   overflow-x: hidden;
 }
 
+button:not(:disabled):not([aria-disabled="true"]),
+a[href]:not([aria-disabled="true"]),
+[role="button"]:not([aria-disabled="true"]) {
+  cursor: pointer;
+}
+
 /* Prevent flex and grid children from expanding outside the viewport */
 
 main,
@@ -119,6 +125,63 @@ canvas {
 
 .animate-slide-in {
   animation: slideIn 0.4s ease-out forwards;
+}
+
+@keyframes notification-buzz {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+
+  15% {
+    transform: rotate(14deg);
+  }
+
+  30% {
+    transform: rotate(-14deg);
+  }
+
+  45% {
+    transform: rotate(10deg);
+  }
+
+  60% {
+    transform: rotate(-7deg);
+  }
+
+  75% {
+    transform: rotate(4deg);
+  }
+}
+
+.animate-notification-buzz {
+  animation: notification-buzz 650ms ease-in-out;
+  transform-origin: 50% 10%;
+}
+
+@keyframes notification-pulse {
+  0% {
+    transform: scale(1);
+  }
+
+  45% {
+    transform: scale(1.25);
+  }
+
+  100% {
+    transform: scale(1);
+  }
+}
+
+.animate-notification-pulse {
+  animation: notification-pulse 650ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-notification-buzz,
+  .animate-notification-pulse {
+    animation: none;
+  }
 }
 
 /* ===================================

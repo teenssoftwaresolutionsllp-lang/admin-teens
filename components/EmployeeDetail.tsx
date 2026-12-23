@@ -8,6 +8,7 @@ import { toast } from "react-hot-toast";
 import { User, MapPin, Briefcase, CreditCard, FileText, Gift, KeyRound, Edit, UserX, LaptopMinimal, Phone, Eye, EyeOff, Copy, File } from "lucide-react";
 import Link from "next/link";
 import { useEffect,useState } from "react";
+import { showAppConfirm } from "@/lib/app-dialog";
 import DocumentUpload from "./DocumentUpload";
 import countryPhoneCodesData from "@/data/phone-code.json";
 
@@ -672,9 +673,13 @@ const getEmployeeStatusLabel = () => {
     }
 
     if (
-      !window.confirm(
-        "Are you sure you want to approve early release for this employee?"
-      )
+      !(await showAppConfirm(
+        "Are you sure you want to approve early release for this employee?",
+        {
+          title: "Approve early release",
+          confirmLabel: "Approve",
+        }
+      ))
     ) {
       return;
     }
