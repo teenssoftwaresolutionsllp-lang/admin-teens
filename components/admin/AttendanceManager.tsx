@@ -121,6 +121,7 @@ function formatDuration(
  */
 type FinalAttendanceStatus =
   | "Present"
+  | "Half Day Present"
   | "Absent"
   | "Pending"
   | "On Leave"
@@ -134,36 +135,39 @@ function getFinalAttendanceStatus(
     | undefined,
   approvedLeave?: ApprovedLeaveForAttendance
 ): FinalAttendanceStatus {
+  const systemStatus = log?.status?.trim().toLowerCase();
+  const normalizedManagerStatus = managerStatus?.trim().toLowerCase();
+  const isSystemHalfDay =
+    systemStatus === "half_day" || systemStatus === "half day";
+  const isManagerOnLeave =
+    normalizedManagerStatus === "on leave" ||
+    normalizedManagerStatus === "on_leave" ||
+    normalizedManagerStatus === "leave";
+
   // Approved leave handling
   if (approvedLeave) {
-    const systemStatus = log?.status?.toLowerCase();
-    const normalizedManagerStatus = managerStatus?.trim().toLowerCase();
+    const hasClockInAndOut = Boolean(
+      log?.check_in_time && log?.check_out_time
+    );
 
-    // Both attendance sources confirm presence
-    if (
-      systemStatus === "present" &&
-      normalizedManagerStatus === "present"
-    ) {
-      return "Present";
+    // Actual verified attendance (clock-in + clock-out + manager Present) overrides approved leave
+    if (hasClockInAndOut && normalizedManagerStatus === "present") {
+      return isSystemHalfDay ? "Half Day Present" : "Present";
+    }
+
+    // No attendance submitted, or manager confirmed leave without a clock-in log
+    if (!log && (!normalizedManagerStatus || isManagerOnLeave)) {
+      return approvedLeave.is_half_day
+        ? "Half Day Leave"
+        : "On Leave";
     }
 
     // Attendance exists but both have not confirmed presence
-    if (log || normalizedManagerStatus) {
-      return "Pending";
-    }
-
-    // No attendance submitted
-    return approvedLeave.is_half_day
-      ? "Half Day Leave"
-      : "On Leave";
+    return "Pending";
   }
 
-  const normalizedManagerStatus = managerStatus
-    ?.trim()
-    .toLowerCase();
-
   // Approved regularized Present attendance takes priority.
-  if (log?.is_regularized && log.status === "present") {
+  if (log?.is_regularized && systemStatus === "present") {
     return "Present";
   }
 
@@ -175,12 +179,21 @@ function getFinalAttendanceStatus(
     return "Pending";
   }
 
+  if (!log && isManagerOnLeave) {
+    return "On Leave";
+  }
+
   // Both system and manager must confirm Present.
   if (
-    log?.status === "present" &&
+    systemStatus === "present" &&
     normalizedManagerStatus === "present"
   ) {
     return "Present";
+  }
+
+  // System recorded Half Day and manager confirmed Present.
+  if (isSystemHalfDay && normalizedManagerStatus === "present") {
+    return "Half Day Present";
   }
 
   // Other submitted attendance combinations.
@@ -492,6 +505,8 @@ export default function AttendanceManager({
 
     if (statusFilter === "present") {
       matchesStatus = finalStatus === "Present";
+    } else if (statusFilter === "half_day_present") {
+      matchesStatus = finalStatus === "Half Day Present";
     } else if (statusFilter === "absent") {
       matchesStatus = finalStatus === "Absent";
     } else if (statusFilter === "pending") {
@@ -527,6 +542,7 @@ export default function AttendanceManager({
     },
     {
       Present: 0,
+      "Half Day Present": 0,
       Absent: 0,
       Pending: 0,
       "On Leave": 0,
@@ -1101,6 +1117,7 @@ export default function AttendanceManager({
               >
                 <option value="all">All Final Statuses</option>
                 <option value="present">Present</option>
+                <option value="half_day_present">Half Day Present</option>
                 <option value="absent">Absent</option>
                 <option value="pending">Pending</option>
                 <option value="leave">On Leave</option>
@@ -1185,13 +1202,15 @@ export default function AttendanceManager({
                 const finalBadgeClass =
                   finalStatus === "Present"
                     ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                    : finalStatus === "Pending"
-                      ? "border-orange-200 bg-orange-50 text-orange-700"
-                      : finalStatus === "On Leave"
-                        ? "border-violet-200 bg-violet-50 text-violet-700"
-                        : finalStatus === "Half Day Leave"
-                          ? "border-sky-200 bg-sky-50 text-sky-700"
-                          : "border-rose-200 bg-rose-50 text-rose-700";
+                    : finalStatus === "Half Day Present"
+                      ? "border-amber-200 bg-amber-50 text-amber-700"
+                      : finalStatus === "Pending"
+                        ? "border-orange-200 bg-orange-50 text-orange-700"
+                        : finalStatus === "On Leave"
+                          ? "border-violet-200 bg-violet-50 text-violet-700"
+                          : finalStatus === "Half Day Leave"
+                            ? "border-sky-200 bg-sky-50 text-sky-700"
+                            : "border-rose-200 bg-rose-50 text-rose-700";
 
                 return (
                   <tr
@@ -1289,6 +1308,10 @@ export default function AttendanceManager({
                         <span className="inline-flex whitespace-nowrap rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 text-[9px] font-bold uppercase text-sky-700">
                           Swiped
                         </span>
+                      ) : approvedLeave ? (
+                        <span className="inline-flex whitespace-nowrap rounded-full border border-violet-200 bg-violet-50 px-2.5 py-1 text-[9px] font-bold uppercase text-violet-700">
+                          {approvedLeave.is_half_day ? "Half Day Leave" : "On Leave"}
+                        </span>
                       ) : (
                         <span className="inline-flex whitespace-nowrap rounded-full border border-rose-200 bg-rose-50 px-2.5 py-1 text-[9px] font-bold uppercase text-rose-700">
                           Unswiped
@@ -1304,6 +1327,10 @@ export default function AttendanceManager({
                           className={`inline-flex whitespace-nowrap rounded-full border px-2.5 py-1 text-[9px] font-bold uppercase ${managerBadgeClass}`}
                         >
                           {managerStatus}
+                        </span>
+                      ) : approvedLeave ? (
+                        <span className="inline-flex whitespace-nowrap rounded-full border border-violet-200 bg-violet-50 px-2.5 py-1 text-[9px] font-bold uppercase text-violet-700">
+                          {approvedLeave.is_half_day ? "Half Day Leave" : "On Leave"}
                         </span>
                       ) : (
                         <span className="inline-flex whitespace-nowrap bg-transparent px-0 py-1 text-xs font-bold text-black">
