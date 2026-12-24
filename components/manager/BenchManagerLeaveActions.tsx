@@ -18,6 +18,8 @@ export default function ManagerLeaveActions({ leaveId }: Props) {
 
   const [loading, setLoading] = useState<ActionStatus | null>(null);
   const [error, setError] = useState("");
+  const [showRejectModal, setShowRejectModal] = useState(false);
+  const [rejectReason, setRejectReason] = useState("");
 
   async function handleAction(
     status: ActionStatus,
@@ -116,12 +118,6 @@ export default function ManagerLeaveActions({ leaveId }: Props) {
       // 7. SUCCESS
       // =========================================
 
-      await showAppAlert(
-        data.message ||
-          `Leave request ${status} successfully.`,
-        "Leave request updated"
-      );
-
       router.refresh();
     } catch (err) {
       console.error("Manager leave action error:", err);
@@ -161,22 +157,15 @@ export default function ManagerLeaveActions({ leaveId }: Props) {
 
   async function rejectLeave() {
     if (loading !== null) return;
+    setRejectReason("");
+    setShowRejectModal(true);
+  }
 
-    const reason = await showAppPrompt(
-      "Enter the reason for rejecting this leave request:",
-      {
-        title: "Reject leave request",
-        placeholder: "Reason for rejection",
-        required: true,
-        confirmLabel: "Reject",
-      }
-    );
-
-    if (!reason || !reason.trim()) {
-      return;
-    }
-
-    void handleAction("rejected", reason.trim());
+  async function confirmRejectLeave(e: React.FormEvent) {
+    e.preventDefault();
+    if (!rejectReason.trim() || loading !== null) return;
+    setShowRejectModal(false);
+    await handleAction("rejected", rejectReason.trim());
   }
 
   // =========================================
@@ -213,6 +202,47 @@ export default function ManagerLeaveActions({ leaveId }: Props) {
         <p className="max-w-xs text-right text-xs text-red-600">
           {error}
         </p>
+      )}
+
+      {showRejectModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <form
+            onSubmit={confirmRejectLeave}
+            className="w-full max-w-md space-y-4 rounded-2xl bg-white p-5 text-left shadow-xl"
+          >
+            <h3 className="text-base font-semibold text-slate-900">
+              Reject Leave Request
+            </h3>
+            <p className="text-xs text-slate-500">
+              Please enter the reason for rejecting this leave request.
+            </p>
+            <textarea
+              required
+              rows={3}
+              autoFocus
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              placeholder="Enter rejection reason..."
+              className="w-full rounded-xl border border-slate-200 p-2.5 text-sm outline-none focus:border-rose-400"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowRejectModal(false)}
+                className="rounded-lg border border-slate-200 px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={!rejectReason.trim()}
+                className="rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                Confirm Reject
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

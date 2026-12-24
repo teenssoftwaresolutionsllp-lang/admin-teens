@@ -1,4 +1,3 @@
-
 "use client";
 
 import Image from "next/image";
@@ -10,8 +9,12 @@ import { showAppAlert } from "@/lib/app-dialog";
 
 import {
   Award,
+  BadgeCheck,
   Banknote,
+  Briefcase,
   CalendarCheck,
+  ClipboardList,
+  Plane,
   CalendarClock,
   CalendarDays,
   CalendarHeart,
@@ -28,7 +31,6 @@ import {
   ListTodo,
   LogOut,
   LayoutGrid,
-  MessageCircle,
   PanelLeftClose,
   PanelLeftOpen,
   ShieldCheck,
@@ -84,6 +86,25 @@ export default function Sidebar({
   const searchParams = useSearchParams();
 
   const [isCollapsed, setIsCollapsed] = useState(false);
+  const [isBenchEmployee, setIsBenchEmployee] = useState(false);
+
+  useEffect(() => {
+    if (role !== "employee" || isBenchManager || isReportingManager || isManager) {
+      return;
+    }
+    let active = true;
+    fetch("/api/employees/bench-tasks")
+      .then((res) => res.json())
+      .then((json) => {
+        if (active && json.success) {
+          setIsBenchEmployee(json.isBenchEmployee !== false);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [role, isBenchManager, isReportingManager, isManager]);
 
   const [openMenus, setOpenMenus] = useState<string[]>([
     "Employees",
@@ -384,6 +405,16 @@ export default function Sidebar({
       icon: CalendarClock,
       roles: ["employee"],
     },
+    ...(isBenchEmployee && role === "employee" && !isBenchManager && !isReportingManager && !isManager
+      ? [
+          {
+            name: "My Tasks",
+            href: "/portal/tasks",
+            icon: ListTodo,
+            roles: ["employee"] as ("employee" | "hr" | "ceo")[],
+          },
+        ]
+      : []),
 
     ...(isTeamReportDesignation(designation)
       ? [
@@ -508,66 +539,17 @@ export default function Sidebar({
   // ==========================================
 
   const benchManagerNavItems: SidebarNavItem[] = [
-    {
-      name: "Home",
-      href: "/bench-workspace",
-      icon: LayoutDashboard,
-      roles: ["employee"],
-    },
-    {
-      name: "Projects",
-      href: "/bench-workspace/projects",
-      icon: FolderKanban,
-      roles: ["employee"],
-    },
-    {
-      name: "My Tasks",
-      href: "/bench-workspace/tasks",
-      icon: ListTodo,
-      roles: ["employee"],
-    },
-    {
-      name: "Kanban Desk",
-      href: "/bench-workspace/kanban",
-      icon: LayoutGrid,
-      roles: ["employee"],
-    },
-    {
-      name: "Message",
-      href: "/bench-workspace/messages",
-      icon: MessageCircle,
-      roles: ["employee"],
-    },
-    {
-      name: "Calendar",
-      href: "/bench-workspace/calendar",
-      icon: CalendarDays,
-      roles: ["employee"],
-    },
-    {
-      name: "Attendance & Timesheet",
-      href: "/bench-workspace/attendance-timesheet",
-      icon: GitCompareArrows,
-      roles: ["employee"],
-    },
-    {
-      name: "Bench Employees",
-      href: "/bench-workspace/team",
-      icon: Users,
-      roles: ["employee"],
-    },
-    {
-      name: "Account Settings",
-      href: "/bench-workspace/settings",
-      icon: Settings,
-      roles: ["employee"],
-    },
-    {
-      name: "Switch Workspace",
-      href: "/workspace",
-      icon: ArrowLeft,
-      roles: ["employee"],
-    },
+    { name: "Dashboard", href: "/bench-workspace", icon: LayoutDashboard, roles: ["employee"] },
+    { name: "Bench Employees", href: "/bench-workspace/employees", icon: Users, roles: ["employee"] },
+    { name: "Employee Bench Duration", href: "/bench-workspace/bench-aging", icon: Clock, roles: ["employee"] },
+    { name: "Attendance & Timesheet", href: "/bench-workspace/attendance-timesheet", icon: GitCompareArrows, roles: ["employee"] },
+    { name: "Technical Tasks", href: "/bench-workspace/tasks", icon: ListTodo, roles: ["employee"] },
+    { name: "Skills & Readiness", href: "/bench-workspace/skills-readiness", icon: BadgeCheck, roles: ["employee"] },
+    { name: "Resource Requests", href: "/bench-workspace/resource-requests", icon: FolderKanban, roles: ["employee"] },
+    { name: "Allocations", href: "/bench-workspace/allocations", icon: Briefcase, roles: ["employee"] },
+    { name: "Leave & WFH", href: "/bench-workspace/leaves", icon: Plane, roles: ["employee"] },
+    { name: "Performance Reviews", href: "/bench-workspace/reviews", icon: ClipboardList, roles: ["employee"] },
+    { name: "Switch Workspace", href: "/workspace", icon: ArrowLeft, roles: ["employee"] },
   ];
 
   // ==========================================

@@ -42,6 +42,7 @@ interface TimesheetViewProps {
 }
 
 interface TimesheetApiResponse {
+  benchTasks?: Array<{ id: string; title: string; task_type?: string }>;
   success?: boolean;
   message?: string;
   error?: string;
@@ -241,6 +242,7 @@ export default function TimesheetView({
   );
 
   const [entries, setEntries] = useState<TimesheetEntry[]>([]);
+  const [benchTasks, setBenchTasks] = useState<Array<{ id: string; title: string; task_type?: string }>>([]);
   const [comments, setComments] = useState<Record<string, string>>({});
   const [submittedDates, setSubmittedDates] = useState<string[]>([]);
 
@@ -255,6 +257,7 @@ export default function TimesheetView({
     useState("all");
 
   const [isAddingEntry, setIsAddingEntry] = useState(false);
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [newTask, setNewTask] = useState("");
   const [newProjectName, setNewProjectName] = useState(
     projects[0]?.name || ""
@@ -336,6 +339,13 @@ export default function TimesheetView({
         }
 
         if (cancelled) return;
+
+        if (Array.isArray(result.benchTasks)) {
+          setBenchTasks(result.benchTasks);
+          if (!newProjectName && result.benchTasks.length > 0) {
+            setNewProjectName(result.benchTasks[0].title);
+          }
+        }
 
         const databaseStatus = result.timesheet?.status;
         const savedData = result.timesheet?.timesheet_data;
@@ -502,8 +512,12 @@ export default function TimesheetView({
       ).values()
     );
 
-    return [...projects, ...uniqueCustomProjects];
-  }, [entries, projects]);
+    return [
+      ...projects,
+      ...benchTasks.map((t) => ({ id: `task:${t.id}`, name: t.title })),
+      ...uniqueCustomProjects,
+    ];
+  }, [entries, projects, benchTasks]);
 
   const filteredEntries = useMemo(() => {
     return entries.filter((entry) => {
@@ -1802,27 +1816,77 @@ export default function TimesheetView({
                   Project
                 </span>
 
-                <input
-                  list="timesheet-project-suggestions"
-                  value={newProjectName}
-                  onChange={(event) =>
-                    setNewProjectName(event.target.value)
-                  }
-                  maxLength={100}
-                  required
-                  placeholder="Select or type a project name..."
-                  autoComplete="off"
-                  className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-700 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
-                />
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setProjectMenuOpen((prev) => !prev)}
+                    className="flex h-11 w-full items-center justify-between rounded-xl border border-slate-300 bg-white px-3.5 text-left text-sm font-medium text-slate-700 shadow-sm transition hover:border-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                  >
+                    <span className={newProjectName ? "text-slate-800" : "text-slate-400"}>
+                      {newProjectName || "Select a project or task..."}
+                    </span>
+                    <svg
+                      className={`h-4 w-4 text-slate-400 transition-transform ${
+                        projectMenuOpen ? "rotate-180" : ""
+                      }`}
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                      strokeWidth={2}
+                    >
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+                    </svg>
+                  </button>
 
-                <datalist id="timesheet-project-suggestions">
-                  {projects.map((project) => (
-                    <option
-                      key={project.id}
-                      value={project.name}
-                    />
-                  ))}
-                </datalist>
+                  {projectMenuOpen && (
+                    <div className="absolute left-0 right-0 z-50 mt-1.5 max-h-48 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-lg">
+                      {projects.length === 0 && benchTasks.length === 0 ? (
+                        <div className="px-3 py-2 text-xs text-slate-400">
+                          No projects or tasks assigned
+                        </div>
+                      ) : (
+                        <>
+                          {projects.map((project) => (
+                            <button
+                              key={project.id}
+                              type="button"
+                              onClick={() => {
+                                setNewProjectName(project.name);
+                                if (!newTask) setNewTask(project.name);
+                                setProjectMenuOpen(false);
+                              }}
+                              className={`flex w-full items-center rounded-lg px-3 py-2 text-left text-sm transition ${
+                                newProjectName === project.name
+                                  ? "bg-indigo-50 font-semibold text-indigo-700"
+                                  : "text-slate-700 hover:bg-slate-50"
+                              }`}
+                            >
+                              {project.name}
+                            </button>
+                          ))}
+                          {benchTasks.map((task) => (
+                            <button
+                              key={`task-${task.id}`}
+                              type="button"
+                              onClick={() => {
+                                setNewProjectName(task.title);
+                                if (!newTask) setNewTask(task.title);
+                                setProjectMenuOpen(false);
+                              }}
+                              className={`flex w-full items-center rounded-lg px-3 py-2 text-left text-sm transition ${
+                                newProjectName === task.title
+                                  ? "bg-indigo-50 font-semibold text-indigo-700"
+                                  : "text-slate-700 hover:bg-slate-50"
+                              }`}
+                            >
+                              {task.title}
+                            </button>
+                          ))}
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
 
                 <p className="mt-1.5 text-xs text-slate-500">
                   Select an existing project or type a new project name.

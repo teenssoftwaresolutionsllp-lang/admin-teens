@@ -235,7 +235,7 @@ export async function PATCH(
         status: newStatus,
       })
       .eq("id", id)
-      .eq("status", "pending_manager")
+      .in("status", ["pending", "pending_manager"])
       .select("*")
       .maybeSingle();
 

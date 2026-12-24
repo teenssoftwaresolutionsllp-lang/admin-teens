@@ -228,11 +228,53 @@ export async function GET(request: Request) {
         ? await DataStore.getLeaveBalances(requestedEmployeeId)
         : [];
 
+    const adminClient = await createAdminClient();
+    const { data: allEmps } = await adminClient
+      .from("employees")
+      .select("id, user_id, first_name, last_name, reporting_manager_id, is_bench_manager");
+
+    const empById = new Map((allEmps || []).map((e) => [e.id, e]));
+    const empByUserId = new Map(
+      (allEmps || []).filter((e) => e.user_id).map((e) => [e.user_id, e])
+    );
+    const benchMgr = (allEmps || []).find((e) => e.is_bench_manager === true);
+
+    const { data: activeAllocs } = await adminClient
+      .from("allocation_history")
+      .select("employee_id, project_name")
+      .eq("status", "Active");
+    const projectByEmp = new Map(
+      (activeAllocs || []).map((a) => [a.employee_id, a.project_name])
+    );
+
+    const enrichedRequests = requests.map((r: any) => {
+      const reviewer = r.manager_reviewed_by
+        ? empByUserId.get(r.manager_reviewed_by) ||
+          empById.get(r.manager_reviewed_by)
+        : null;
+      const emp = empById.get(r.employee_id);
+      const fallbackMgr = emp?.reporting_manager_id
+        ? empById.get(emp.reporting_manager_id)
+        : benchMgr;
+      const mgr = reviewer || fallbackMgr;
+      const managerName = mgr
+        ? `${mgr.first_name ?? ""} ${mgr.last_name ?? ""}`.trim()
+        : "—";
+      const managerType = mgr?.is_bench_manager ? "Bench Manager" : "Reporting Manager";
+
+      return {
+        ...r,
+        manager_name: managerName,
+        manager_type: mgr ? managerType : null,
+        project_name: projectByEmp.get(r.employee_id) || "Bench",
+      };
+    });
+
     return NextResponse.json(
       {
         success: true,
-        requests,
-        leaveRequests: requests,
+        requests: enrichedRequests,
+        leaveRequests: enrichedRequests,
         leaveTypes,
         leaveBalances,
       },
@@ -663,14 +705,24 @@ export async function POST(request: Request) {
       );
     }
 
-    const reportingManagerId =
-      employeeManagerData?.reporting_manager_id;
+    let reportingManagerId = employeeManagerData?.reporting_manager_id;
+
+    if (!reportingManagerId) {
+      const { data: benchMgr } = await admin
+        .from("employees")
+        .select("id")
+        .eq("is_bench_manager", true)
+        .limit(1)
+        .maybeSingle();
+
+      reportingManagerId = benchMgr?.id ?? null;
+    }
 
     if (!reportingManagerId) {
       return NextResponse.json(
         {
           error:
-            "No reporting manager is assigned to this employee. Please contact HR before applying for leave.",
+            "No reporting manager or bench manager is assigned. Please contact HR before applying for leave.",
         },
         { status: 400 }
       );
@@ -789,19 +841,51 @@ export async function POST(request: Request) {
         `${employee.first_name || ""} ${employee.last_name || ""}`.trim() +
         ` has submitted a ${leaveType.name} leave request from ${startDate} to ${endDate}.`;
 
-      const { error: notificationInsertError } =
-        await admin
-          .from("notifications")
-          .insert({
-            recipient_user_id: manager.user_id,
-            title: "New Leave Request",
-            message: notificationMessage,
-            type: "manager_leave",
-            is_read: false,
-          });
+      if (!employeeManagerData?.reporting_manager_id) {
+        const { data: benchMgrs } = await admin
+          .from("employees")
+          .select("user_id")
+          .eq("is_bench_manager", true);
 
-      if (notificationInsertError) {
-        throw new Error(notificationInsertError.message);
+        const targetUserIds = Array.from(
+          new Set(
+            (benchMgrs || [])
+              .map((m) => m.user_id)
+              .filter((uid): uid is string => Boolean(uid))
+          )
+        );
+
+        if (targetUserIds.length > 0) {
+          const { error: notificationInsertError } = await admin
+            .from("notifications")
+            .insert(
+              targetUserIds.map((uid) => ({
+                recipient_user_id: uid,
+                title: "New Leave Request",
+                message: notificationMessage,
+                type: "manager_leave",
+                is_read: false,
+              }))
+            );
+          if (notificationInsertError) {
+            throw new Error(notificationInsertError.message);
+          }
+        }
+      } else {
+        const { error: notificationInsertError } =
+          await admin
+            .from("notifications")
+            .insert({
+              recipient_user_id: manager.user_id,
+              title: "New Leave Request",
+              message: notificationMessage,
+              type: "manager_leave",
+              is_read: false,
+            });
+
+        if (notificationInsertError) {
+          throw new Error(notificationInsertError.message);
+        }
       }
 
       console.log(
@@ -824,6 +908,9 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         success: true,
+        message: employeeManagerData?.reporting_manager_id
+          ? "Leave application successfully submitted to Reporting Manager for approval."
+          : "Leave application successfully submitted to Bench Manager for approval.",
         leaveRequest: {
           ...leaveReq,
           ...(supportingFile && uploadedPath
