@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { showAppAlert, showAppConfirm, showAppPrompt } from "@/lib/app-dialog";
+import { showAppConfirm } from "@/lib/app-dialog";
 
 type Props = {
   leaveId: string | null | undefined;

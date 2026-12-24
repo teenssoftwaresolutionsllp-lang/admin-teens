@@ -143,7 +143,8 @@ function getFinalAttendanceStatus(
   systemStatus: string,
   managerStatus: string | null | undefined,
   hasApprovedLeave: boolean,
-  isRegularizedPresent: boolean
+  isRegularizedPresent: boolean,
+  hasClockInAndOut = false
 ):
   | "Leave"
   | "Regularized Present"
@@ -151,13 +152,18 @@ function getFinalAttendanceStatus(
   | "Half Day"
   | "Absent"
   | "Pending" {
-  if (hasApprovedLeave) return "Leave";
+  const manager = managerStatus?.trim().toLowerCase();
+
+  if (hasApprovedLeave) {
+    if (hasClockInAndOut && manager === "present") {
+      return "Present";
+    }
+    return "Leave";
+  }
 
   if (isRegularizedPresent) {
     return "Regularized Present";
   }
-
-  const manager = managerStatus?.trim().toLowerCase();
 
   if (!manager || manager === "pending") {
     return "Pending";
@@ -822,11 +828,17 @@ export async function getPendingFinalAttendanceForPayroll({
         log?.status ?? "absent"
       ).toLowerCase();
 
+      const hasClockInAndOut = Boolean(
+        (log as { check_in_time?: string | null } | undefined)?.check_in_time &&
+          (log as { check_out_time?: string | null } | undefined)?.check_out_time
+      );
+
       const finalStatus = getFinalAttendanceStatus(
         systemStatus,
         manager?.status,
         hasApprovedLeave,
-        isRegularizedPresent
+        isRegularizedPresent,
+        hasClockInAndOut
       );
 
       if (finalStatus === "Pending") {

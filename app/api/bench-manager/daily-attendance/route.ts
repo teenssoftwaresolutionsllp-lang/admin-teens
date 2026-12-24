@@ -843,6 +843,26 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Idempotently restore leave credits for employees marked Present who have
+    // complete clock-in/clock-out logs on this report date.
+    const presentEmployees = Array.isArray(savedReport.employee_details)
+      ? savedReport.employee_details.filter(
+          (d: { employee_id?: string; status?: string }) =>
+            d.employee_id && d.status?.trim().toLowerCase() === "present"
+        )
+      : [];
+
+    if (presentEmployees.length > 0 && savedReport.report_date) {
+      await Promise.all(
+        presentEmployees.map((d: { employee_id: string }) =>
+          admin.rpc("restore_leave_for_verified_attendance", {
+            p_employee_id: d.employee_id,
+            p_attendance_date: savedReport.report_date,
+          })
+        )
+      );
+    }
+
     // --------------------------------------------------
     // RESTORE LEAVE FOR EMPLOYEES MARKED PRESENT
     // --------------------------------------------------
