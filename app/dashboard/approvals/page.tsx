@@ -330,10 +330,72 @@ export default async function ApprovalsPage({
   })) as WfhRequest[];
 
 
+  const { data: allEmpsForLeaves } = await admin
+    .from("employees")
+    .select("*");
+
+  const empById = new Map((allEmpsForLeaves || []).map((e) => [e.id, e]));
+  const empByUserId = new Map(
+    (allEmpsForLeaves || []).filter((e) => e.user_id).map((e) => [e.user_id, e])
+  );
+  const benchMgr = (allEmpsForLeaves || []).find((e) => e.is_bench_manager === true);
+
+  const { data: activeAllocs } = await admin
+    .from("allocation_history")
+    .select("employee_id, project_name")
+    .eq("status", "Active");
+  const projectByEmp = new Map(
+    (activeAllocs || []).map((a) => [a.employee_id, a.project_name])
+  );
+
+  const { data: projectMembers } = await admin
+    .from("project_members")
+    .select("employee_id, projects(name)");
+  for (const pm of projectMembers || []) {
+    const proj = Array.isArray(pm.projects) ? pm.projects[0] : pm.projects;
+    if (pm.employee_id && proj?.name && !projectByEmp.has(pm.employee_id)) {
+      projectByEmp.set(pm.employee_id, proj.name);
+    }
+  }
+
+  const { data: allProjects } = await admin
+    .from("projects")
+    .select("id, name");
+  const projectNameById = new Map(
+    (allProjects || []).map((p) => [p.id, p.name])
+  );
+  for (const emp of allEmpsForLeaves || []) {
+    if (emp.project_id && projectNameById.has(emp.project_id) && !projectByEmp.has(emp.id)) {
+      projectByEmp.set(emp.id, projectNameById.get(emp.project_id)!);
+    }
+  }
+
+  const enrichedLeaveRequests = leaveRequests.map((r: any) => {
+    const reviewer = r.manager_reviewed_by
+      ? empByUserId.get(r.manager_reviewed_by) || empById.get(r.manager_reviewed_by)
+      : null;
+    const emp = empById.get(r.employee_id);
+    const fallbackMgr = emp?.reporting_manager_id
+      ? empById.get(emp.reporting_manager_id)
+      : benchMgr;
+    const mgr = reviewer || fallbackMgr;
+    const managerName = mgr
+      ? `${mgr.first_name ?? ""} ${mgr.last_name ?? ""}`.trim()
+      : "—";
+    const managerType = mgr?.is_bench_manager ? "Bench Manager" : "Reporting Manager";
+
+    return {
+      ...r,
+      manager_name: managerName,
+      manager_type: mgr ? managerType : null,
+      project_name: projectByEmp.get(r.employee_id) || "Bench",
+    };
+  });
+
   return (
     <ApprovalsHub
       initialProfileRequests={profileRequests}
-      initialLeaveRequests={leaveRequests}
+      initialLeaveRequests={enrichedLeaveRequests}
       initialRegularizations={regularizations}
       initialAttendanceTickets={initialAttendanceTickets}
       initialResignationRequests={initialResignationRequests}

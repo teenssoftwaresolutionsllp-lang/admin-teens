@@ -69,6 +69,7 @@ interface ApprovalsHubProps {
   selectedLeaveId: string | null;
   initialLeaveStatus: string;
 }
+
 type Feedback = {
   msg: string;
   type: "success" | "error";
@@ -81,7 +82,6 @@ type DepartmentRecord = {
     department_name?: string | null;
   } | null;
 };
-
 
 function getIndiaDate(): string {
   return new Intl.DateTimeFormat("en-CA", {
@@ -2149,6 +2149,8 @@ export default function ApprovalsHub({
                     <tr>
                       <th className="px-4 py-3.5.5">Employee</th>
                       <th className="px-4 py-3.5.5">Department</th>
+                      <th className="px-4 py-3.5.5">Project</th>
+                      <th className="px-4 py-3.5.5">Reporting / Bench Manager</th>
                       <th className="px-4 py-3.5.5">Leave Type</th>
                       <th className="px-4 py-3.5.5">Duration</th>
                       <th className="px-4 py-3.5.5">Dates</th>
@@ -2208,6 +2210,21 @@ export default function ApprovalsHub({
                             </div>
                           </td>
                           <td className="px-4 py-3.5.5">{getDepartmentKey(leave)}</td>
+                          <td className="px-4 py-3.5.5">
+                            <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                              {(leave as unknown as Record<string, string | null | undefined>).project_name || "Bench"}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3.5.5">
+                            <div className="font-medium text-slate-800">
+                              {(leave as unknown as Record<string, string | null | undefined>).manager_name || "—"}
+                            </div>
+                            {(leave as unknown as Record<string, string | null | undefined>).manager_type && (
+                              <div className="text-[10px] text-slate-400">
+                                {(leave as unknown as Record<string, string | null | undefined>).manager_type}
+                              </div>
+                            )}
+                          </td>
                           <td className="px-4 py-3.5.5">
                             <span className="rounded-md bg-indigo-50 px-2.5 py-0.5 font-semibold text-indigo-700">
                               {leave.leave_type?.name || "Casual Leave"}

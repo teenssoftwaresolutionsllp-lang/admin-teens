@@ -3,6 +3,7 @@ import {
   createClient,
   createAdminClient,
 } from "@/lib/supabase-server";
+import { getBenchEffectiveDates } from "@/lib/bench-manager";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -241,6 +242,15 @@ export async function POST(request: NextRequest) {
 
     if (hrError) {
       console.error("HR users lookup error:", hrError);
+    }
+
+    const benchStartMap = await getBenchEffectiveDates(admin, [employee.id]);
+    const benchStart = benchStartMap.get(employee.id);
+    if (benchStart && attendanceDate < benchStart) {
+      return jsonError(
+        `Cannot raise a regularization ticket for ${attendanceDate} because the employee joined the Bench on ${benchStart}.`,
+        403
+      );
     }
 
     // Prevent duplicate active tickets.

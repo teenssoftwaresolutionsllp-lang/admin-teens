@@ -290,11 +290,24 @@ export async function POST(request: Request) {
 
     // 7. Verify reporting manager assignment.
 
-    if (!employee.reporting_manager_id) {
+    let targetManagerId = employee.reporting_manager_id;
+
+    if (!targetManagerId) {
+      const { data: benchMgr } = await admin
+        .from("employees")
+        .select("id")
+        .eq("is_bench_manager", true)
+        .limit(1)
+        .maybeSingle();
+
+      targetManagerId = benchMgr?.id ?? null;
+    }
+
+    if (!targetManagerId) {
       return NextResponse.json(
         {
           error:
-            "No reporting manager is assigned to your account. Please contact HR.",
+            "No reporting manager or bench manager is assigned to your account. Please contact HR.",
         },
         { status: 400 }
       );
@@ -303,7 +316,7 @@ export async function POST(request: Request) {
     const { data: manager, error: managerError } = await admin
       .from("employees")
       .select("id, user_id, first_name, last_name")
-      .eq("id", employee.reporting_manager_id)
+      .eq("id", targetManagerId)
       .maybeSingle();
 
     if (managerError) {
@@ -376,9 +389,36 @@ export async function POST(request: Request) {
 
     // 10. Notify assigned reporting manager.
 
-    const { error: notificationError } = await admin
-      .from("notifications")
-      .insert({
+    let notificationError = null;
+    if (!employee.reporting_manager_id) {
+      const { data: benchMgrs } = await admin
+        .from("employees")
+        .select("user_id")
+        .eq("is_bench_manager", true);
+
+      const targetUserIds = Array.from(
+        new Set(
+          (benchMgrs || [])
+            .map((m) => m.user_id)
+            .filter((uid): uid is string => Boolean(uid))
+        )
+      );
+
+      if (targetUserIds.length > 0) {
+        const { error } = await admin.from("notifications").insert(
+          targetUserIds.map((uid) => ({
+            recipient_user_id: uid,
+            employee_id: employee.id,
+            title: "New WFH Request - Manager Review",
+            message: `${employeeName} has submitted a Work From Home request for ${requestDate}. Please review it.`,
+            type: "manager_wfh",
+            is_read: false,
+          }))
+        );
+        notificationError = error;
+      }
+    } else {
+      const { error } = await admin.from("notifications").insert({
         recipient_user_id: manager.user_id,
         employee_id: employee.id,
         title: "New WFH Request - Manager Review",
@@ -386,6 +426,8 @@ export async function POST(request: Request) {
         type: "manager_wfh",
         is_read: false,
       });
+      notificationError = error;
+    }
 
     if (notificationError) {
       console.error("WFH manager notification failed:", {

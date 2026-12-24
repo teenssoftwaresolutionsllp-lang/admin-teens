@@ -79,7 +79,7 @@ async function isReportingManager(
 
   const { data, error } = await admin
     .from("employees")
-    .select("is_reporting_manager")
+    .select("is_reporting_manager, is_bench_manager")
     .eq("id", employeeId)
     .maybeSingle();
 
@@ -87,7 +87,7 @@ async function isReportingManager(
     throw new Error(error.message);
   }
 
-  return data?.is_reporting_manager === true;
+  return data?.is_reporting_manager === true || data?.is_bench_manager === true;
 }
 
 // GET: Fetch notifications for the logged-in user.
