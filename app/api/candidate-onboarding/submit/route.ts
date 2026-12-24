@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
-import { createAdminClient } from "@/lib/supabase-server";
+import { getCandidatePool } from "@/lib/candidate-db";
 import {
   decryptOnboardingSensitiveFields,
 } from "@/lib/onboarding-encryption";
@@ -768,75 +768,44 @@ export async function POST() {
       );
     }
 
-    const admin = await createAdminClient();
+
+    const candidatePool = getCandidatePool();
     const now = new Date().toISOString();
 
-    // 1. Revalidate the exact token associated with this session.
-    const { data: token, error: tokenError } = await admin
-      .from("joining_onboarding_tokens")
-      .select("id, candidate_id, submission_id, expires_at")
-      .eq("id", session.tokenId)
-      .eq("candidate_id", session.candidateId)
-      .is("used_at", null)
-      .is("revoked_at", null)
-      .gt("expires_at", now)
-      .maybeSingle();
-
-    if (tokenError) {
-      console.error(
-        "[Candidate Onboarding Submit] Token lookup failed:",
-        tokenError
-      );
-
-      return response(
-        false,
-        "Unable to verify your onboarding link. Please try again.",
-        500
-      );
-    }
+    // 1. Revalidate the exact signed onboarding token.
+    const tokenResult = await candidatePool.query(
+      `SELECT id, candidate_id, submission_id, expires_at
+       FROM public.joining_onboarding_tokens
+       WHERE id = $1::uuid
+         AND candidate_id = $2::uuid
+         AND used_at IS NULL
+         AND revoked_at IS NULL
+         AND expires_at > $3::timestamptz
+       LIMIT 1`,
+      [session.tokenId, session.candidateId, now]
+    );
+    const token = tokenResult.rows[0];
 
     if (
       !token ||
-      token.expires_at !== session.expiresAt ||
+      new Date(token.expires_at).getTime() !== new Date(session.expiresAt).getTime() ||
       token.submission_id !== session.submissionId
     ) {
-      return response(
-        false,
-        "Your onboarding link is invalid or expired. Please contact HR.",
-        401
-      );
+      return response(false, "Your onboarding link is invalid or expired. Please contact HR.", 401);
     }
 
-    // 2. Revalidate candidate eligibility and current submission.
-    const { data: candidate, error: candidateError } = await admin
-      .from("joining_candidates")
-      .select(`
-        id,
-        status,
-        onboarding_verification_reopened_at,
-        experience_level,
-        total_experience_years,
-        total_experience_months,
-        onboarding_status,
-        onboarding_submission_id,
-        conversion_status,
-        employee_record_id
-      `)
-      .eq("id", session.candidateId)
-      .maybeSingle();
-
-    if (candidateError) {
-      console.error(
-        "[Candidate Onboarding Submit] Candidate lookup failed:",
-        candidateError
-      );
-
-      return response(
-        false,
-        "Unable to load your onboarding details.",
-        500
-      );
-    }
+    // 2. Revalidate candidate eligibility.
+    const candidateResult = await candidatePool.query(
+      `SELECT id, status, onboarding_verification_reopened_at,
+              experience_level, total_experience_years,
+              total_experience_months, onboarding_status,
+              onboarding_submission_id, conversion_status, employee_record_id
+       FROM public.joining_candidates
+       WHERE id = $1::uuid
+       LIMIT 1`,
+      [session.candidateId]
+    );
+    const candidate = candidateResult.rows[0];
 
     const isReopenedVerification =
       candidate?.status === "joining_letter_sent" &&
@@ -844,53 +813,28 @@ export async function POST() {
 
     if (
       !candidate ||
-      !(
-        candidate.status === "offer_accepted" ||
-        isReopenedVerification
-      ) ||
-      !["in_progress", "correction_required"].includes(
-        candidate.onboarding_status
-      ) ||
+      !(candidate.status === "offer_accepted" || isReopenedVerification) ||
+      !["in_progress", "correction_required"].includes(candidate.onboarding_status) ||
       candidate.onboarding_submission_id !== session.submissionId ||
       candidate.conversion_status === "processing" ||
       candidate.conversion_status === "completed" ||
       candidate.employee_record_id
     ) {
-      return response(
-        false,
-        "This onboarding submission is no longer available.",
-        409
-      );
+      return response(false, "This onboarding submission is no longer available.", 409);
     }
 
-    // 3. Load only the exact current draft.
-    const { data: submission, error: submissionError } =
-      await admin
-        .from("joining_onboarding_submissions")
-        .select("id, candidate_id, version, status, submission_data")
-        .eq("id", session.submissionId)
-        .eq("candidate_id", session.candidateId)
-        .maybeSingle();
-
-    if (submissionError) {
-      console.error(
-        "[Candidate Onboarding Submit] Submission lookup failed:",
-        submissionError
-      );
-
-      return response(
-        false,
-        "Unable to load your saved onboarding form.",
-        500
-      );
-    }
+    // 3. Load the exact current draft.
+    const submissionResult = await candidatePool.query(
+      `SELECT id, candidate_id, version, status, submission_data
+       FROM public.joining_onboarding_submissions
+       WHERE id = $1::uuid AND candidate_id = $2::uuid
+       LIMIT 1`,
+      [session.submissionId, session.candidateId]
+    );
+    const submission = submissionResult.rows[0];
 
     if (!submission || submission.status !== "draft") {
-      return response(
-        false,
-        "This onboarding submission is no longer editable.",
-        409
-      );
+      return response(false, "This onboarding submission is no longer editable.", 409);
     }
 
     // 4. Decrypt saved data before validating it.
@@ -1032,16 +976,28 @@ export async function POST() {
 
     // 8. The database RPC validates general documents, all four
     // mandatory employment documents per employer, and latest-employer payslips.
-    const { data: result, error: submitError } = await admin.rpc(
-      "submit_candidate_onboarding",
-      {
-        p_candidate_id: candidate.id,
-        p_submission_id: submission.id,
-        p_token_id: session.tokenId,
-        p_required_document_types: requiredDocuments,
-        p_employment_record_ids: employmentRecordIds,
-      }
-    );
+    let result: any = null;
+    let submitError: { message: string } | null = null;
+
+    try {
+      const submitResult = await candidatePool.query(
+        `SELECT public.submit_candidate_onboarding(
+           $1::uuid, $2::uuid, $3::uuid, $4::text[], $5::uuid[]
+         ) AS result`,
+        [
+          candidate.id,
+          submission.id,
+          session.tokenId,
+          requiredDocuments,
+          employmentRecordIds,
+        ]
+      );
+      result = submitResult.rows[0]?.result ?? null;
+    } catch (error) {
+      submitError = {
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
 
     if (submitError) {
       const message = submitError.message ?? "";

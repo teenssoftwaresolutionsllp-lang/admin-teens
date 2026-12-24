@@ -21,6 +21,8 @@ interface PayrollManagerProps {
   initialPayslips: Payslip[];
   employees: Employee[];
   role: "ceo" | "hr" | "employee";
+  isPayrollHR?: boolean;
+  grantedPermissions?: string[];
 }
 
 type ActiveTab = "runner" | "components" | "slips";
@@ -189,7 +191,16 @@ export default function PayrollManager({
   initialPayslips,
   employees: initialEmployees,
   role,
+  isPayrollHR = false,
+  grantedPermissions,
 }: PayrollManagerProps) {
+  const canExecutePayroll = grantedPermissions
+    ? grantedPermissions.includes("payroll.runs:execute")
+    : role === "hr" || role === "ceo" || isPayrollHR;
+  const canAccessComponents = grantedPermissions
+    ? grantedPermissions.includes("payroll.components:view") ||
+      grantedPermissions.includes("payroll.components:configure")
+    : role === "hr" || isPayrollHR;
   const now = new Date();
   const currentMonth = now.getMonth() + 1;
   const currentYear = now.getFullYear();
@@ -1090,7 +1101,7 @@ const getAmountInWords = (amount: number) => {
             {tabs.map(tab => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
-              if (tab.id === "components" && role !== "hr") {
+              if (tab.id === "components" && !canAccessComponents) {
                 return null;
               }
               return (
@@ -1565,11 +1576,13 @@ const getAmountInWords = (amount: number) => {
                     <button
                       onClick={handleRunPayroll}
                       disabled={
+                        !canExecutePayroll ||
                         running ||
                         checkingPendingContribution ||
                         !selectedEmployee ||
                         !payrollPeriodValid
                       }
+                      title={!canExecutePayroll ? "You do not have payroll.runs:execute permission" : undefined}
                       className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-5 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {running || checkingPendingContribution ? (
@@ -1620,7 +1633,7 @@ const getAmountInWords = (amount: number) => {
           </div>
         )}
 
-        {activeTab === "components" && role === "hr" && (
+        {activeTab === "components" && canAccessComponents && (
           <div className="mt-4 rounded-2xl border border-slate-200 bg-white shadow-sm">
 
             {/* ========================================================= */}
@@ -2416,7 +2429,7 @@ const getAmountInWords = (amount: number) => {
                     amountInWords={getAmountInWords(Number(previewSlip.net_salary || 0))}
                     workingDays={Number(previewSlip.working_days || 0)}
                     paidDays={Number(previewSlip.present_days || 0)}
-                    paidLeaves={Number(previewSlip.paid_leaves || 0)}
+                    // pendingDays={Number(previewSlip.pending_days || 0)}
                     lopDays={Number(previewSlip.lop_days || 0)}
                     grossSalaryBeforeLOP={
                       Number(previewSlip.gross_salary ?? 0)

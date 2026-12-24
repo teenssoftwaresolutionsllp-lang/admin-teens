@@ -33,6 +33,7 @@ import {
   UserPlus,
   UserRound,
   Users,
+  X,
 } from "lucide-react";
 
 import type { UserRole } from "@/lib/types";
@@ -52,12 +53,18 @@ interface SidebarProps {
   avatarUrl?: string | null;
   designation?: string | null;
   isReportingManager?: boolean;
+  isBenchManager?: boolean;
+  mobileOpen?: boolean;
+  onMobileClose?: () => void;
 }
 
 export default function Sidebar({
   role,
   designation,
   isReportingManager = false,
+  isBenchManager = false,
+  mobileOpen = false,
+  onMobileClose,
 }: SidebarProps) {
   const pathname = usePathname();
   const router = useRouter();
@@ -448,12 +455,29 @@ export default function Sidebar({
     },
   ];
 
+  const benchManagerNavItems: SidebarNavItem[] = [
+    {
+      name: "Overview",
+      href: "/bench-workspace",
+      icon: LayoutDashboard,
+      roles: ["employee"],
+    },
+    {
+      name: "Attendance & Timesheet",
+      href: "/bench-workspace/attendance-timesheet",
+      icon: CalendarCheck,
+      roles: ["employee"],
+    },
+  ];
+
   const visibleItems = (
-    isReportingManager
-      ? managerNavItems
-      : role === "employee"
-        ? employeeNavItems
-        : adminNavItems
+    isBenchManager
+      ? benchManagerNavItems
+      : isReportingManager
+        ? managerNavItems
+        : role === "employee"
+          ? employeeNavItems
+          : adminNavItems
   ).filter((item) => item.roles.includes(role));
 
   // ==========================================
@@ -570,6 +594,7 @@ export default function Sidebar({
     return (
       <Link
         key={`${level}-${item.name}`}
+        onClick={onMobileClose}
         href={item.href ?? "#"}
         title={isCollapsed ? item.name : undefined}
         aria-current={isActive ? "page" : undefined}
@@ -599,11 +624,20 @@ export default function Sidebar({
   // ==========================================
 
   return (
-    <aside
-      className={`relative z-20 flex h-full w-full flex-shrink-0 flex-col bg-slate-900 text-white shadow-lg transition-[width] duration-200 md:h-screen ${
-        isCollapsed ? "md:w-[72px]" : "md:w-64"
-      }`}
-    >
+    <>
+      {mobileOpen && (
+        <button
+          type="button"
+          aria-label="Close navigation"
+          onClick={onMobileClose}
+          className="fixed inset-0 z-40 bg-black/50 md:hidden"
+        />
+      )}
+      <aside
+        className={`fixed inset-y-0 left-0 z-50 flex h-dvh w-72 flex-shrink-0 flex-col bg-slate-900 text-white shadow-lg transition-transform duration-200 md:relative md:inset-auto md:z-20 md:h-screen md:w-auto md:translate-x-0 ${
+          mobileOpen ? "translate-x-0" : "-translate-x-full md:translate-x-0"
+        } ${isCollapsed ? "md:w-[72px]" : "md:w-64"}`}
+      >
       {/* LOGO AND HEADER */}
 
       <div
@@ -622,19 +656,29 @@ export default function Sidebar({
           />
         </div>
 
-        <div className={isCollapsed ? "hidden" : ""}>
+        <div className={isCollapsed ? "hidden" : "min-w-0 flex-1"}>
           <span className="block text-sm font-semibold leading-tight sm:text-base">
             Teens Software
           </span>
 
           <span className="text-[10px] font-medium uppercase tracking-wide text-slate-400">
-            {isReportingManager
-              ? "Manager Workspace"
-              : role === "employee"
-                ? "Employee Portal"
-                : `${role?.toUpperCase() || "USER"} Workspace`}
+            {isBenchManager
+              ? "Bench Manager Workspace"
+              : isReportingManager
+                ? "Reporting Manager Workspace"
+                : role === "employee"
+                  ? "Employee Portal"
+                  : `${role?.toUpperCase() || "USER"} Workspace`}
           </span>
         </div>
+        <button
+          type="button"
+          aria-label="Close navigation"
+          onClick={onMobileClose}
+          className="ml-auto rounded-lg p-2 text-slate-300 hover:bg-slate-800 md:hidden"
+        >
+          <X className="h-5 w-5" />
+        </button>
       </div>
 
       {/* NAVIGATION MENU */}
@@ -697,6 +741,7 @@ export default function Sidebar({
           </button>
         </div>
       </div>
-    </aside>
+      </aside>
+    </>
   );
 }

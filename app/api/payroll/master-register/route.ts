@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
 import { withCognitoTransaction } from "@/lib/cognito-identity";
+import { getRdsAttendanceReadiness } from "@/lib/payroll/rds-attendance-readiness";
 import {
   calculateMasterPayrollRow,
   calculateRegisterTotals,
@@ -126,6 +127,10 @@ export async function GET(request: NextRequest) {
            e.department_id,
            d.name AS department,
            e.project_id,
+           e.retained_calendar_id,
+           e.retained_shift_start_time,
+           e.retained_shift_end_time,
+           e.shift_type,
            e.pf_eligible,
            e.esi_healthcare_eligible,
            e.pt_eligible,
@@ -167,86 +172,27 @@ export async function GET(request: NextRequest) {
         );
       }
 
-      // 3. Attendance logs.
-      const attendanceResult = await client.query(
-        `SELECT employee_id, attendance_date, status
-         FROM public.attendance_logs
-         WHERE attendance_date BETWEEN $1::date AND $2::date`,
-        [monthStart, monthEnd]
+      // 3. Resolve final attendance, pending days and employee calendars.
+      const readiness = await getRdsAttendanceReadiness(
+        client,
+        employees,
+        monthStart,
+        monthEnd
       );
 
       const safeAttendanceLogs =
-        attendanceResult.rows as RawAttendanceLog[];
-
-      // 4. Approved leave requests and their leave-type details.
-      const leaveResult = await client.query(
-        `SELECT
-           lr.id,
-           lr.employee_id,
-           lr.start_date,
-           lr.end_date,
-           lr.total_days,
-           lr.is_half_day,
-           lr.status,
-           CASE
-             WHEN lt.id IS NULL THEN NULL
-             ELSE json_build_object(
-               'id', lt.id,
-               'name', lt.name,
-               'code', lt.code,
-               'is_paid', lt.is_paid
-             )
-           END AS leave_types
-         FROM public.leave_requests lr
-         LEFT JOIN public.leave_types lt ON lt.id = lr.leave_type_id
-         WHERE lr.status = 'approved'
-           AND lr.start_date <= $1::date
-           AND lr.end_date >= $2::date`,
-        [monthEnd, monthStart]
-      );
-
+        readiness.finalAttendanceLogs as RawAttendanceLog[];
       const safeLeaveRequests =
-        leaveResult.rows as RawLeaveRequest[];
+        readiness.approvedLeaveRequests as RawLeaveRequest[];
 
-      // 5. Holidays in the selected month.
-      const holidayResult = await client.query(
-        `SELECT holiday_date, is_working_day, is_optional
-         FROM public.holidays
-         WHERE holiday_date BETWEEN $1::date AND $2::date`,
-        [monthStart, monthEnd]
-      );
-
-      const holidays = holidayResult.rows;
-
-      // Company-wide working Saturdays only (calendar_id IS NULL).
-      const workingSaturdayResult = await client.query(
-        `SELECT holiday_date
-         FROM public.holidays
-         WHERE holiday_date BETWEEN $1::date AND $2::date
-           AND is_working_day = true
-           AND calendar_id IS NULL`,
-        [monthStart, monthEnd]
-      );
-
-      const workingSaturdays = workingSaturdayResult.rows
-        .map((item: { holiday_date: string }) => {
-          const date = String(item.holiday_date).slice(0, 10);
-          return {
-            date,
-            day: Number(date.slice(8, 10)),
-          };
-        })
-        .filter((item: { date: string; day: number }) => {
-          if (!Number.isInteger(item.day)) return false;
-          return new Date(`${item.date}T00:00:00`).getDay() === 6;
-        })
-        .map((item: { day: number }) => item.day)
-        .sort((a: number, b: number) => a - b);
-
-      // 6. Calculate LOP days for each employee.
+      // 4. Calculate LOP using each employee's resolved calendar and pending dates.
       const lopDaysByEmployee = new Map<string, number>();
 
       for (const emp of employees) {
+        const options = readiness.lopOptionsByEmployee.get(emp.id);
+        const pendingDates =
+          readiness.pendingDatesByEmployee.get(emp.id) ?? [];
+
         const empLop = calculateEmployeeLopDays(
           emp.id,
           safeAttendanceLogs,
@@ -256,8 +202,10 @@ export async function GET(request: NextRequest) {
           {
             joiningDate: emp.joining_date,
             exitDate: emp.exit_date,
-            holidays,
-            workingSaturdays,
+            holidays: options?.holidays ?? [],
+            workingSaturdays: options?.workingSaturdays ?? [],
+            workingDates: options?.workingDates ?? [],
+            pendingDates,
           }
         );
 
@@ -364,7 +312,8 @@ export async function GET(request: NextRequest) {
           adjustments,
           existingSlip,
           pendingStatutory,
-          employeeDaysInPeriod
+          employeeDaysInPeriod,
+          readiness.pendingDatesByEmployee.get(emp.id)?.length ?? 0
         );
       });
 

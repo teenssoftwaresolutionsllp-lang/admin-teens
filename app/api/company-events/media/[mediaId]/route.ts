@@ -1,39 +1,43 @@
-
-import { NextResponse } from "next/server";
-import {
-  createClient,
-  createAdminClient,
-} from "@/lib/supabase-server";
+import { NextRequest, NextResponse } from "next/server";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 import { getS3Object } from "@/lib/s3";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
+export const runtime = "nodejs";
 
 type RouteContext = {
   params: Promise<{ mediaId: string }>;
 };
 
+type MediaResult = {
+  status?: number;
+  body?: unknown;
+  s3_key?: string | null;
+};
+
+function json(data: unknown, status = 200) {
+  return NextResponse.json(data, {
+    status,
+    headers: {
+      "Cache-Control": "private, no-store, max-age=0",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
 export async function GET(
-  request: Request,
+  request: NextRequest,
   context: RouteContext
 ) {
   try {
-    // 1. Authenticate the user
-    const supabase = await createClient();
+    const token = request.cookies.get("hrms_access_token")?.value;
 
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: "Unauthorized." },
-        { status: 401 }
-      );
+    if (!token || !(await verifyCognitoAccessToken(token))) {
+      return json({ error: "Unauthorized." }, 401);
     }
 
-    // 2. Validate media ID
     const { mediaId } = await context.params;
 
     if (
@@ -41,93 +45,67 @@ export async function GET(
         mediaId
       )
     ) {
-      return NextResponse.json(
-        { error: "Invalid media ID." },
-        { status: 400 }
-      );
+      return json({ error: "Invalid media ID." }, 400);
     }
 
-    const admin = await createAdminClient();
+    const result = await withCognitoTransaction(
+      token,
+      async (client) => {
+        const query = await client.query<{ result: MediaResult | null }>(
+          "SELECT public.get_company_event_media_object_data($1::uuid) AS result",
+          [mediaId.toLowerCase()]
+        );
 
-    // 3. Find the event media record
-    const { data: media, error: mediaError } = await admin
-      .from("company_event_media")
-      .select("id, event_id, s3_key")
-      .eq("id", mediaId)
-      .maybeSingle();
+        return query.rows[0]?.result;
+      }
+    );
 
-    if (mediaError) {
-      console.error("Event media lookup error:", mediaError);
-
-      return NextResponse.json(
+    if (!result) {
+      return json(
         { error: "Unable to retrieve event image." },
-        { status: 500 }
+        500
       );
     }
 
-    if (!media || !media.s3_key) {
-      return NextResponse.json(
-        { error: "Event image not found." },
-        { status: 404 }
+    if (result.status !== 200 || !result.s3_key) {
+      const status =
+        typeof result.status === "number" &&
+        result.status >= 400 &&
+        result.status <= 599
+          ? result.status
+          : 404;
+
+      return json(
+        result.body ?? { error: "Event image is not available." },
+        status
       );
     }
 
-    // 4. Verify that the associated event is visible
-    // Match the existing /api/event GET visibility rules.
-    const now = new Date().toISOString();
-
-    const { data: event, error: eventError } = await admin
-      .from("company_events")
-      .select("id")
-      .eq("id", media.event_id)
-      .eq("event_type", "event")
-      .eq("status", "published")
-      .or(`expires_at.is.null,expires_at.gt.${now}`)
-      .maybeSingle();
-
-    if (eventError) {
-      console.error("Event visibility lookup error:", eventError);
-
-      return NextResponse.json(
-        { error: "Unable to verify event visibility." },
-        { status: 500 }
-      );
-    }
-
-    if (!event) {
-      return NextResponse.json(
-        { error: "Event image is not available." },
-        { status: 404 }
-      );
-    }
-
-    // 5. Retrieve the image from private S3
-    const s3Object = await getS3Object(media.s3_key);
+    const s3Object = await getS3Object(result.s3_key);
 
     if (!s3Object.Body) {
-      return NextResponse.json(
-        { error: "Image file is empty." },
-        { status: 404 }
-      );
+      return json({ error: "Image file is empty." }, 404);
     }
 
-    const stream = s3Object.Body.transformToWebStream();
-
-    return new NextResponse(stream, {
-      status: 200,
-      headers: {
-        "Content-Type": s3Object.ContentType || "application/octet-stream",
-        "Cache-Control": "private, no-store, max-age=0",
-        "X-Content-Type-Options": "nosniff",
-        "Content-Disposition": "inline",
-      },
-    });
+    return new NextResponse(
+      s3Object.Body.transformToWebStream(),
+      {
+        status: 200,
+        headers: {
+          "Content-Type":
+            s3Object.ContentType || "application/octet-stream",
+          "Cache-Control": "private, no-store, max-age=0",
+          "X-Content-Type-Options": "nosniff",
+          "Content-Disposition": "inline",
+        },
+      }
+    );
   } catch (error) {
-    console.error("Event image retrieval error:", error);
+    console.error("Company event image retrieval error:", error);
 
-    return NextResponse.json(
+    return json(
       { error: "Unable to load event image." },
-      { status: 500 }
+      500
     );
   }
 }

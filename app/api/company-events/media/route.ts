@@ -1,26 +1,26 @@
-import { NextResponse } from "next/server";
-import {
-  createAdminClient,
-  createClient,
-} from "@/lib/supabase-server";
-import {
-  uploadToS3,
-  deleteS3Object,
-} from "@/lib/s3";
+import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
+import { uploadToS3, deleteS3Object } from "@/lib/s3";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
+export const runtime = "nodejs";
 
 const MAX_FILE_SIZE = 8 * 1024 * 1024;
-
 const ALLOWED_IMAGE_TYPES = [
   "image/jpeg",
   "image/png",
   "image/webp",
 ];
 
-function json(data: Record<string, unknown>, status = 200) {
+type DbFunctionResult = {
+  status?: number;
+  body?: unknown;
+};
+
+function json(data: unknown, status = 200) {
   return NextResponse.json(data, {
     status,
     headers: {
@@ -29,52 +29,41 @@ function json(data: Record<string, unknown>, status = 200) {
   });
 }
 
-export async function POST(request: Request) {
+function respond(result: DbFunctionResult | null | undefined) {
+  const status =
+    typeof result?.status === "number" &&
+    result.status >= 100 &&
+    result.status <= 599
+      ? result.status
+      : 500;
+
+  return json(
+    result?.body ?? { error: "The event image operation failed." },
+    status
+  );
+}
+
+async function getAccessToken(request: NextRequest) {
+  const token = request.cookies.get("hrms_access_token")?.value;
+
+  if (!token || !(await verifyCognitoAccessToken(token))) {
+    return null;
+  }
+
+  return token;
+}
+
+export async function POST(request: NextRequest) {
   let uploadedKey: string | null = null;
 
   try {
-    // =========================================
-    // AUTHENTICATION
-    // =========================================
+    const accessToken = await getAccessToken(request);
 
-    const supabase = await createClient();
-
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
+    if (!accessToken) {
       return json({ error: "Unauthorized." }, 401);
     }
 
-    const admin = await createAdminClient();
-
-    const { data: profile, error: profileError } = await admin
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (profileError) {
-      return json({ error: profileError.message }, 500);
-    }
-
-    const role = String(profile?.role ?? "").toLowerCase();
-
-    if (!["hr", "ceo"].includes(role)) {
-      return json(
-        { error: "You are not authorized to upload event images." },
-        403
-      );
-    }
-
-    // =========================================
-    // FORM DATA VALIDATION
-    // =========================================
-
     const formData = await request.formData();
-
     const eventId = formData.get("event_id");
     const file = formData.get("file");
     const altText = formData.get("alt_text");
@@ -87,6 +76,8 @@ export async function POST(request: Request) {
     ) {
       return json({ error: "A valid event ID is required." }, 400);
     }
+
+    const normalizedEventId = eventId.toLowerCase();
 
     if (!(file instanceof File)) {
       return json({ error: "Please select an image." }, 400);
@@ -106,62 +97,39 @@ export async function POST(request: Request) {
       );
     }
 
-    if (
-      altText !== null &&
-      typeof altText !== "string"
-    ) {
+    if (altText !== null && typeof altText !== "string") {
       return json({ error: "Invalid image description." }, 400);
     }
 
     const cleanAltText =
       typeof altText === "string"
-        ? altText.trim().slice(0, 250)
+        ? altText.trim().slice(0, 250) || null
         : null;
 
-    // =========================================
-    // VERIFY EVENT
-    // =========================================
-
-    const { data: event, error: eventError } = await admin
-      .from("company_events")
-      .select("id")
-      .eq("id", eventId)
-      .maybeSingle();
-
-    if (eventError) {
-      return json({ error: eventError.message }, 500);
-    }
-
-    if (!event) {
-      return json({ error: "Event not found." }, 404);
-    }
-
-    // =========================================
-    // ENFORCE MAXIMUM 10 IMAGES PER EVENT
-    // =========================================
-
-    const { count, error: countError } = await admin
-        .from("company_event_media")
-        .select("id", { count: "exact", head: true })
-        .eq("event_id", eventId);
-
-    if (countError) {
-        return json(
-            { error: "Unable to verify the event image limit." },
-            500
+    // Authorize HR/CEO and verify the event and current image count
+    // before transferring the image to S3.
+    const authorization = await withCognitoTransaction(
+      accessToken,
+      async (client) => {
+        const query = await client.query<{ result: DbFunctionResult }>(
+          "SELECT public.authorize_company_event_media_upload($1::uuid) AS result",
+          [normalizedEventId]
         );
+
+        return query.rows[0]?.result;
+      }
+    );
+
+    if (!authorization) {
+      return json(
+        { error: "The event image authorization returned no result." },
+        500
+      );
     }
 
-    if ((count ?? 0) >= 10) {
-        return json(
-            { error: "An event can have a maximum of 10 images." },
-            400
-        );
+    if (authorization.status !== 200) {
+      return respond(authorization);
     }
-
-    // =========================================
-    // UPLOAD IMAGE TO PRIVATE AWS S3
-    // =========================================
 
     const mediaId = randomUUID();
 
@@ -172,9 +140,11 @@ export async function POST(request: Request) {
           ? "png"
           : "webp";
 
-    const s3Key = `company-events/${eventId}/${mediaId}.${extension}`;
-
+    const s3Key = `company-events/${normalizedEventId}/${mediaId}.${extension}`;
+    const imageUrl = `/api/company-events/media/${mediaId}`;
     const buffer = Buffer.from(await file.arrayBuffer());
+
+    uploadedKey = s3Key;
 
     await uploadToS3({
       key: s3Key,
@@ -183,64 +153,55 @@ export async function POST(request: Request) {
       contentLength: file.size,
     });
 
-    uploadedKey = s3Key;
+    const result = await withCognitoTransaction(
+      accessToken,
+      async (client) => {
+        const query = await client.query<{ result: DbFunctionResult }>(
+          "SELECT public.insert_company_event_media_data($1::jsonb) AS result",
+          [
+            JSON.stringify({
+              id: mediaId,
+              event_id: normalizedEventId,
+              image_url: imageUrl,
+              s3_key: s3Key,
+              alt_text: cleanAltText,
+            }),
+          ]
+        );
 
-    // =========================================
-    // SAVE IMAGE RECORD
-    // =========================================
+        return query.rows[0]?.result;
+      }
+    );
 
-    const imageUrl = `/api/company-events/media/${mediaId}`;
-
-    const { data: media, error: mediaError } = await admin
-      .from("company_event_media")
-      .insert({
-        id: mediaId,
-        event_id: eventId,
-        image_url: imageUrl,
-        s3_key: s3Key,
-        cloudinary_public_id: "",
-        alt_text: cleanAltText,
-      })
-      .select(
-        "id, event_id, image_url, cloudinary_public_id, s3_key, alt_text, sort_order, created_at"
-      )
-      .single();
-
-    if (mediaError) {
-      await deleteS3Object(s3Key).catch(() => null);
+    if (!result || result.status !== 201) {
+      await deleteS3Object(s3Key).catch((cleanupError) => {
+        console.error("Event image S3 cleanup error:", cleanupError);
+      });
       uploadedKey = null;
 
-      console.error("Event image database insert failed:", mediaError);
+      if (!result) {
+        return json(
+          { error: "The event image database operation returned no result." },
+          500
+        );
+      }
 
-      return json(
-        { error: "Image uploaded but could not be saved to the event." },
-        500
-      );
+      return respond(result);
     }
 
     uploadedKey = null;
-
-    return json(
-      {
-        message: "Event image uploaded successfully.",
-        media,
-      },
-      201
-    );
+    return respond(result);
   } catch (error) {
     if (uploadedKey) {
-      await deleteS3Object(uploadedKey).catch(() => null);
+      await deleteS3Object(uploadedKey).catch((cleanupError) => {
+        console.error("Event image S3 cleanup error:", cleanupError);
+      });
     }
 
     console.error("Company event image upload error:", error);
 
     return json(
-      {
-        error:
-          error instanceof Error
-            ? error.message
-            : "Unable to upload event image.",
-      },
+      { error: "Unable to upload event image." },
       500
     );
   }

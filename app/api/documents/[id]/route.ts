@@ -1,80 +1,67 @@
-import { NextResponse } from 'next/server';
-import { deleteS3Object } from '@/lib/s3';
-import { createClient } from '@/lib/supabase-server';
+import { NextRequest, NextResponse } from "next/server";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
+import { deleteS3Object } from "@/lib/s3";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type DeleteResult = {
+  success?: boolean;
+  message?: string;
+  s3_key?: string | null;
+};
 
 export async function DELETE(
-  request: Request,
-  props: { params: Promise<{ id: string }> }
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { id } = await props.params;
-
-    if (!id) {
-      return NextResponse.json(
-        { error: 'Document ID is required' },
-        { status: 400 }
-      );
+    const accessToken = request.cookies.get("hrms_access_token")?.value;
+    if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const supabase = await createClient();
+    const { id } = await params;
+    if (!UUID_PATTERN.test(id)) {
+      return NextResponse.json({ error: "Invalid document ID" }, { status: 400 });
+    }
 
-    // Get document
-    const { data: document, error: fetchError } = await supabase
-      .from('employee_documents')
-      .select('*')
-      .eq('id', id)
-      .single();
+    const result = await withCognitoTransaction(accessToken, async (client) => {
+      const query = await client.query<{ data: DeleteResult | null }>(
+        "SELECT public.delete_employee_document($1::uuid) AS data",
+        [id]
+      );
+      return query.rows[0]?.data ?? null;
+    });
 
-    if (fetchError || !document) {
-      console.error('Document not found:', fetchError);
-
+    if (!result?.success) {
       return NextResponse.json(
-        { error: 'Document not found' },
+        { error: result?.message || "Document not found or access denied." },
         { status: 404 }
       );
     }
 
-    // Delete database record
-    const { error: deleteError } = await supabase
-      .from('employee_documents')
-      .delete()
-      .eq('id', id);
-
-    if (deleteError) {
-      console.error('Database delete error:', deleteError);
-
-      return NextResponse.json(
-        { error: deleteError.message },
-        { status: 500 }
-      );
-    }
-
-    // Delete S3 file.
-    // Joining documents may share their original source asset.
-    if (document.s3_key && !document.source_joining_document_id) {
+    // Delete the S3 object only after the database transaction commits.
+    if (result.s3_key) {
       try {
-        await deleteS3Object(document.s3_key);
+        await deleteS3Object(result.s3_key);
       } catch (s3Error) {
-        console.error('S3 delete error:', s3Error);
+        console.error("S3 cleanup failed after document deletion:", s3Error);
       }
     }
 
     return NextResponse.json({
-      message: 'Document deleted successfully',
+      success: true,
+      message: result.message || "Document deleted successfully",
     });
-  } catch (error: unknown) {
-    console.error(
-      'API Error in DELETE /api/documents/[id]:',
-      error
-    );
-
-    const message = error instanceof Error ? error.message : 'Internal server error';
-
+  } catch (error) {
+    console.error("DELETE /api/documents/[id] error:", error);
     return NextResponse.json(
-      {
-        error: message,
-      },
-      { status: 500 }
+      { error: error instanceof Error ? error.message : "Internal server error" },
+      { status: 500, headers: { "Cache-Control": "no-store" } }
     );
   }
 }

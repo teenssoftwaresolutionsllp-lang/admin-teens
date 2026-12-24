@@ -1,9 +1,10 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { PDFParse } from "pdf-parse";
 import { getPath } from "pdf-parse/worker";
 import { createWorker, PSM } from "tesseract.js";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
 import { getS3Object } from "@/lib/s3";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 import path from "path";
 
 export const runtime = "nodejs";
@@ -249,188 +250,110 @@ function extractCandidates(
   );
 }
 
-export async function POST(request: Request) {
+
+
+async function getAccessToken(request: NextRequest) {
+  const token = request.cookies.get("hrms_access_token")?.value;
+  if (!token || !(await verifyCognitoAccessToken(token))) return null;
+  return token;
+}
+
+export async function POST(request: NextRequest) {
   try {
-    // 1. Authenticate
-    const supabase = await createClient();
+    const accessToken = await getAccessToken(request);
+    if (!accessToken) {
+      return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+    }
 
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
+    const body = await request.json().catch(() => null);
+    const calendarId = String(body?.calendar_id || "").trim();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(calendarId)) {
+      return NextResponse.json({ error: "A valid calendar ID is required." }, { status: 400 });
+    }
 
-    if (authError || !user) {
+    const calendarResult = await withCognitoTransaction(accessToken, async (client) => {
+      const query = await client.query<{ result: { status?: number; body?: Record<string, unknown> } }>(
+        "SELECT public.get_holiday_calendar_document_data($1::uuid) AS result",
+        [calendarId]
+      );
+      return query.rows[0]?.result ?? null;
+    });
+
+    if (!calendarResult || calendarResult.status !== 200) {
       return NextResponse.json(
-        { error: "Unauthorized." },
-        { status: 401 }
+        calendarResult?.body ?? { error: "Could not retrieve holiday calendar." },
+        { status: calendarResult?.status ?? 500 }
       );
     }
 
-    // 2. Verify HR / CEO
-    const { data: profile, error: profileError } = await supabase
-      .from("profiles")
-      .select("id, role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    const role = String(profile?.role || "").toLowerCase();
-
-    if (
-      profileError ||
-      !profile ||
-      (role !== "hr" && role !== "ceo")
-    ) {
-      return NextResponse.json(
-        { error: "Only HR and CEO can extract holiday documents." },
-        { status: 403 }
-      );
-    }
-
-    // 3. Read calendar
-    const body = await request.json();
-    const calendarId = String(body.calendar_id || "").trim();
-
-    if (!calendarId) {
-      return NextResponse.json(
-        { error: "Calendar ID is required." },
-        { status: 400 }
-      );
-    }
-
-    const admin = await createAdminClient();
-
-    const { data: calendar, error: calendarError } = await admin
-      .from("holiday_calendars")
-      .select(
-        "id, calendar_year, document_s3_key, document_file_name, document_status"
-      )
-      .eq("id", calendarId)
-      .maybeSingle();
-
-    if (calendarError || !calendar) {
-      return NextResponse.json(
-        { error: "Holiday calendar not found." },
-        { status: 404 }
-      );
-    }
-
+    const calendar = calendarResult.body ?? {};
     if (calendar.document_status === "imported") {
-      return NextResponse.json(
-        { error: "This calendar has already been imported." },
-        { status: 409 }
-      );
+      return NextResponse.json({ error: "This calendar has already been imported." }, { status: 409 });
+    }
+    if (!calendar.document_file_name) {
+      return NextResponse.json({ error: "Upload a holiday document before extracting." }, { status: 400 });
+    }
+    if (typeof calendar.document_s3_key !== "string" || !calendar.document_s3_key) {
+      return NextResponse.json({ error: "This document has not yet been migrated to AWS S3." }, { status: 404 });
+    }
+    if (typeof calendar.calendar_year !== "number") {
+      return NextResponse.json({ error: "Calendar year is missing." }, { status: 400 });
     }
 
-  if (!calendar.document_file_name) {
-  return NextResponse.json(
-    { error: "Upload a holiday document before extracting." },
-    { status: 400 }
-  );
-}
+    const isPdf = String(calendar.document_file_name).toLowerCase().endsWith(".pdf");
+    const s3Object = await getS3Object(calendar.document_s3_key);
+    if (!s3Object.Body) throw new Error("S3 returned an empty document.");
 
-if (!calendar.document_s3_key) {
-  return NextResponse.json(
-    {
-      error: "This document has not yet been migrated to AWS S3.",
-    },
-    { status: 404 }
-  );
-}
-    if (!calendar.calendar_year) {
-      return NextResponse.json(
-        { error: "Calendar year is missing." },
-        { status: 400 }
-      );
+    const fileBytes = await s3Object.Body.transformToByteArray();
+    if (fileBytes.byteLength > MAX_DOWNLOAD_SIZE) {
+      return NextResponse.json({ error: "The uploaded document exceeds the 5 MB limit." }, { status: 413 });
     }
 
-    const isPdf = calendar.document_file_name
-      .toLowerCase()
-      .endsWith(".pdf");
-
-
-  // 4. Retrieve the document from private AWS S3
-  const s3Object = await getS3Object(calendar.document_s3_key);
-
-  if (!s3Object.Body) {
-    throw new Error("S3 returned an empty document.");
-  }
-
-  const fileBytes = await s3Object.Body.transformToByteArray();
-
-  if (fileBytes.byteLength > MAX_DOWNLOAD_SIZE) {
-    return NextResponse.json(
-      { error: "The uploaded document exceeds the 5 MB limit." },
-      { status: 413 }
-    );
-  }
-
-  const buffer = Buffer.from(fileBytes);
-
-    // 5. Extract text
+    const buffer = Buffer.from(fileBytes);
     const extractedText = isPdf
       ? await extractPDFText(buffer)
       : await runOCR(buffer);
 
     if (!extractedText.trim()) {
       return NextResponse.json(
-        {
-          error:
-            "No readable text was found. Please upload a clearer document.",
-        },
+        { error: "No readable text was found. Please upload a clearer document." },
         { status: 422 }
       );
     }
 
-    // 6. Identify candidate holidays
-    const candidates = extractCandidates(
-      extractedText,
-      calendar.calendar_year
-    );
-
+    const candidates = extractCandidates(extractedText, calendar.calendar_year);
     if (candidates.length === 0) {
       return NextResponse.json(
         {
-          error:
-            "No holiday dates could be identified. Please check the document format or upload a clearer copy.",
+          error: "No holiday dates could be identified. Please check the document format or upload a clearer copy.",
           extracted_text: extractedText,
         },
         { status: 422 }
       );
     }
 
-    // 7. Save candidates for HR review
-    const { data: updatedCalendar, error: updateError } = await admin
-      .from("holiday_calendars")
-      .update({
-        extracted_holidays: candidates,
-        document_status: "extracted",
-      })
-      .eq("id", calendarId)
-      .neq("document_status", "imported")
-      .select("id, calendar_year, extracted_holidays, document_status")
-      .maybeSingle();
+    const saved = await withCognitoTransaction(accessToken, async (client) => {
+      const query = await client.query<{ result: { status?: number; body?: Record<string, unknown> } }>(
+        "SELECT public.save_holiday_calendar_extraction_data($1::uuid, $2::jsonb) AS result",
+        [calendarId, JSON.stringify(candidates)]
+      );
+      return query.rows[0]?.result ?? null;
+    });
 
-    if (updateError || !updatedCalendar) {
-      console.error("Holiday extraction save error:", updateError);
-
+    if (!saved || saved.status !== 200) {
       return NextResponse.json(
-        { error: "Could not save extracted holiday candidates." },
-        { status: 409 }
+        saved?.body ?? { error: "Could not save extracted holiday candidates." },
+        { status: saved?.status ?? 500 }
       );
     }
 
     return NextResponse.json({
-      success: true,
+      ...(saved.body ?? {}),
       message: "Holiday document extracted. Please review every candidate.",
-      calendar: updatedCalendar,
       candidate_count: candidates.length,
     });
   } catch (error) {
     console.error("Holiday document extraction error:", error);
-
-    return NextResponse.json(
-      { error: "Failed to extract the holiday document." },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: "Failed to extract the holiday document." }, { status: 500 });
   }
 }

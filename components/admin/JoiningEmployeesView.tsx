@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useAppRouter } from "@/components/NavigationLoadingProvider";
 import {
   Calendar,
   CalendarDays,
@@ -69,8 +69,14 @@ const statusLabels: Record<string, string> = {
   expired: "Expired",
 };
 
-export default function JoiningEmployeesView() {
-  const router = useRouter();
+interface JoiningEmployeesViewProps {
+  joiningHref?: string;
+}
+
+export default function JoiningEmployeesView({
+  joiningHref = "/dashboard/joining",
+}: JoiningEmployeesViewProps = {}) {
+  const router = useAppRouter();
   const [candidates, setCandidates] = useState<JoiningCandidate[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -583,7 +589,7 @@ export default function JoiningEmployeesView() {
 
           <button
             type="button"
-            onClick={() => router.push("/dashboard/joining")}
+            onClick={() => router.push(joiningHref)}
             className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 transition"
           >
             <Sparkles className="h-3.5 w-3.5" />
@@ -965,7 +971,7 @@ export default function JoiningEmployeesView() {
           </p>
           <button
             type="button"
-            onClick={() => router.push("/dashboard/joining")}
+            onClick={() => router.push(joiningHref)}
             className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 transition"
           >
             Go to Candidate Offers
@@ -1178,13 +1184,13 @@ export default function JoiningEmployeesView() {
 
               {/* Contact */}
               <div className="space-y-1 rounded-xl bg-slate-50/70 p-2.5 text-xs text-slate-600">
-                <div className="flex items-center gap-2 truncate">
-                  <Mail className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                  <span className="truncate">{candidate.personal_email}</span>
-                </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 font-semibold text-slate-900">
                   <Phone className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                   <span>{candidate.mobile_number}</span>
+                </div>
+                <div className="flex items-center gap-2 truncate text-[11px] text-slate-500">
+                  <Mail className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                  <span className="truncate">{candidate.personal_email}</span>
                 </div>
               </div>
 
@@ -1268,13 +1274,13 @@ export default function JoiningEmployeesView() {
                   {/* Contact */}
                   <td className="px-4 py-4">
                     <div className="space-y-1">
-                      <div className="flex items-center gap-1.5 text-xs text-slate-700">
-                        <Mail className="h-3 w-3 text-slate-400 shrink-0" />
-                        <span className="truncate max-w-[190px]">{candidate.personal_email}</span>
-                      </div>
-                      <div className="flex items-center gap-1.5 text-[11px] text-slate-500 font-mono">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
                         <Phone className="h-3 w-3 text-slate-400 shrink-0" />
                         <span>{candidate.mobile_number}</span>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                        <Mail className="h-3 w-3 text-slate-400 shrink-0" />
+                        <span className="truncate max-w-[190px]">{candidate.personal_email}</span>
                       </div>
                     </div>
                   </td>

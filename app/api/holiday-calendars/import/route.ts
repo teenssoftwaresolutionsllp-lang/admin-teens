@@ -1,66 +1,67 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 
+export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
+
+type DbResult = {
+  status?: number;
+  body?: Record<string, unknown>;
+};
+
+async function getAccessToken(request: NextRequest) {
+  const token = request.cookies.get("hrms_access_token")?.value;
+  if (!token || !(await verifyCognitoAccessToken(token))) return null;
+  return token;
+}
+
+async function getCalendar(accessToken: string, calendarId: string) {
+  return withCognitoTransaction(accessToken, async (client) => {
+    const query = await client.query<{ result: DbResult }>(
+      "SELECT public.get_holiday_calendar_document_data($1::uuid) AS result",
+      [calendarId]
+    );
+    return query.rows[0]?.result ?? null;
+  });
+}
+
+function respond(result: DbResult | null | undefined) {
+  const status =
+    typeof result?.status === "number" &&
+    result.status >= 100 && result.status <= 599
+      ? result.status
+      : 500;
+  return NextResponse.json(
+    result?.body ?? { error: "Holiday calendar operation failed." },
+    { status }
+  );
+}
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function POST(request: NextRequest) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
+    const accessToken = await getAccessToken(request);
+    if (!accessToken) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const admin = await createAdminClient();
+    const body = await request.json().catch(() => null);
+    const calendarId = body?.calendar_id;
+    const holidays = body?.holidays;
 
-    const { data: profile, error: profileError } = await admin
-      .from("profiles")
-      .select("id, role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (
-      profileError ||
-      !profile ||
-      !["hr", "ceo"].includes(String(profile.role).toLowerCase())
-    ) {
-      return NextResponse.json(
-        { error: "Only HR and CEO can import holiday calendars." },
-        { status: 403 }
-      );
+    if (typeof calendarId !== "string" || !UUID_PATTERN.test(calendarId)) {
+      return NextResponse.json({ error: "A valid calendar_id is required." }, { status: 400 });
     }
-
-    const body = await request.json();
-    const { calendar_id, holidays } = body;
-
-    if (
-      typeof calendar_id !== "string" ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(calendar_id)
-    ) {
-      return NextResponse.json(
-        { error: "A valid calendar_id is required." },
-        { status: 400 }
-      );
-    }
-
     if (!Array.isArray(holidays) || holidays.length === 0 || holidays.length > 500) {
-      return NextResponse.json(
-        { error: "Provide between 1 and 500 holiday entries." },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "Provide between 1 and 500 holiday entries." }, { status: 400 });
     }
 
     const normalizedHolidays = holidays.map((holiday: unknown) => {
-      if (!holiday || typeof holiday !== "object") {
-        throw new Error("Invalid holiday entry.");
-      }
-
+      if (!holiday || typeof holiday !== "object") throw new Error("Invalid holiday entry.");
       const item = holiday as Record<string, unknown>;
-
       if (
         typeof item.holiday_date !== "string" ||
         !/^\d{4}-\d{2}-\d{2}$/.test(item.holiday_date) ||
@@ -72,7 +73,6 @@ export async function POST(request: NextRequest) {
       ) {
         throw new Error("Each holiday needs a valid date, title, and boolean flags.");
       }
-
       return {
         holiday_date: item.holiday_date,
         title: item.title.trim(),
@@ -81,36 +81,18 @@ export async function POST(request: NextRequest) {
       };
     });
 
-    const { data, error } = await admin.rpc(
-      "import_holiday_calendar_with_edits",
-      {
-        p_calendar_id: calendar_id,
-        p_imported_by: user.id,
-        p_holidays: normalizedHolidays,
-      }
-    );
-
-    if (error) {
-      console.error("Holiday calendar import error:", error);
-      return NextResponse.json(
-        { error: error.message || "Failed to import holiday calendar." },
-        { status: 500 }
+    const result = await withCognitoTransaction(accessToken, async (client) => {
+      const query = await client.query<{ result: DbResult }>(
+        "SELECT public.import_holiday_calendar_with_edits_secure($1::uuid, $2::jsonb) AS result",
+        [calendarId, JSON.stringify(normalizedHolidays)]
       );
-    }
+      return query.rows[0]?.result ?? null;
+    });
 
-    if (data?.success === false) {
-      return NextResponse.json(data, { status: 409 });
-    }
-
-    return NextResponse.json(data);
+    return respond(result);
   } catch (error) {
     return NextResponse.json(
-      {
-        error:
-          error instanceof Error
-            ? error.message
-            : "Unexpected error while importing holiday calendar.",
-      },
+      { error: error instanceof Error ? error.message : "Unexpected error while importing holiday calendar." },
       { status: 400 }
     );
   }

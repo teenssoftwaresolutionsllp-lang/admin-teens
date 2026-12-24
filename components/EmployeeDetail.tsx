@@ -314,7 +314,7 @@ const getEducationValue = (value: unknown): string => {
       </h3>
 
       <div className="flex flex-wrap gap-2">
-  {(employee.technical_skills ?? []).map((skill, index) => (
+  {(Array.isArray(employee.technical_skills) ? employee.technical_skills : []).map((skill, index) => (
     <span
       key={`${skill}-${index}`}
       className="rounded-full bg-indigo-50 px-3 py-2 text-sm text-indigo-700"

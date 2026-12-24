@@ -1,6 +1,6 @@
-
-import { NextResponse } from "next/server";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { NextRequest, NextResponse } from "next/server";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -11,26 +11,18 @@ const UUID_PATTERN =
 function responseError(message: string, status: number) {
   return NextResponse.json(
     { success: false, error: message },
-    {
-      status,
-      headers: { "Cache-Control": "no-store" },
-    }
+    { status, headers: { "Cache-Control": "no-store" } }
   );
 }
 
 export async function POST(
-  _request: Request,
+  request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const supabase = await createClient();
+    const accessToken = request.cookies.get("hrms_access_token")?.value;
 
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
+    if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
       return responseError("Unauthorized", 401);
     }
 
@@ -40,75 +32,71 @@ export async function POST(
       return responseError("Invalid candidate ID.", 400);
     }
 
-    const admin = await createAdminClient();
+    const result = await withCognitoTransaction(
+      accessToken,
+      async (client, actorId) => {
+        const profile = await client.query<{ role: string }>(
+          `SELECT role FROM public.profiles WHERE id = $1 LIMIT 1`,
+          [actorId]
+        );
 
-    const { data: profile, error: profileError } = await admin
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
+        if (String(profile.rows[0]?.role ?? "").toLowerCase() !== "hr") {
+          return {
+            status: 403,
+            body: {
+              success: false,
+              error: "Only HR users can reopen onboarding verification.",
+            },
+          };
+        }
 
-    if (profileError) {
-      console.error("[Reopen Verification] Profile lookup failed:", profileError);
-      return responseError("Unable to verify access.", 500);
-    }
+        const reopening = await client.query<{ result: boolean }>(
+          `SELECT public.reopen_candidate_onboarding_verification(
+            $1::uuid, $2::uuid
+          ) AS result`,
+          [candidateId, actorId]
+        );
 
-    if (String(profile?.role ?? "").toLowerCase() !== "hr") {
-      return responseError(
-        "Only HR users can reopen onboarding verification.",
-        403
-      );
-    }
+        if (reopening.rows[0]?.result !== true) {
+          return {
+            status: 409,
+            body: {
+              success: false,
+              error: "Onboarding verification could not be reopened.",
+            },
+          };
+        }
 
-    const { data, error } = await admin.rpc(
-      "reopen_candidate_onboarding_verification",
-      {
-        p_candidate_id: candidateId,
-        p_actor_user_id: user.id,
+        return {
+          status: 200,
+          body: {
+            success: true,
+            message: "Onboarding verification reopened successfully.",
+          },
+        };
       }
     );
 
-    if (error) {
-      console.error("[Reopen Verification] RPC failed:", error);
-
-      const message = error.message || "";
-
-      if (
-        /not found|already reopened|already completed|only an HR|only completed|converted|converting|joining letter|submission is missing/i.test(
-          message
-        )
-      ) {
-        return responseError(message, 409);
-      }
-
-      return responseError(
-        "Unable to reopen onboarding verification.",
-        500
-      );
-    }
-
-    if (data !== true) {
-      return responseError(
-        "Onboarding verification could not be reopened.",
-        409
-      );
-    }
-
-    return NextResponse.json(
-      {
-        success: true,
-        message: "Onboarding verification reopened successfully.",
-      },
-      {
-        headers: { "Cache-Control": "no-store" },
-      }
-    );
+    return NextResponse.json(result.body, {
+      status: result.status,
+      headers: { "Cache-Control": "no-store" },
+    });
   } catch (error) {
-    console.error("[Reopen Verification] Unexpected error:", error);
+    const dbError = error as { code?: string; message?: string };
+    console.error("[Reopen Verification] Failed:", {
+      code: dbError.code,
+      message: dbError.message,
+    });
+
+    if (dbError.code === "P0001") {
+      return responseError(dbError.message || "Unable to reopen verification.", 409);
+    }
 
     return responseError(
-      "An unexpected error occurred while reopening verification.",
-      500
+      dbError.message?.startsWith("Unauthorized")
+        ? "Unauthorized."
+        : "Unable to reopen onboarding verification.",
+      dbError.message?.startsWith("Unauthorized") ? 401 : 500
     );
   }
 }

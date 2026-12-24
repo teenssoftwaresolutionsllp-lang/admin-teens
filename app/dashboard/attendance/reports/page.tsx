@@ -1,110 +1,49 @@
-import { createClient, createAdminClient } from "@/lib/supabase-server";
-import { DataStore } from "@/lib/data-store";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import type { AttendanceLog } from "@/lib/types";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
+import { loadAttendancePageData } from "@/lib/attendance-page-data";
 import AttendanceReports from "@/components/admin/AttendanceReports";
 
-export default async function AdminAttendanceReportsPage() {
-  const supabase = await createClient();
+export const dynamic = "force-dynamic";
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+export default async function AttendanceReportsPage() {
+  const cookieStore = await cookies();
+  const accessToken = cookieStore.get("hrms_access_token")?.value;
 
-  if (!user) {
+  if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
     redirect("/login");
   }
 
-  const admin = await createAdminClient();
+  const result = await withCognitoTransaction(
+    accessToken,
+    async (client, actorId) => {
+      const profileResult = await client.query<{ role: string | null }>(
+        `SELECT role FROM public.profiles WHERE id = $1 LIMIT 1`,
+        [actorId]
+      );
+      const role = String(profileResult.rows[0]?.role || "").toLowerCase();
 
-  // Load attendance records.
-  const { data: attendanceLogs, error: attendanceError } = await admin
-    .from("attendance_logs")
-    .select("*")
-    .order("attendance_date", { ascending: false });
+      if (role !== "hr" && role !== "ceo") {
+        return { authorized: false as const };
+      }
 
-  if (attendanceError) {
-    console.error("Attendance records loading failed:", attendanceError);
-    throw new Error("Unable to load attendance records.");
-  }
+      const data = await loadAttendancePageData(client);
+      return { authorized: true as const, ...data };
+    }
+  );
 
-  const logs = (attendanceLogs ?? []) as AttendanceLog[];
-
-  // Load approved leaves with leave type codes.
-  const { data: approvedLeaves, error: leaveError } = await admin
-    .from("leave_requests")
-    .select(`
-      id,
-      employee_id,
-      start_date,
-      end_date,
-      total_days,
-      is_half_day,
-      leave_duration,
-      leave_type:leave_types (
-        id,
-        name,
-        code
-      )
-    `)
-    .eq("status", "approved");
-
-  if (leaveError) {
-    console.error("Approved leave loading failed:", leaveError);
-    throw new Error("Unable to load approved leave records.");
-  }
-
-  // Load attendance settings.
-  const { data: attendanceSettings, error: settingsError } = await admin
-    .from("attendance_settings")
-    .select(`
-      setting_key,
-      employee_id,
-      count_approved_leaves_toward_weekly_minimum,
-      updated_by,
-      updated_at
-    `);
-
-  if (settingsError) {
-    console.error("Attendance settings loading failed:", settingsError);
-    throw new Error("Unable to load attendance settings.");
-  }
-
-  const globalAttendanceSetting =
-    (attendanceSettings ?? []).find(
-      (setting) => setting.setting_key === "global"
-    ) ?? null;
-
-  // Load user role.
-  const { data: profile, error: profileError } = await admin
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  if (profileError) {
-    console.error("Profile role loading failed:", profileError);
-    throw new Error("Unable to load user permissions.");
-  }
-
-  if (profile?.role !== "hr" && profile?.role !== "ceo") {
-    redirect("/dashboard");
-  }
-
-  // Load supporting data.
-  const employees = await DataStore.getEmployees();
-  const projects = await DataStore.getProjects();
-  const holidayCalendars = await DataStore.getHolidayCalendars();
+  if (!result.authorized) redirect("/dashboard");
 
   return (
     <AttendanceReports
-      logs={logs}
-      employees={employees}
-      projects={projects}
-      approvedLeaves={approvedLeaves ?? []}
-      attendanceSettings={attendanceSettings ?? []}
-      globalAttendanceSetting={globalAttendanceSetting}
-      holidayCalendars={holidayCalendars}
+      logs={result.logs}
+      employees={result.employees}
+      projects={result.projects}
+      approvedLeaves={result.approvedLeaves}
+      attendanceSettings={result.attendanceSettings}
+      globalAttendanceSetting={result.globalAttendanceSetting}
+      holidayCalendars={result.holidayCalendars}
     />
   );
 }

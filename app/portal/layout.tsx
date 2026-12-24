@@ -5,9 +5,8 @@ import type { Profile, UserRole } from "@/lib/types";
 import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
 import { withCognitoTransaction } from "@/lib/cognito-identity";
 
-import Sidebar from "@/components/Sidebar";
-import Header from "@/components/Header";
 import { EmployeeFilterProvider } from "@/components/dashboard/EmployeeFilterProvider";
+import PortalShell from "@/components/PortalShell";
 
 export const dynamic = "force-dynamic";
 
@@ -73,31 +72,13 @@ export default async function PortalLayout({
 
   return (
     <EmployeeFilterProvider>
-      <div className="flex h-screen flex-col overflow-hidden bg-slate-50 md:flex-row">
-        <div className="hidden md:block">
-          <Sidebar
-            role={employeeRole}
-            avatarUrl={employeePhotoUrl}
-            designation={employeeDesignation}
-          />
-        </div>
-
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <Header
-            profile={{
-              ...profile,
-              role: employeeRole,
-              avatar_url: employeePhotoUrl ?? profile.avatar_url,
-            }}
-          />
-
-          <main className="flex-1 overflow-y-auto p-4 sm:p-6">
-            <div className="animate-fade-in h-full">
-              {children}
-            </div>
-          </main>
-        </div>
-      </div>
+      <PortalShell
+        profile={profile}
+        employeePhotoUrl={employeePhotoUrl}
+        employeeDesignation={employeeDesignation}
+      >
+        {children}
+      </PortalShell>
     </EmployeeFilterProvider>
-  );
+);
 }

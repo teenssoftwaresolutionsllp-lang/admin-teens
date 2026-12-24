@@ -1,144 +1,72 @@
-import { NextResponse } from "next/server";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { NextRequest, NextResponse } from "next/server";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 import { getS3Object } from "@/lib/s3";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type DocumentData = {
+  storage_path: string | null;
+  original_file_name: string | null;
+  mime_type: string | null;
+};
+
 export async function GET(
-  _request: Request,
+  request: NextRequest,
   context: { params: Promise<{ documentId: string }> }
 ) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const accessToken = request.cookies.get("hrms_access_token")?.value;
 
-    if (!user) {
+    if (!accessToken) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const admin = await createAdminClient();
-
-    const { data: profile } = await admin
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (!["hr", "ceo"].includes(String(profile?.role || "").toLowerCase())) {
-      return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
 
     const { documentId } = await context.params;
 
-    const uuidPattern =
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-    if (!uuidPattern.test(documentId)) {
+    if (!UUID_PATTERN.test(documentId)) {
       return NextResponse.json(
         { error: "Invalid document ID" },
         { status: 400 }
       );
     }
 
-    const { data: document, error } = await admin
-      .from("joining_onboarding_documents")
-      .select(
-        "id, candidate_id, submission_id, storage_path, original_file_name, mime_type"
-      )
-      .eq("id", documentId)
-      .maybeSingle();
+    const result = await withCognitoTransaction(
+      accessToken,
+      async (client) => {
+        const query = await client.query<{ document: DocumentData | null }>(
+          `SELECT public.get_candidate_onboarding_document_read_data($1::uuid)
+                    AS document`,
+          [documentId]
+        );
+        return query.rows[0]?.document ?? null;
+      }
+    );
 
-    if (error) throw error;
-
-    if (!document?.storage_path) {
+    if (!result?.storage_path) {
       return NextResponse.json(
         { error: "Document not found" },
         { status: 404 }
       );
     }
 
-    const { data: candidate, error: candidateError } = await admin
-      .from("joining_candidates")
-      .select(
-        "id, status, add_employee_moved_at, onboarding_submission_id, conversion_status, employee_record_id"
-      )
-      .eq("id", document.candidate_id)
-      .maybeSingle();
+    const allowedMimeTypes = new Set([
+      "application/pdf",
+      "image/jpeg",
+      "image/png",
+    ]);
 
-    if (candidateError) throw candidateError;
-
-    if (
-      !candidate ||
-      candidate.status !== "offer_accepted" ||
-      !candidate.add_employee_moved_at ||
-      candidate.employee_record_id ||
-      ["processing", "completed"].includes(candidate.conversion_status)
-    ) {
-      return NextResponse.json(
-        { error: "Document access denied" },
-        { status: 403 }
-      );
-    }
-
-    const { data: submissions, error: submissionsError } = await admin
-      .from("joining_onboarding_submissions")
-      .select("id, supersedes_submission_id")
-      .eq("candidate_id", document.candidate_id);
-
-    if (submissionsError) throw submissionsError;
-
-    const submissionMap = new Map(
-      (submissions ?? []).map((submission) => [
-        submission.id,
-        submission.supersedes_submission_id,
-      ])
-    );
-
-    let currentSubmissionId: string | null = candidate.onboarding_submission_id;
-
-    const visited = new Set<string>();
-    let belongsToSubmissionHistory = false;
-
-    while (
-      currentSubmissionId &&
-      !visited.has(currentSubmissionId) &&
-      submissionMap.has(currentSubmissionId)
-    ) {
-      if (currentSubmissionId === document.submission_id) {
-        belongsToSubmissionHistory = true;
-        break;
-      }
-
-      visited.add(currentSubmissionId);
-      currentSubmissionId = submissionMap.get(currentSubmissionId) ?? null;
-    }
-
-    if (!belongsToSubmissionHistory) {
-      return NextResponse.json(
-        { error: "Document access denied" },
-        { status: 403 }
-      );
-    }
-
-    const mimeTypes: Record<string, string> = {
-      "application/pdf": "pdf",
-      "image/jpeg": "jpg",
-      "image/png": "png",
-    };
-
-    const extension = mimeTypes[document.mime_type];
-
-    if (!extension) {
+    if (!result.mime_type || !allowedMimeTypes.has(result.mime_type)) {
       return NextResponse.json(
         { error: "Unsupported document format" },
         { status: 400 }
       );
     }
 
-   const s3Object = await getS3Object(document.storage_path);
+    const s3Object = await getS3Object(result.storage_path);
 
     if (!s3Object.Body) {
       return NextResponse.json(
@@ -151,20 +79,32 @@ export async function GET(
     const responseBody = new ArrayBuffer(fileBytes.byteLength);
     new Uint8Array(responseBody).set(fileBytes);
 
-    const fileName = document.original_file_name.replace(/["\r\n]/g, "_");
+    const fileName = (result.original_file_name || "onboarding-document")
+      .replace(/["\r\n]/g, "_");
 
     return new Response(responseBody, {
       status: 200,
       headers: {
-        "Content-Type": document.mime_type,
-        "Content-Disposition": `inline; filename="${fileName}"; filename*=UTF-8''${encodeURIComponent(
-          fileName
-        )}`,
+        "Content-Type": result.mime_type,
+        "Content-Disposition": `inline; filename="${fileName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
         "Cache-Control": "private, no-store, max-age=0",
         "X-Content-Type-Options": "nosniff",
       },
     });
   } catch (error) {
+    const code = (error as { code?: string })?.code;
+
+    if (code === "42501") {
+      return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    }
+
+    if (
+      error instanceof Error &&
+      error.message.toLowerCase().includes("unauthorized")
+    ) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     console.error("[Onboarding Document] Retrieval failed:", error);
 
     return NextResponse.json(

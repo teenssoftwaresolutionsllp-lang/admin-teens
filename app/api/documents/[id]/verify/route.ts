@@ -1,147 +1,108 @@
-import { NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase-server';
-import { revalidatePath } from 'next/cache';
+import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 
-export const runtime = 'nodejs';
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type ReviewResult = {
+  success?: boolean;
+  verification_status?: string;
+  message?: string;
+  [key: string]: unknown;
+};
 
 export async function POST(
-  request: Request,
-  context: { params: Promise<{ id: string }> }
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { id } = await context.params;
-
-    if (!id) {
+    const accessToken = request.cookies.get("hrms_access_token")?.value;
+    if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
       return NextResponse.json(
-        { error: 'Document ID is required.' },
-        { status: 400 }
+        { error: "Unauthorized. Please log in." },
+        { status: 401, headers: { "Cache-Control": "no-store" } }
       );
     }
 
-    const supabase = await createClient();
-
-    // Verify the logged-in user.
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: 'Unauthorized. Please log in.' },
-        { status: 401 }
-      );
+    const { id } = await params;
+    if (!UUID_PATTERN.test(id)) {
+      return NextResponse.json({ error: "Invalid document ID." }, { status: 400 });
     }
 
-    // Only HR and CEO can review documents.
-    const { data: profile, error: profileError } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('id', user.id)
-      .maybeSingle();
-
-    if (profileError || !profile) {
-      return NextResponse.json(
-        { error: 'Unable to verify user permissions.' },
-        { status: 403 }
-      );
-    }
-
-    const role = String(profile.role ?? '').toLowerCase();
-
-    if (!['hr', 'ceo'].includes(role)) {
-      return NextResponse.json(
-        { error: 'Only HR and CEO can review documents.' },
-        { status: 403 }
-      );
-    }
-
-    // Validate the request.
-    let body: {
-      decision?: string;
-      notes?: string | null;
-    };
-
+    let body: { decision?: unknown; notes?: unknown };
     try {
       body = await request.json();
     } catch {
+      return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 });
+    }
+
+    const decision =
+      typeof body.decision === "string" ? body.decision.trim().toLowerCase() : "";
+    if (decision !== "approve" && decision !== "reject") {
       return NextResponse.json(
-        { error: 'Invalid JSON request body.' },
+        { error: "Decision must be approve or reject." },
         { status: 400 }
       );
     }
 
-    const decision = body.decision?.toLowerCase();
-    const notes =
-      typeof body.notes === 'string' ? body.notes.trim() : null;
-
-    if (!['approve', 'reject'].includes(decision ?? '')) {
-      return NextResponse.json(
-        { error: 'Decision must be approve or reject.' },
-        { status: 400 }
-      );
-    }
-
+    const notes = typeof body.notes === "string" ? body.notes.trim() : null;
     if (notes && notes.length > 2000) {
       return NextResponse.json(
-        { error: 'Review notes cannot exceed 2000 characters.' },
+        { error: "Review notes cannot exceed 2000 characters." },
         { status: 400 }
       );
     }
-
-    // Perform the review atomically in PostgreSQL.
-    // The database function must validate HR/CEO permissions too.
-    const { data, error } = await supabase.rpc(
-      'review_employee_document',
-      {
-        p_document_id: id,
-        p_decision: decision,
-        p_review_notes: notes,
-      }
-    );
-
-    if (error) {
-      console.error('Document review failed:', error.message);
-
+    if (decision === "reject" && !notes) {
       return NextResponse.json(
-        { error: error.message || 'Failed to review document.' },
+        { error: "Review notes are required when rejecting a document." },
         { status: 400 }
       );
     }
 
-    revalidatePath('/dashboard/employees');
-    revalidatePath('/dashboard/approvals');
+    const data = await withCognitoTransaction(accessToken, async (client) => {
+      const result = await client.query<{ data: ReviewResult | null }>(
+        "SELECT public.review_employee_document($1::uuid, $2::text, $3::text) AS data",
+        [id, decision, notes]
+      );
+      return result.rows[0]?.data ?? null;
+    });
 
-    
-    const documentStatus = String(
-    data?.verification_status ?? ''
-    ).toLowerCase();
+    if (!data?.success) {
+      return NextResponse.json(
+        { error: data?.message || "Failed to review document." },
+        { status: 400 }
+      );
+    }
 
+    revalidatePath("/dashboard/employees");
+    revalidatePath("/dashboard/approvals");
+
+    const documentStatus = String(data.verification_status ?? "").toLowerCase();
     let message: string;
 
-    if (decision === 'reject') {
-    message = 'Document rejected successfully.';
-    } else if (documentStatus === 'verified') {
-    message =
-        'Document verified. Profile-change approval is still required.';
-    } else if (documentStatus === 'approved') {
-    message =
-        'Document approved successfully. Supported employee fields have been updated.';
+    if (decision === "reject") {
+      message = "Document rejected successfully.";
+    } else if (documentStatus === "verified") {
+      message = "Document verified. Profile-change approval is still required.";
+    } else if (documentStatus === "approved") {
+      message = "Document approved successfully. Supported employee fields have been updated.";
     } else {
-    message = 'Document review completed.';
+      message = "Document review completed.";
     }
 
-    return NextResponse.json({
-    success: true,
-    message,
-    document: data,
-    });
-  } catch (error) {
-    console.error('Document verification API error:', error);
-
     return NextResponse.json(
-      { error: 'An unexpected error occurred while reviewing the document.' },
-      { status: 500 }
+      { success: true, message, document: data },
+      { headers: { "Cache-Control": "no-store" } }
+    );
+  } catch (error) {
+    console.error("Document verification API error:", error);
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "Failed to review document." },
+      { status: 500, headers: { "Cache-Control": "no-store" } }
     );
   }
 }

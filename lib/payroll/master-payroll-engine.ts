@@ -117,6 +117,7 @@ export interface MasterPayrollRow {
   arrears: number;
 
   working_days: number;
+  pending_days: number;
   pay_days: number;
   gross_salary: number;
 
@@ -158,6 +159,8 @@ export interface MasterRegisterTotals {
   special_allowance: number;
   arrears: number;
   working_days: number;
+  pending_days: number;
+  lop_days: number;
   pay_days: number;
   gross_salary: number;
   incentive: number;
@@ -259,7 +262,8 @@ export function calculateMasterPayrollRow(
   existingPayslip?: Record<string, unknown> | null,
   
   pendingStatutory?: { pf: number; esi: number },
-  employeeDaysInPeriod?: number
+  employeeDaysInPeriod?: number,
+  pendingDays: number = 0
 ): MasterPayrollRow {
   const ctc = getMonthlyCtc(emp.salary);
 
@@ -279,6 +283,8 @@ export function calculateMasterPayrollRow(
     Math.floor(employeeDaysInPeriod ?? daysInMonth)
   );
 
+  const pendingDaysCount = round2(Math.min(workingDays, Math.max(0, Number(pendingDays) || 0)));
+
   const requestedLopDays = Math.max(
     0,
     adjustments?.lopDays !== undefined
@@ -288,8 +294,8 @@ export function calculateMasterPayrollRow(
         : Number(existingPayslip?.lop_days || 0)
   );
 
-  const lopDays = round2(Math.min(workingDays, requestedLopDays));
-  const payDays = Math.max(0, workingDays - lopDays);
+  const lopDays = round2(Math.min(Math.max(0, workingDays - pendingDaysCount), requestedLopDays));
+  const payDays = Math.max(0, workingDays - pendingDaysCount - lopDays);
 
   // Earnings components
   const basic = round2(ctc * 0.5);
@@ -467,6 +473,7 @@ export function calculateMasterPayrollRow(
     arrears,
 
     working_days: workingDays,
+    pending_days: pendingDaysCount,
     pay_days: payDays,
     gross_salary: grossSalary,
 
@@ -511,6 +518,8 @@ export function calculateRegisterTotals(
     special_allowance: 0,
     arrears: 0,
     working_days: 0,
+    pending_days: 0,
+    lop_days: 0,
     pay_days: 0,
     gross_salary: 0,
     incentive: 0,
@@ -538,6 +547,8 @@ export function calculateRegisterTotals(
     totals.special_allowance += row.special_allowance;
     totals.arrears += row.arrears;
     totals.working_days += row.working_days;
+    totals.pending_days += row.pending_days;
+    totals.lop_days += row.lop_days;
     totals.pay_days += row.pay_days;
     totals.gross_salary += row.gross_salary;
     totals.incentive += row.incentive;
@@ -761,6 +772,8 @@ export interface LopCalculationOptions {
     is_optional?: boolean;
   }>;
   workingSaturdays?: number[];
+  workingDates?: string[];
+  pendingDates?: string[];
 }
 
 export function calculateEmployeeLopDays(
@@ -786,6 +799,8 @@ export function calculateEmployeeLopDays(
   }
 
   const workingSatSet = new Set(options?.workingSaturdays ?? []);
+  const workingDateSet = options?.workingDates ? new Set(options.workingDates.map((d) => String(d).slice(0, 10))) : null;
+  const pendingDateSet = new Set((options?.pendingDates ?? []).map((d) => String(d).slice(0, 10)));
 
   const joinDateStr = normalizeDate(options?.joiningDate);
   const exitDateStr = normalizeDate(options?.exitDate);
@@ -874,12 +889,18 @@ export function calculateEmployeeLopDays(
       isSaturday && workingSatSet.has(dayOfMonth);
     const isHoliday = holidayDates.has(dateStr);
 
-    const isWorkingDay =
-      !isSunday &&
-      (!isSaturday || isWorkingSaturday) &&
-      !isHoliday;
+    const isWorkingDay = workingDateSet
+      ? workingDateSet.has(dateStr)
+      : !isSunday &&
+        (!isSaturday || isWorkingSaturday) &&
+        !isHoliday;
 
     if (!isWorkingDay) {
+      cur.setDate(cur.getDate() + 1);
+      continue;
+    }
+
+    if ((workingDateSet && !workingDateSet.has(dateStr)) || pendingDateSet.has(dateStr)) {
       cur.setDate(cur.getDate() + 1);
       continue;
     }
@@ -922,6 +943,7 @@ export function calculateEmployeeLopDays(
   // never dates before joining or after exit.
   if (
     totalWorkingDays > 0 &&
+    pendingDateSet.size === 0 &&
     presentDays === 0 &&
     paidLeaveDays === 0
   ) {

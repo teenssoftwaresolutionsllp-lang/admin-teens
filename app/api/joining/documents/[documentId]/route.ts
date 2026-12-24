@@ -1,41 +1,10 @@
-import { NextResponse } from "next/server";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { NextRequest, NextResponse } from "next/server";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 import { getS3Object } from "@/lib/s3";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
-
-async function authorizeHr() {
-  const supabase = await createClient();
-
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
-
-  if (authError || !user) {
-    return { error: "Unauthorized", status: 401 as const };
-  }
-
-  const admin = await createAdminClient();
-
-  const { data: profile, error } = await admin
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  if (error) {
-    console.error("Document role check failed:", error.message);
-    return { error: "Unable to verify access", status: 500 as const };
-  }
-
-  if (profile?.role !== "hr") {
-    return { error: "HR access required", status: 403 as const };
-  }
-
-  return { admin };
-}
 
 const allowedDocuments = [
   "offer_letter",
@@ -46,22 +15,28 @@ const allowedDocuments = [
 
 const allowedExtensions = ["pdf", "doc", "docx"];
 
+type DocumentRecord = {
+  id: string;
+  candidate_id: string;
+  document_type: string;
+  storage_path: string | null;
+  version: number;
+  file_name: string | null;
+  mime_type: string | null;
+};
+
 export async function GET(
-  _request: Request,
+  request: NextRequest,
   context: { params: Promise<{ documentId: string }> }
 ) {
   try {
-    const auth = await authorizeHr();
+    const accessToken = request.cookies.get("hrms_access_token")?.value;
 
-    if ("error" in auth) {
-      return NextResponse.json(
-        { error: auth.error },
-        { status: auth.status }
-      );
+    if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     const { documentId } = await context.params;
-
     const uuidPattern =
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -72,21 +47,29 @@ export async function GET(
       );
     }
 
-    const { data: record, error } = await auth.admin
-      .from("joining_documents")
-      .select(
-        "id, candidate_id, document_type, storage_path, s3_key, version, file_name, mime_type"
-      )
-      .eq("id", documentId)
-      .in("document_type", allowedDocuments)
-      .maybeSingle();
+    const record = await withCognitoTransaction(
+      accessToken,
+      async (client) => {
+        const result = await client.query<{ result: DocumentRecord | null }>(
+          `SELECT public.get_joining_document_read_data($1::uuid) AS result`,
+          [documentId]
+        );
 
-    if (error) throw error;
+        return result.rows[0]?.result ?? null;
+      }
+    );
 
     if (!record) {
       return NextResponse.json(
         { error: "Joining document not found." },
         { status: 404 }
+      );
+    }
+
+    if (!allowedDocuments.includes(record.document_type)) {
+      return NextResponse.json(
+        { error: "Unsupported document type." },
+        { status: 400 }
       );
     }
 
@@ -104,8 +87,8 @@ export async function GET(
       experience_document: "Experience-Document.pdf",
     };
 
-    const fileName = record.file_name || defaultNames[record.document_type];
-
+    const fileName =
+      record.file_name || defaultNames[record.document_type] || "document.pdf";
     const extension = fileName.split(".").pop()?.toLowerCase() || "pdf";
 
     if (!allowedExtensions.includes(extension)) {
@@ -121,22 +104,37 @@ export async function GET(
       docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     };
 
-    const contentType =
-      record.mime_type || mimeTypes[extension] || "application/octet-stream";
+    const contentType = record.mime_type || mimeTypes[extension];
 
-      if (!record.s3_key) {
-      return NextResponse.json(
-        {
-          error: "This document has not yet been migrated to AWS S3.",
-        },
-        { status: 404 }
-      );
+    let s3Object;
+
+    try {
+      s3Object = await getS3Object(record.storage_path);
+    } catch (error) {
+      const s3Error = error as {
+        name?: string;
+        $metadata?: { httpStatusCode?: number };
+      };
+
+      if (
+        s3Error.name === "NoSuchKey" ||
+        s3Error.name === "NotFound" ||
+        s3Error.$metadata?.httpStatusCode === 404
+      ) {
+        return NextResponse.json(
+          { error: "Document file is not available in AWS S3." },
+          { status: 404 }
+        );
+      }
+
+      throw error;
     }
 
-    const s3Object = await getS3Object(record.s3_key);
-
     if (!s3Object.Body) {
-      throw new Error("S3 returned an empty document.");
+      return NextResponse.json(
+        { error: "Document file is empty in AWS S3." },
+        { status: 404 }
+      );
     }
 
     const fileBytes = await s3Object.Body.transformToByteArray();
@@ -145,8 +143,6 @@ export async function GET(
 
     const safeFileName = fileName.replace(/["\r\n]/g, "_");
     const encodedFileName = encodeURIComponent(safeFileName);
-
-    // PDFs can be previewed in the browser. Word files download.
     const disposition = extension === "pdf" ? "inline" : "attachment";
 
     return new Response(responseBody, {
@@ -160,6 +156,15 @@ export async function GET(
       },
     });
   } catch (error) {
+    const dbError = error as { code?: string };
+
+    if (dbError.code === "42501") {
+      return NextResponse.json(
+        { error: "HR or CEO access required." },
+        { status: 403 }
+      );
+    }
+
     console.error("[Joining Document] Retrieval failed:", error);
 
     return NextResponse.json(

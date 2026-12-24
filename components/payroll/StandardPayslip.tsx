@@ -34,6 +34,7 @@ export type StandardPayslipProps = {
   workingDays?: number;
   paidDays?: number;
   paidLeaves?: number;
+  pendingDays?: number;
   lopDays?: number;
 
   grossSalaryBeforeLOP: number;

@@ -1,7 +1,8 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from 'node:crypto';
 import { uploadToS3, deleteS3Object } from '@/lib/s3';
-import { createClient, createAdminClient } from '@/lib/supabase-server';
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 import { revalidatePath } from 'next/cache';
 import { getPath } from 'pdf-parse/worker';
 import { PDFParse } from 'pdf-parse';
@@ -60,71 +61,6 @@ const ID_DOCUMENT_TYPES = [
   'Passport',
 ];
 
-// ======================================================
-// HR INFORMATIONAL NOTIFICATION
-// ======================================================
-
-async function notifyHRAboutCertification(
-  employeeId: string,
-  documentName: string
-) {
-  try {
-    const admin = await createAdminClient();
-
-    const { data: hrProfiles, error: hrError } = await admin
-      .from('profiles')
-      .select('id')
-      .eq('role', 'hr');
-
-    if (hrError) {
-      console.error(
-        'Failed to fetch HR profiles for certification notification:',
-        hrError
-      );
-      return;
-    }
-
-    if (!hrProfiles?.length) {
-      console.log(
-        'No HR profiles found for certification notification.'
-      );
-      return;
-    }
-
-    const notifications = hrProfiles.map((hr) => ({
-      recipient_user_id: hr.id,
-      employee_id: employeeId,
-      title: 'Professional Certification Uploaded',
-      message: `An employee uploaded a Professional Certification: ${documentName}.`,
-      type: 'document_upload',
-      is_read: false,
-    }));
-
-    const { error: notificationError } = await admin
-      .from('notifications')
-      .insert(notifications);
-
-    if (notificationError) {
-      console.error(
-        'Professional Certification notification failed:',
-        notificationError
-      );
-      return;
-    }
-
-    console.log(
-      'Professional Certification notifications sent to HR.'
-    );
-  } catch (error) {
-    // Notification failure must not undo a successful upload.
-    console.error(
-      'Professional Certification notification error:',
-      error
-    );
-  }
-}
-
-// ======================================================
 // EXTRACT AADHAAR NUMBER
 // ======================================================
 
@@ -875,7 +811,8 @@ type S3UploadResult = {
   key: string;
 };
 
-export async function POST(request: Request) {
+
+export async function POST(request: NextRequest) {
   let uploadResult: S3UploadResult | null = null;
 
   try {
@@ -1070,321 +1007,147 @@ export async function POST(request: Request) {
     }
 
     // ==================================================
-    // AUTHENTICATE USER AND AUTHORIZE EMPLOYEE ACCESS
+    // COGNITO AUTHENTICATION + RDS EMPLOYEE AUTHORIZATION
     // ==================================================
 
-    const supabase = await createClient();
+    const accessToken = request.cookies.get("hrms_access_token")?.value;
 
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
+    if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
       return NextResponse.json(
-        { error: 'Unauthorized. Please log in again.' },
+        { error: "Unauthorized. Please log in again." },
         { status: 401 }
       );
     }
 
-    const { data: profile, error: profileError } = await supabase
-      .from('profiles')
-      .select('id, role')
-      .eq('id', user.id)
-      .maybeSingle();
-
-    if (profileError || !profile) {
-      return NextResponse.json(
-        { error: 'Unable to verify your account permissions.' },
-        { status: 403 }
-      );
-    }
-
-    const role = String(profile.role || '').toLowerCase();
-
-    const {
-      data: targetEmployee,
-      error: employeeError,
-    } = await supabase
-      .from('employees')
-      .select('id, user_id')
-      .eq('id', employee_id)
-      .maybeSingle();
-
-    if (employeeError || !targetEmployee) {
-      return NextResponse.json(
-        { error: 'Employee not found.' },
-        { status: 404 }
-      );
-    }
-
-    if (role === 'employee') {
-      if (targetEmployee.user_id !== user.id) {
-        return NextResponse.json(
-          {
-            error:
-              'You can only upload documents for your own profile.',
-          },
-          { status: 403 }
+    const authorization = await withCognitoTransaction(
+      accessToken,
+      async (client, actorId) => {
+        const result = await client.query(
+          `SELECT lower(p.role) AS role,
+                  e.id AS employee_id,
+                  e.user_id
+             FROM public.profiles p
+             LEFT JOIN public.employees e ON e.id = $2::uuid
+            WHERE p.id = $1::uuid`,
+          [actorId, employee_id]
         );
+
+        if (!result.rows.length) {
+          return { status: 403, error: "Unable to verify your account permissions." };
+        }
+
+        const row = result.rows[0];
+
+        if (!row.employee_id) {
+          return { status: 404, error: "Employee not found." };
+        }
+
+        if (row.role === "employee" && row.user_id !== actorId) {
+          return {
+            status: 403,
+            error: "You can only upload documents for your own profile.",
+          };
+        }
+
+        if (!["employee", "hr", "ceo"].includes(row.role)) {
+          return {
+            status: 403,
+            error: "You do not have permission to upload documents.",
+          };
+        }
+
+        return { status: 200 };
       }
-    } else if (role !== 'hr' && role !== 'ceo') {
-      return NextResponse.json(
-        {
-          error:
-            'You do not have permission to upload documents.',
-        },
-        { status: 403 }
-      );
-    }
-
-    // ==================================================
-    // SUPABASE DOCUMENT SETTINGS
-    // ==================================================
-
-    const allowsMultiple = MULTIPLE_DOCUMENT_TYPES.includes(
-      document_type
     );
 
-    // Professional Certification is intentionally NOT
-    // included in HR_VERIFICATION_DOCUMENT_TYPES.
+    if (authorization.status !== 200) {
+      return NextResponse.json(
+        { error: authorization.error },
+        { status: authorization.status }
+      );
+    }
+
+    // ==================================================
+    // RDS DOCUMENT LOOKUP
+    // ==================================================
+
+    const allowsMultiple = MULTIPLE_DOCUMENT_TYPES.includes(document_type);
     const verificationRequired =
       HR_VERIFICATION_DOCUMENT_TYPES.includes(document_type);
+    const requiresApproval = verificationRequired;
 
-    let requiresApproval = verificationRequired;
-
-    let existingDocument: {
-    id?: string;
-    s3_key?: string | null;
-    cloudinary_public_id?: string | null;
-    cloudinary_resource_type?: string | null;
-    [key: string]: unknown;
-  } | null = null;
-
-    // ==================================================
-    // FIND EXISTING DOCUMENT
-    // ==================================================
+    let existingDocument: Record<string, any> | null = null;
 
     if (!allowsMultiple) {
-      if (verificationRequired) {
-        const { data, error } = await supabase
-          .from('employee_documents')
-          .select('*')
-          .eq('employee_id', employee_id)
-          .eq('document_type', document_type)
-          .eq('verification_status', 'approved')
-          .order('uploaded_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (error) {
-          console.error(
-            'Failed to find approved document:',
-            error
-          );
-
-          return NextResponse.json(
-            { message: 'Failed to check the existing document' },
-            { status: 500 }
-          );
-        }
-
-        existingDocument = data;
-
-        // Sensitive documents continue to require HR approval.
-        requiresApproval = true;
-
-        // Prevent duplicate uploads while HR verification is pending.
-        const {
-          data: pendingDocument,
-          error: pendingError,
-        } = await supabase
-          .from('employee_documents')
-          .select('id')
-          .eq('employee_id', employee_id)
-          .eq('document_type', document_type)
-          .eq('verification_status', 'pending')
-          .limit(1)
-          .maybeSingle();
-
-        if (pendingError) {
-          console.error(
-            'Failed to check pending document:',
-            pendingError
-          );
-
-          return NextResponse.json(
-            { message: 'Failed to check pending verification' },
-            { status: 500 }
-          );
-        }
-
-        if (pendingDocument) {
-          return NextResponse.json(
-            {
-              message:
-                'A document of this type is already awaiting HR approval.',
-            },
-            { status: 409 }
-          );
-        }
-      } else {
-        // For Professional Certification and other direct-upload
-        // document types, find the latest existing record.
-        const { data, error } = await supabase
-          .from('employee_documents')
-          .select('*')
-          .eq('employee_id', employee_id)
-          .eq('document_type', document_type)
-          .order('uploaded_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (error) {
-          console.error(
-            'Failed to find existing document:',
-            error
-          );
-
-          return NextResponse.json(
-            { message: 'Failed to check the existing document' },
-            { status: 500 }
-          );
-        }
-
-        existingDocument = data;
-      }
-    }
-
-    // ======================================================
-    // FIND AN EXISTING REQUEST FOR A REJECTED DOCUMENT
-    // ======================================================
-
-    const normalizedUploadType = document_type.trim().toLowerCase();
-
-    const isSensitiveUpload = [
-      'aadhar card',
-      'aadhaar card',
-      'pan card',
-      'passport',
-      'bank passbook',
-    ].includes(normalizedUploadType);
-
-    let replacementProfileRequest: {
-      id: string;
-      employee_id: string;
-      requested_changes: Record<string, unknown>;
-      status: string;
-    } | null = null;
-
-    if (isSensitiveUpload && identityNumber) {
-      const admin = await createAdminClient();
-
-      const identityField =
-        ['aadhar card', 'aadhaar card'].includes(normalizedUploadType)
-          ? 'aadhar_number'
-          : normalizedUploadType === 'pan card'
-            ? 'pan_number'
-            : normalizedUploadType === 'passport'
-              ? 'passport_number'
-              : null;
-
-      if (identityField) {
-        const {
-          data: requests,
-          error: requestLookupError,
-        } = await admin
-          .from('profile_change_requests')
-          .select('id, employee_id, requested_changes, status')
-          .eq('employee_id', employee_id)
-          .eq('status', 'pending');
-
-        if (requestLookupError) {
-          console.error(
-            'Failed to look up existing profile-change requests:',
-            requestLookupError
-          );
-
-          return NextResponse.json(
-            {
-              error:
-                'Could not check the existing profile-change request.',
-            },
-            { status: 500 }
-          );
-        }
-
-        const matchingRequests = (requests ?? []).filter(
-          (item: { requested_changes?: Record<string, unknown> | null }) => {
-            const changes = item.requested_changes;
-
-            return (
-              changes &&
-              typeof changes === 'object' &&
-              String((changes as Record<string, unknown>)[identityField] ?? '')
-                .trim()
-                .toUpperCase() ===
-                identityNumber!.trim().toUpperCase()
+      const lookup = await withCognitoTransaction(
+        accessToken,
+        async (client) => {
+          if (requiresApproval) {
+            const approved = await client.query(
+              `SELECT *
+                 FROM public.employee_documents
+                WHERE employee_id = $1::uuid
+                  AND document_type = $2
+                  AND verification_status = 'approved'
+                ORDER BY uploaded_at DESC
+                LIMIT 1`,
+              [employee_id, document_type]
             );
+
+            const pending = await client.query(
+              `SELECT id
+                 FROM public.employee_documents
+                WHERE employee_id = $1::uuid
+                  AND document_type = $2
+                  AND verification_status = 'pending'
+                LIMIT 1`,
+              [employee_id, document_type]
+            );
+
+            return {
+              existing: approved.rows[0] ?? null,
+              pending: pending.rows.length > 0,
+            };
           }
+
+          const result = await client.query(
+            `SELECT *
+               FROM public.employee_documents
+              WHERE employee_id = $1::uuid
+                AND document_type = $2
+              ORDER BY uploaded_at DESC
+              LIMIT 1`,
+            [employee_id, document_type]
+          );
+
+          return { existing: result.rows[0] ?? null, pending: false };
+        }
+      );
+
+      if (lookup.pending) {
+        return NextResponse.json(
+          { message: "A document of this type is already awaiting HR approval." },
+          { status: 409 }
         );
-
-        for (const candidate of matchingRequests as Array<{
-          id: string;
-          employee_id: string;
-          requested_changes: Record<string, unknown>;
-          status: string;
-        }>) {
-          const {
-            data: rejectedDocs,
-            error: rejectedLookupError,
-          } = await admin
-            .from('employee_documents')
-            .select('id')
-            .eq('employee_id', employee_id)
-            .eq('profile_change_request_id', candidate.id)
-            .eq('verification_status', 'rejected')
-            .ilike('document_type', document_type)
-            .limit(2);
-
-          if (rejectedLookupError) {
-            console.error(
-              'Failed to inspect rejected replacement documents:',
-              rejectedLookupError
-            );
-
-            return NextResponse.json(
-              {
-                error:
-                  'Could not validate the rejected document.',
-              },
-              { status: 500 }
-            );
-          }
-
-          if (rejectedDocs && rejectedDocs.length > 0) {
-            if (replacementProfileRequest) {
-              return NextResponse.json(
-                {
-                  error:
-                    'Multiple pending requests match this document. Ask HR to resolve them before uploading a replacement.',
-                },
-                { status: 409 }
-              );
-            }
-
-            replacementProfileRequest = candidate;
-          }
-        }
       }
+
+      existingDocument = lookup.existing;
     }
 
+    const normalizedDocumentType = document_type.trim().toLowerCase();
+    const isSensitiveUpload = [
+      "aadhar card",
+      "aadhaar card",
+      "pan card",
+      "passport",
+      "bank passbook",
+    ].includes(normalizedDocumentType);
+
     // ==================================================
-    // AWS S3 UPLOAD
+    // UPLOAD TO PRIVATE S3
     // ==================================================
 
-    const safeFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-
+    const safeFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
     const s3Key = `employee-documents/${employee_id}/${randomUUID()}-${safeFileName}`;
 
     uploadResult = await uploadToS3({
@@ -1395,599 +1158,138 @@ export async function POST(request: Request) {
     });
 
     // ==================================================
-    // IDENTITY DATABASE FIELDS
+    // SAVE THROUGH THE RDS SECURITY-DEFINER FUNCTION
     // ==================================================
 
-    const identityFields: Record<string, string> = {};
+    const documentId = existingDocument?.id
+      ? String(existingDocument.id)
+      : randomUUID();
 
-    if (document_type === 'Aadhar Card' && identityNumber) {
-      identityFields.aadhaar_number = identityNumber;
-    }
+    const documentPayload: Record<string, unknown> = {
+      id: documentId,
+      employee_id,
+      document_type,
+      document_name: document_name.trim(),
+      document_url: `/api/documents/${documentId}/view`,
+      s3_key: uploadResult.key,
+      verification_required: verificationRequired,
+      professional_certification: isProfessionalCertification,
+      verification_status: isProfessionalCertification ? "approved" : undefined,
+      ...(document_type === "Aadhar Card" || document_type === "Aadhaar Card"
+        ? identityNumber ? { aadhaar_number: identityNumber } : {}
+        : {}),
+      ...(document_type === "PAN Card"
+        ? identityNumber ? { pan_number: identityNumber } : {}
+        : {}),
+      ...(document_type === "Passport"
+        ? identityNumber ? { passport_number: identityNumber } : {}
+        : {}),
+      ...(isBankPassbook
+        ? {
+            bank_name: bankName,
+            bank_account_number: bankAccountNumber,
+            ifsc_code: bankIFSC,
+          }
+        : {}),
+    };
 
-    if (document_type === 'PAN Card' && identityNumber) {
-      identityFields.pan_number = identityNumber;
-    }
-
-    if (document_type === 'Passport' && identityNumber) {
-      identityFields.passport_number = identityNumber;
-    }
-
-    // ======================================================
-    // SAVE DOCUMENTS THAT REQUIRE HR APPROVAL
-    // ======================================================
-
-    if (requiresApproval) {
-      const pendingDocumentId = randomUUID();
-      const pendingDocumentFields: Record<string, unknown> = {
-          id: pendingDocumentId,
-          employee_id,
-          document_type,
-          document_name: document_name.trim(),
-          document_url: `/api/documents/${pendingDocumentId}/view`,
-          s3_key: uploadResult.key,
-          verification_status: 'pending',
-          previous_document_id: existingDocument?.id ?? null,
-          ...identityFields,
-};
-
-      if (isBankPassbook) {
-        pendingDocumentFields.bank_name = bankName;
-        pendingDocumentFields.bank_account_number = bankAccountNumber;
-        pendingDocumentFields.ifsc_code = bankIFSC;
-      }
-
-      const {
-        data: pendingDocument,
-        error: pendingInsertError,
-      } = await supabase
-        .from('employee_documents')
-        .insert(pendingDocumentFields)
-        .select()
-        .single();
-
-      if (pendingInsertError) {
-        console.error(
-          'Failed to save pending document:',
-          pendingInsertError
+    const saveResult = await withCognitoTransaction(
+      accessToken,
+      async (client) => {
+        const result = await client.query(
+          `SELECT public.save_employee_document_upload(
+             $1::uuid,
+             $2::jsonb,
+             $3::boolean,
+             $4::boolean,
+             $5::uuid
+           ) AS result`,
+          [
+            employee_id,
+            JSON.stringify(documentPayload),
+            requiresApproval,
+            isSensitiveUpload,
+            existingDocument?.id ?? null,
+          ]
         );
 
-        try {
-          if (uploadResult?.key) {
-              await deleteS3Object(uploadResult.key);
-            }
-          } catch (cleanupError) {
-            console.error(
-              'Pending document S3 cleanup failed:',
-              cleanupError
-            );
-          }
-
-        uploadResult = null;
-
-        return NextResponse.json(
-          {
-            error:
-              'The document was uploaded but could not be submitted for HR approval.',
-          },
-          { status: 500 }
-        );
+        return result.rows[0]?.result;
       }
+    );
 
-      // ======================================================
-      // CREATE AND LINK PROFILE CHANGE REQUEST
-      // ======================================================
+    if (!saveResult?.ok) {
+      const status =
+        Number.isInteger(saveResult?.status) &&
+        saveResult.status >= 400 &&
+        saveResult.status <= 599
+          ? saveResult.status
+          : 500;
 
-      const normalizedDocumentType = String(document_type)
-        .trim()
-        .toLowerCase();
+      throw new Error(
+        `${status}:${saveResult?.error ?? "Document could not be saved."}`
+      );
+    }
 
-      const isSensitiveDocument = [
-        'aadhar card',
-        'aadhaar card',
-        'pan card',
-        'passport',
-        'bank passbook',
-      ].includes(normalizedDocumentType);
+    const savedDocument = saveResult.document;
+    const oldS3Key = saveResult.old_s3_key;
 
-      let linkedProfileChangeRequest: {
-        id: string;
-        employee_id: string;
-        requested_changes: Record<string, unknown>;
-        status: string;
-      } | null = null;
-
-      if (isSensitiveDocument) {
-        const admin = await createAdminClient();
-
-        const requestedChanges: Record<string, string> = {};
-
-        if (
-          ['aadhar card', 'aadhaar card'].includes(
-            normalizedDocumentType
-          ) &&
-          identityNumber
-        ) {
-          requestedChanges.aadhar_number = identityNumber;
-        }
-
-        if (
-          normalizedDocumentType === 'pan card' &&
-          identityNumber
-        ) {
-          requestedChanges.pan_number = identityNumber;
-        }
-
-        if (
-          normalizedDocumentType === 'passport' &&
-          identityNumber
-        ) {
-          requestedChanges.passport_number = identityNumber;
-        }
-
-        if (normalizedDocumentType === 'bank passbook') {
-          if (bankName) {
-            requestedChanges.bank_name = bankName;
-          }
-
-          if (bankAccountNumber) {
-            requestedChanges.bank_account_number =
-              bankAccountNumber;
-          }
-
-          if (bankIFSC) {
-            requestedChanges.ifsc_code = bankIFSC;
-          }
-        }
-
-        let profileRequest = replacementProfileRequest;
-        let createdNewProfileRequest = false;
-
-        if (!profileRequest) {
-          const {
-            data: newProfileRequest,
-            error: requestInsertError,
-          } = await admin
-            .from('profile_change_requests')
-            .insert({
-              employee_id,
-              requested_changes: requestedChanges,
-              previous_values: {},
-              status: 'pending',
-            })
-            .select('id, employee_id, requested_changes, status')
-            .single();
-
-          if (requestInsertError || !newProfileRequest) {
-            console.error(
-              'Failed to create automatic profile-change request:',
-              requestInsertError
-            );
-
-            await admin
-              .from('employee_documents')
-              .delete()
-              .eq('id', pendingDocument.id)
-              .eq('employee_id', employee_id);
-
-           try {
-              if (uploadResult?.key) {
-                await deleteS3Object(uploadResult.key);
-              }
-            } catch (cleanupError) {
-              console.error(
-                'S3 cleanup failed:',
-                cleanupError
-              );
-            }
-
-            uploadResult = null;
-
-            return NextResponse.json(
-              {
-                error:
-                  'The document was uploaded, but its profile-change request could not be created. Please retry.',
-              },
-              { status: 500 }
-            );
-          }
-
-          profileRequest = newProfileRequest;
-          createdNewProfileRequest = true;
-        }
-
-        // Link the newly uploaded pending document.
-        const {
-          data: linkedDocument,
-          error: linkError,
-        } = await admin
-          .from('employee_documents')
-          .update({
-            profile_change_request_id: profileRequest.id,
-            profile_change_approved: false,
-          })
-          .eq('id', pendingDocument.id)
-          .eq('employee_id', employee_id)
-          .eq('verification_status', 'pending')
-          .is('profile_change_request_id', null)
-          .select('id')
-          .maybeSingle();
-
-        if (linkError || !linkedDocument) {
-          console.error(
-            'Failed to link profile-change request:',
-            linkError
-          );
-
-          if (createdNewProfileRequest) {
-            await admin
-              .from('profile_change_requests')
-              .delete()
-              .eq('id', profileRequest.id)
-              .eq('employee_id', employee_id)
-              .eq('status', 'pending');
-          }
-
-          await admin
-            .from('employee_documents')
-            .delete()
-            .eq('id', pendingDocument.id)
-            .eq('employee_id', employee_id);
-
-          try {
-            if (uploadResult?.key) {
-                await deleteS3Object(uploadResult.key);
-              }
-            } catch (cleanupError) {
-              console.error(
-                'S3 cleanup failed:',
-                cleanupError
-              );
-            }
-
-          uploadResult = null;
-
-          return NextResponse.json(
-            {
-              error:
-                'The profile-change request could not be linked to the document. Please retry.',
-            },
-            { status: 500 }
-          );
-        }
-
-        linkedProfileChangeRequest = profileRequest;
-      }
-
-      // ======================================================
-      // SEND DOCUMENT UPLOAD NOTIFICATION TO HR
-      // ======================================================
-
+    // The old object is removed only after the RDS transaction commits.
+    if (oldS3Key && oldS3Key !== uploadResult.key) {
       try {
-        const notificationAdmin = await createAdminClient();
-
-        const {
-          data: hrProfiles,
-          error: hrError,
-        } = await notificationAdmin
-          .from('profiles')
-          .select('id')
-          .eq('role', 'hr');
-
-        if (hrError) {
-          console.error(
-            'Failed to fetch HR profiles for document notification:',
-            hrError
-          );
-        } else if (hrProfiles && hrProfiles.length > 0) {
-          const notificationRows = hrProfiles.map((hrProfile) => ({
-            recipient_user_id: hrProfile.id,
-            employee_id: employee_id,
-            title: 'New Document Uploaded',
-            message: `A ${document_type} document (${document_name.trim()}) has been uploaded and is waiting for HR verification.`,
-            type: 'document_upload',
-            is_read: false,
-          }));
-
-          const {
-            error: notificationError,
-          } = await notificationAdmin
-            .from('notifications')
-            .insert(notificationRows);
-
-          if (notificationError) {
-            console.error(
-              'Document upload notification failed:',
-              notificationError
-            );
-          } else {
-            console.log(
-              'Document upload notifications sent to HR successfully.'
-            );
-          }
-        }
-      } catch (notificationError) {
-        console.error(
-          'Document notification error:',
-          notificationError
-        );
+        await deleteS3Object(oldS3Key);
+      } catch (cleanupError) {
+        console.error("Old S3 document cleanup failed:", cleanupError);
       }
-
-      // ==================================================
-      // REVALIDATE
-      // ==================================================
-
-      revalidatePath(`/dashboard/employees/${employee_id}`);
-
-      return NextResponse.json(
-        {
-          message: `${document_type} uploaded and submitted for HR approval.`,
-          document: {
-            ...pendingDocument,
-            profile_change_request_id:
-              linkedProfileChangeRequest?.id ?? null,
-          },
-          profileChangeRequest: linkedProfileChangeRequest,
-          verificationStatus: 'pending',
-          replaced: Boolean(existingDocument),
-        },
-        { status: 201 }
-      );
     }
-
-    // ==================================================
-    // REPLACE EXISTING DIRECT-UPLOAD DOCUMENT
-    // ==================================================
-
-    if (existingDocument) {
-      const {
-        data: updatedDocument,
-        error: updateError,
-      } = await supabase
-        .from('employee_documents')
-        .update({
-          document_name: document_name.trim(),
-          document_url: `/api/documents/${existingDocument.id}/view`,
-          s3_key: uploadResult.key,
-          // Professional Certification is directly saved.
-          // This is not an HR approval request.
-          ...(isProfessionalCertification
-            ? {
-                verification_status: 'approved',
-              }
-            : {}),
-
-          ...identityFields,
-        })
-        .eq('id', existingDocument.id)
-        .select()
-        .single();
-
-      if (updateError) {
-        console.error(
-          'Error updating document record:',
-          updateError
-        );
-
-        try {
-            if (uploadResult?.key) {
-              await deleteS3Object(uploadResult.key);
-            }
-          } catch (cleanupError) {
-            console.error(
-              'S3 cleanup error:',
-              cleanupError
-            );
-          }
-
-        uploadResult = null;
-
-        return NextResponse.json(
-          {
-            error:
-              `File uploaded but document record could not be updated: ${updateError.message}`,
-          },
-          { status: 500 }
-        );
-      }
-
-      // ==================================================
-      // DELETE OLD S3 FILE
-      // ==================================================
-
-      if (existingDocument.s3_key) {
-        try {
-            await deleteS3Object(existingDocument.s3_key);
-          } catch (s3Error) {
-            console.error(
-              'Error deleting old S3 file:',
-              s3Error
-            );
-          }
-        }
-
-      // ==================================================
-      // HR INFORMATIONAL NOTIFICATION
-      // ==================================================
-
-      if (isProfessionalCertification) {
-        await notifyHRAboutCertification(
-          employee_id,
-          document_name.trim()
-        );
-      }
-
-      // ==================================================
-      // REVALIDATE
-      // ==================================================
-
-      revalidatePath(`/dashboard/employees/${employee_id}`);
-
-      return NextResponse.json({
-        message: isProfessionalCertification
-          ? 'Professional Certification replaced successfully.'
-          : `${document_type} replaced successfully`,
-        url: `/api/documents/${existingDocument.id}/view`,
-        s3_key: uploadResult.key,
-        document: updatedDocument,
-        replaced: true,
-        verificationStatus: isProfessionalCertification
-          ? 'approved'
-          : updatedDocument.verification_status ?? null,
-        extractedDetails: {
-          ...(identityNumber
-            ? {
-                ...(document_type === 'Aadhar Card' ||
-                document_type === 'Aadhaar Card'
-                  ? { aadhar_number: identityNumber }
-                  : {}),
-                ...(document_type === 'PAN Card'
-                  ? { pan_number: identityNumber }
-                  : {}),
-                ...(document_type === 'Passport'
-                  ? { passport_number: identityNumber }
-                  : {}),
-              }
-            : {}),
-          ...(isBankPassbook
-            ? {
-                bank_name: bankName,
-                bank_account_number: bankAccountNumber,
-                ifsc_code: bankIFSC,
-              }
-            : {}),
-        },
-      });
-    }
-
-    // ==================================================
-    // INSERT NEW DOCUMENT
-    // ==================================================
-    const newDocumentId = randomUUID();
-    const {
-      data: documentRecord,
-      error: insertError,
-    } = await supabase
-      .from('employee_documents')
-      .insert({
-        employee_id,
-        document_type,
-        document_name: document_name.trim(),
-        id: newDocumentId,
-        document_url: `/api/documents/${newDocumentId}/view`,
-        s3_key: uploadResult.key,
-        ...identityFields,
-
-        ...(verificationRequired
-          ? {
-              verification_status: 'pending',
-              previous_document_id: null,
-            }
-          : {}),
-
-        // Professional Certification is stored directly.
-        // It does not wait for HR approval.
-        ...(isProfessionalCertification
-          ? {
-              verification_status: 'approved',
-            }
-          : {}),
-
-        ...(isBankPassbook
-          ? {
-              bank_name: bankName,
-              bank_account_number: bankAccountNumber,
-              ifsc_code: bankIFSC,
-            }
-          : {}),
-      })
-      .select()
-      .single();
-
-    // ==================================================
-    // INSERT FAILED
-    // ==================================================
-
-    if (insertError) {
-      console.error(
-        'Error saving document record:',
-        insertError
-      );
-
-      try {
-            if (uploadResult?.key) {
-              await deleteS3Object(uploadResult.key);
-            }
-          } catch (cleanupError) {
-            console.error(
-              'S3 cleanup error:',
-              cleanupError
-            );
-          }
-
-      uploadResult = null;
-
-      return NextResponse.json(
-        {
-          error:
-            `File uploaded but document record could not be saved: ${insertError.message}`,
-        },
-        { status: 500 }
-      );
-    }
-
-    // ==================================================
-    // HR INFORMATIONAL NOTIFICATION
-    // ==================================================
-
-    if (isProfessionalCertification) {
-      await notifyHRAboutCertification(
-        employee_id,
-        document_name.trim()
-      );
-    }
-
-    // ==================================================
-    // SUCCESS
-    // ==================================================
 
     revalidatePath(`/dashboard/employees/${employee_id}`);
 
-    return NextResponse.json({
-      message: isProfessionalCertification
-        ? 'Professional Certification uploaded successfully.'
-        : `${document_type} uploaded successfully`,
-      url: `/api/documents/${documentRecord.id}/view`,
-      s3_key: uploadResult.key,
-      document: documentRecord,
-      replaced: false,
-      verificationStatus: isProfessionalCertification
-        ? 'approved'
-        : documentRecord.verification_status ?? null,
+    const extractedDetails = {
+      ...(identityNumber
+        ? {
+            ...(document_type === "Aadhar Card" || document_type === "Aadhaar Card"
+              ? { aadhar_number: identityNumber }
+              : {}),
+            ...(document_type === "PAN Card"
+              ? { pan_number: identityNumber }
+              : {}),
+            ...(document_type === "Passport"
+              ? { passport_number: identityNumber }
+              : {}),
+          }
+        : {}),
+      ...(isBankPassbook
+        ? {
+            bank_name: bankName,
+            bank_account_number: bankAccountNumber,
+            ifsc_code: bankIFSC,
+          }
+        : {}),
+    };
 
-      extractedDetails: {
-        ...(identityNumber
-          ? {
-              ...(document_type === 'Aadhar Card' ||
-              document_type === 'Aadhaar Card'
-                ? { aadhar_number: identityNumber }
-                : {}),
-              ...(document_type === 'PAN Card'
-                ? { pan_number: identityNumber }
-                : {}),
-              ...(document_type === 'Passport'
-                ? { passport_number: identityNumber }
-                : {}),
-            }
-          : {}),
-        ...(isBankPassbook
-          ? {
-              bank_name: bankName,
-              bank_account_number: bankAccountNumber,
-              ifsc_code: bankIFSC,
-            }
-          : {}),
-      },
-    }, { status: 201 });
+    return NextResponse.json(
+      requiresApproval
+        ? {
+            message: `${document_type} uploaded and submitted for HR approval.`,
+            document: savedDocument,
+            profileChangeRequest: saveResult.profile_change_request ?? null,
+            verificationStatus: "pending",
+            replaced: Boolean(existingDocument),
+          }
+        : {
+            message: existingDocument
+              ? `${document_type} replaced successfully.`
+              : `${document_type} uploaded successfully.`,
+            url: `/api/documents/${savedDocument.id}/view`,
+            s3_key: uploadResult.key,
+            document: savedDocument,
+            replaced: Boolean(existingDocument),
+            verificationStatus: savedDocument.verification_status ?? null,
+            extractedDetails,
+          },
+      { status: requiresApproval || !existingDocument ? 201 : 200 }
+    );
+
   } catch (error: unknown) {
     console.error('Upload error:', error);
 
@@ -2010,6 +1312,24 @@ export async function POST(request: Request) {
       error instanceof Error
         ? error.message
         : 'An error occurred during file upload';
+
+    if (message.includes('HRMS_DUPLICATE_PROFILE_CHANGE_REQUEST')) {
+      return NextResponse.json(
+        {
+          error:
+            'Multiple pending requests match this document. Ask HR to resolve them before uploading a replacement.',
+        },
+        { status: 409 }
+      );
+    }
+
+    const statusMatch = message.match(/^(4\d\d|5\d\d):/);
+    if (statusMatch) {
+      return NextResponse.json(
+        { error: message.replace(/^\d{3}:/, '') },
+        { status: Number(statusMatch[1]) }
+      );
+    }
 
     return NextResponse.json(
       {

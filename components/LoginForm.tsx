@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import {
   Mail,
   Lock,
@@ -262,6 +263,14 @@ export default function LoginForm() {
         </button>
       ) : (
         <div className="pt-5 border-t border-slate-100">
+          <div className="mb-4 text-right">
+            <Link
+              href="/forgot-password"
+              className="text-xs font-semibold text-indigo-600 hover:text-indigo-800"
+            >
+              Forgot Password?
+            </Link>
+          </div>
           <div className="flex items-center justify-center gap-1.5 mb-3">
             <Sparkles className="h-3.5 w-3.5 text-indigo-500" />
             <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider text-center">

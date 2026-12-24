@@ -21,6 +21,8 @@ import { Profile } from "@/lib/types";
 interface HeaderProps {
   profile: Profile;
   isReportingManager?: boolean;
+  isBenchManager?: boolean;
+  onMenuClick?: () => void;
 }
 
 interface NotificationItem {
@@ -36,6 +38,8 @@ interface NotificationItem {
 export default function Header({
   profile,
   isReportingManager = false,
+  isBenchManager = false,
+  onMenuClick,
 }: HeaderProps) {
   const pathname = usePathname();
   const router = useRouter();
@@ -457,12 +461,17 @@ export default function Header({
     }
   };
 
-  const badge = isReportingManager
+  const badge = isBenchManager
     ? {
-        label: "Reporting Manager",
-        color: "bg-purple-100 text-purple-800",
+        label: "Bench Manager",
+        color: "bg-indigo-100 text-indigo-800",
       }
-    : getRoleBadge(profile.role);
+    : isReportingManager
+      ? {
+          label: "Reporting Manager",
+          color: "bg-purple-100 text-purple-800",
+        }
+      : getRoleBadge(profile.role);
 
   return (
     <header className="relative sticky top-0 z-30 flex h-auto flex-shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:h-16 sm:px-6 sm:py-0">
@@ -471,7 +480,7 @@ export default function Header({
         <button
           type="button"
           aria-label="Toggle navigation menu"
-          onClick={() => setMobileMenuOpen((previous) => !previous)}
+          onClick={() => onMenuClick ? onMenuClick() : setMobileMenuOpen((previous) => !previous)}
           className="inline-flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-slate-700 transition hover:bg-slate-100 md:hidden"
         >
           {mobileMenuOpen ? (
@@ -753,7 +762,7 @@ export default function Header({
                 </p>
 
                 <p className="text-xs capitalize text-slate-400">
-                  {isReportingManager ? "Reporting Manager" : profile.role}
+                  {isBenchManager ? "Bench Manager" : isReportingManager ? "Reporting Manager" : profile.role}
                 </p>
               </div>
             </div>

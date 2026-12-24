@@ -1,15 +1,31 @@
-import { NextResponse } from 'next/server';
-import { DataStore } from '@/lib/data-store';
-import {
-  createClient,
-  createAdminClient,
-} from '@/lib/supabase-server';
+import { NextRequest, NextResponse } from 'next/server';
+import { withCognitoTransaction } from '@/lib/cognito-identity';
 
 export const dynamic = 'force-dynamic';
 
-// ======================================================
-// CONSTANTS
-// ======================================================
+function json(data: unknown, status = 200) {
+  return NextResponse.json(data, { status });
+}
+
+function getAccessToken(request: NextRequest) {
+  return request.cookies.get('hrms_access_token')?.value;
+}
+
+function errorStatus(error: unknown) {
+  const message = error instanceof Error ? error.message : '';
+  const code = typeof error === 'object' && error !== null && 'code' in error
+    ? String((error as { code?: unknown }).code ?? '')
+    : '';
+  if (code === '42501') return 403;
+  if (code === '22023' || code === '22P02') return 400;
+  if (code === '23505') return 409;
+  if (/unauthorized|authentication required|invalid token|token expired/i.test(message)) return 401;
+  if (/not authorized|permission denied|42501/i.test(message)) return 403;
+  if (/not found/i.test(message)) return 404;
+  if (/already linked|no longer pending|23505/i.test(message)) return 409;
+  if (/invalid|must be|supporting document|required|22023/i.test(message)) return 400;
+  return 500;
+}
 
 const SENSITIVE_DOCUMENT_TYPES = [
   'aadhar card',
@@ -102,896 +118,188 @@ function isValidDateOnly(value: string): boolean {
   );
 }
 
-// ======================================================
-// GET PROFILE CHANGE REQUESTS
-// HR AND CEO ONLY
-// ======================================================
 
-export async function GET() {
+
+// GET: HR and CEO only. Authorization is enforced inside the SECURITY DEFINER function.
+export async function GET(request: NextRequest) {
+  const token = getAccessToken(request);
+  if (!token) return json({ error: 'Unauthorized' }, 401);
+
   try {
-    const supabase = await createClient();
-
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 },
+    const requests = await withCognitoTransaction(token, async (client) => {
+      const result = await client.query<{ result: unknown }>(
+        'SELECT public.get_profile_change_requests_data() AS result'
       );
-    }
-
-    const {
-      data: profile,
-      error: profileError,
-    } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('id', user.id)
-      .maybeSingle();
-
-    if (profileError || !profile) {
-      return NextResponse.json(
-        {
-          error: 'Unable to verify user permissions.',
-        },
-        { status: 403 },
-      );
-    }
-
-    const role = String(profile.role ?? '')
-      .trim()
-      .toLowerCase();
-
-    if (!['hr', 'ceo'].includes(role)) {
-      return NextResponse.json(
-        {
-          error:
-            'Only HR and CEO can view profile change requests.',
-        },
-        { status: 403 },
-      );
-    }
-
-    const requests =
-      await DataStore.getProfileChangeRequests();
-
-    return NextResponse.json(requests);
+      return result.rows[0]?.result ?? [];
+    });
+    return json(requests);
   } catch (error: unknown) {
-    console.error(
-      'GET profile change requests error:',
-      error,
-    );
-
-    return NextResponse.json(
-      {
-        error:
-          error instanceof Error
-            ? error.message
-            : 'Unable to load profile change requests.',
-      },
-      { status: 500 },
-    );
+    console.error('GET profile change requests error:', error);
+    return json({
+      error: error instanceof Error ? error.message : 'Unable to load profile change requests.',
+    }, errorStatus(error));
   }
 }
 
-// ======================================================
-// POST PROFILE CHANGE REQUEST
-// ======================================================
+// POST: employee submission. Validation is retained from the original Supabase route;
+// the SQL function repeats ownership/document checks and commits all database changes atomically.
+export async function POST(request: NextRequest) {
+  const token = getAccessToken(request);
+  if (!token) return json({ error: 'Unauthorized' }, 401);
 
-export async function POST(request: Request) {
   try {
-    // --------------------------------------------------
-    // AUTHENTICATE USER
-    // --------------------------------------------------
-
-    const supabase = await createClient();
-
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 },
-      );
-    }
-
-    // --------------------------------------------------
-    // READ REQUEST BODY
-    // --------------------------------------------------
-
     const body = await request.json();
-
-    console.log(
-      '[PROFILE CHANGE REQUEST] Incoming payload:',
-      {
-        employeeId: body.employeeId,
-        requestedChanges: body.requestedChanges,
-        sensitiveDocumentIds:
-          body.sensitiveDocumentIds,
-        certificationDocumentId:
-          body.certificationDocumentId,
-      },
-    );
-
     const {
-      employeeId,
-      requestedChanges,
-      previousValues,
-      sensitiveDocumentIds = {},
-      certificationDocumentId,
-    } = body;
+      employeeId, requestedChanges, previousValues,
+      sensitiveDocumentIds = {}, certificationDocumentId,
+    } = body ?? {};
 
-    // --------------------------------------------------
-    // VALIDATE REQUEST BODY
-    // --------------------------------------------------
-
-    if (
-      !employeeId ||
-      !requestedChanges ||
-      typeof requestedChanges !== 'object' ||
-      Array.isArray(requestedChanges)
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            'Missing or invalid employeeId or requestedChanges.',
-        },
-        { status: 400 },
-      );
+    if (!employeeId || !requestedChanges || typeof requestedChanges !== 'object' || Array.isArray(requestedChanges)) {
+      return json({ error: 'Missing or invalid employeeId or requestedChanges.' }, 400);
+    }
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(employeeId))) {
+      return json({ error: 'Invalid employeeId.' }, 400);
+    }
+    if (!sensitiveDocumentIds || typeof sensitiveDocumentIds !== 'object' || Array.isArray(sensitiveDocumentIds)) {
+      return json({ error: 'Invalid sensitiveDocumentIds.' }, 400);
+    }
+    if (Object.keys(requestedChanges).length === 0) {
+      return json({ error: 'No profile changes were submitted.' }, 400);
+    }
+    if (previousValues != null && (typeof previousValues !== 'object' || Array.isArray(previousValues))) {
+      return json({ error: 'Invalid previousValues.' }, 400);
     }
 
-    if (
-      !sensitiveDocumentIds ||
-      typeof sensitiveDocumentIds !== 'object' ||
-      Array.isArray(sensitiveDocumentIds)
-    ) {
-      return NextResponse.json(
-        { error: 'Invalid sensitiveDocumentIds.' },
-        { status: 400 },
-      );
-    }
-
-    if (
-      Object.keys(requestedChanges).length === 0
-    ) {
-      return NextResponse.json(
-        {
-          error: 'No profile changes were submitted.',
-        },
-        { status: 400 },
-      );
-    }
-
-    // --------------------------------------------------
-    // VERIFY LOGGED-IN EMPLOYEE
-    // --------------------------------------------------
-
-    const employeeRecord =
-      (await DataStore.getEmployeeByUserId(user.id)) ??
-      (user.email
-        ? await DataStore.getEmployeeByEmail(user.email)
-        : null);
-
-    if (
-      !employeeRecord ||
-      String(employeeRecord.id) !== String(employeeId)
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            'The profile change request does not match your employee account.',
-        },
-        { status: 403 },
-      );
-    }
-
-    // --------------------------------------------------
-    // VALIDATE QUALIFICATION DETAILS
-    // Store all education fields in educational_details.
-    // No HR approval is required.
-    // --------------------------------------------------
-
-    if (
-      Object.prototype.hasOwnProperty.call(
-        requestedChanges,
-        'educational_details',
-      )
-    ) {
+    // Keep original validation and normalization behavior.
+    if (Object.prototype.hasOwnProperty.call(requestedChanges, 'educational_details')) {
       const education = requestedChanges.educational_details;
-
-      if (
-        !education ||
-        typeof education !== 'object' ||
-        Array.isArray(education)
-      ) {
-        return NextResponse.json(
-          {
-            error: 'Invalid qualification details.',
-          },
-          { status: 400 },
-        );
+      if (!education || typeof education !== 'object' || Array.isArray(education)) {
+        return json({ error: 'Invalid qualification details.' }, 400);
       }
-
-      const invalidFields = Object.keys(education).filter(
-        (field) => !EDUCATION_FIELDS.includes(field),
-      );
-
-      if (invalidFields.length > 0) {
-        return NextResponse.json(
-          {
-            error: `Invalid qualification field: ${invalidFields[0]}`,
-          },
-          { status: 400 },
-        );
-      }
-
-      const cleanedEducation: Record<string, string> = {};
-
+      const invalidFields = Object.keys(education).filter((field) => !EDUCATION_FIELDS.includes(field));
+      if (invalidFields.length) return json({ error: `Invalid qualification field: ${invalidFields[0]}` }, 400);
+      const cleaned: Record<string, string> = {};
       for (const field of EDUCATION_FIELDS) {
         const value = education[field];
-
-        if (
-          value !== undefined &&
-          value !== null &&
-          typeof value !== 'string' &&
-          typeof value !== 'number'
-        ) {
-          return NextResponse.json(
-            {
-              error: `Invalid qualification field: ${field}`,
-            },
-            { status: 400 },
-          );
+        if (value !== undefined && value !== null && typeof value !== 'string' && typeof value !== 'number') {
+          return json({ error: `Invalid qualification field: ${field}` }, 400);
         }
-
-        cleanedEducation[field] =
-          value === undefined || value === null
-            ? ''
-            : String(value).trim();
+        cleaned[field] = value == null ? '' : String(value).trim();
       }
-
-      requestedChanges.educational_details =
-        cleanedEducation;
+      requestedChanges.educational_details = cleaned;
     }
-
-    // --------------------------------------------------
-    // VALIDATE CERTIFICATION TEXT FIELDS
-    // --------------------------------------------------
 
     for (const field of CERTIFICATION_TEXT_FIELDS) {
-      if (
-        Object.prototype.hasOwnProperty.call(
-          requestedChanges,
-          field,
-        )
-      ) {
+      if (Object.prototype.hasOwnProperty.call(requestedChanges, field)) {
         const value = requestedChanges[field];
-
-        if (typeof value !== 'string') {
-          return NextResponse.json(
-            {
-              error: `${field.replaceAll('_', ' ')} must be text.`,
-            },
-            { status: 400 },
-          );
-        }
-
+        if (typeof value !== 'string') return json({ error: `${field.replaceAll('_', ' ')} must be text.` }, 400);
         requestedChanges[field] = value.trim();
       }
     }
-
-    // --------------------------------------------------
-    // VALIDATE CERTIFICATION DATE FIELDS
-    // --------------------------------------------------
 
     for (const field of CERTIFICATION_DATE_FIELDS) {
-      if (
-        Object.prototype.hasOwnProperty.call(
-          requestedChanges,
-          field,
-        )
-      ) {
+      if (Object.prototype.hasOwnProperty.call(requestedChanges, field)) {
         const value = requestedChanges[field];
-
         if (value === null || value === '') {
           requestedChanges[field] = null;
-          continue;
+        } else if (typeof value !== 'string' || !isValidDateOnly(value.trim())) {
+          return json({ error: `${field.replaceAll('_', ' ')} must be a valid date.` }, 400);
+        } else {
+          requestedChanges[field] = value.trim();
         }
-
-        if (
-          typeof value !== 'string' ||
-          !isValidDateOnly(value.trim())
-        ) {
-          return NextResponse.json(
-            {
-              error: `${field.replaceAll('_', ' ')} must be a valid date.`,
-            },
-            { status: 400 },
-          );
-        }
-
-        requestedChanges[field] = value.trim();
       }
     }
 
-    // --------------------------------------------------
-    // VALIDATE TECHNICAL SKILLS
-    // --------------------------------------------------
-
-    if (
-      Object.prototype.hasOwnProperty.call(
-        requestedChanges,
-        'technical_skills',
-      )
-    ) {
+    if (Object.prototype.hasOwnProperty.call(requestedChanges, 'technical_skills')) {
       const skills = requestedChanges.technical_skills;
-
-      if (
-        !Array.isArray(skills) ||
-        skills.some(
-          (skill: unknown) =>
-            typeof skill !== 'string',
-        )
-      ) {
-        return NextResponse.json(
-          {
-            error:
-              'Technical skills must be an array of text values.',
-          },
-          { status: 400 },
-        );
+      if (!Array.isArray(skills) || skills.some((skill: unknown) => typeof skill !== 'string')) {
+        return json({ error: 'Technical skills must be an array of text values.' }, 400);
       }
-
-      requestedChanges.technical_skills = [
-        ...new Set(
-          skills
-            .map((skill: string) => skill.trim())
-            .filter(Boolean),
-        ),
-      ];
+      requestedChanges.technical_skills = [...new Set(
+        skills.map((skill: string) => skill.trim()).filter(Boolean)
+      )];
     }
-
-    // --------------------------------------------------
-    // SPLIT DIRECT FIELDS AND APPROVAL FIELDS
-    // --------------------------------------------------
 
     const directChanges: Record<string, unknown> = {};
     const approvalChanges: Record<string, unknown> = {};
+    for (const [field, value] of Object.entries(requestedChanges)) {
+      if (DIRECT_UPDATE_FIELDS.includes(field)) directChanges[field] = value;
+      else approvalChanges[field] = value;
+    }
 
-    for (const [field, value] of Object.entries(
-      requestedChanges,
+    const hasDirectChanges = Object.keys(directChanges).length > 0;
+    const hasApprovalChanges = Object.keys(approvalChanges).length > 0;
+    const hasSensitiveChanges = Object.keys(approvalChanges).some((field) => SENSITIVE_PROFILE_FIELDS.includes(field));
+
+    const normalizedDocuments = Object.entries(sensitiveDocumentIds).map(([type, id]) => ({
+      documentType: type.trim().toLowerCase(),
+      documentId: String(id ?? '').trim(),
+    }));
+    if (hasSensitiveChanges && normalizedDocuments.length === 0) {
+      return json({ error: 'Upload the supporting identity or bank document before submitting these sensitive profile changes.' }, 400);
+    }
+    if (normalizedDocuments.some(({ documentType, documentId }) =>
+      !SENSITIVE_DOCUMENT_TYPES.includes(documentType) ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(documentId)
     )) {
-      if (DIRECT_UPDATE_FIELDS.includes(field)) {
-        directChanges[field] = value;
-      } else {
-        approvalChanges[field] = value;
-      }
+      return json({ error: 'Invalid sensitive document type or ID.' }, 400);
     }
 
-    const hasDirectChanges =
-      Object.keys(directChanges).length > 0;
-
-    const hasApprovalChanges =
-      Object.keys(approvalChanges).length > 0;
-
-    console.log('DIRECT CHANGES:', directChanges);
-    console.log('APPROVAL CHANGES:', approvalChanges);
-    console.log('EMPLOYEE UUID:', employeeId);
-
-    // --------------------------------------------------
-    // PREPARE SENSITIVE DOCUMENTS
-    // --------------------------------------------------
-
-    const hasSensitiveChanges = Object.keys(
-      approvalChanges,
-    ).some((field) =>
-      SENSITIVE_PROFILE_FIELDS.includes(field),
-    );
-
-    const documentEntries = Object.entries(
-      sensitiveDocumentIds,
-    ) as [string, string][];
-
-    const normalizedDocuments = documentEntries.map(
-      ([documentType, documentId]) => ({
-        documentType: documentType
-          .trim()
-          .toLowerCase(),
-        documentId: String(documentId ?? '').trim(),
-      }),
-    );
-
-    if (
-      hasSensitiveChanges &&
-      normalizedDocuments.length === 0
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            'Upload the supporting identity or bank document before submitting these sensitive profile changes.',
-        },
-        { status: 400 },
-      );
+    const certificationId = String(certificationDocumentId ?? '').trim();
+    if (certificationId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(certificationId)) {
+      return json({ error: 'Invalid professional certification document ID.' }, 400);
     }
 
-    if (
-      normalizedDocuments.some(
-        ({ documentType, documentId }) =>
-          !SENSITIVE_DOCUMENT_TYPES.includes(
-            documentType,
-          ) || !documentId,
-      )
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            'Invalid sensitive document type or ID.',
-        },
-        { status: 400 },
-      );
+    const directLabels: string[] = [];
+    if (Object.prototype.hasOwnProperty.call(directChanges, 'educational_details')) directLabels.push('Qualification Details');
+    if (CERTIFICATION_TEXT_FIELDS.some((field) => Object.prototype.hasOwnProperty.call(directChanges, field)) ||
+        CERTIFICATION_DATE_FIELDS.some((field) => Object.prototype.hasOwnProperty.call(directChanges, field))) {
+      directLabels.push('Professional Certification');
     }
+    if (Object.prototype.hasOwnProperty.call(directChanges, 'technical_skills')) directLabels.push('Technical Skills');
+    const directText = directLabels.join(', ');
 
-    // --------------------------------------------------
-    // PREPARE CERTIFICATION DOCUMENT ID
-    // --------------------------------------------------
-
-    const normalizedCertificationDocumentId =
-      String(certificationDocumentId ?? '').trim();
-
-    // --------------------------------------------------
-    // VERIFY EMPLOYEE IN DATABASE
-    // --------------------------------------------------
-
-    const admin = await createAdminClient();
-
-    const {
-      data: employee,
-      error: employeeError,
-    } = await admin
-      .from('employees')
-      .select('id, first_name, last_name')
-      .eq('id', employeeId)
-      .maybeSingle();
-
-    if (employeeError) {
-      throw employeeError;
-    }
-
-    if (!employee) {
-      return NextResponse.json(
-        { error: 'Employee not found.' },
-        { status: 404 },
-      );
-    }
-
-    // --------------------------------------------------
-    // VALIDATE SENSITIVE DOCUMENTS
-    // --------------------------------------------------
-
-    for (const item of normalizedDocuments) {
-      const {
-        data: document,
-        error: documentError,
-      } = await admin
-        .from('employee_documents')
-        .select(
-          'id, employee_id, document_type, verification_status, profile_change_request_id',
-        )
-        .eq('id', item.documentId)
-        .maybeSingle();
-
-      if (documentError) {
-        throw documentError;
-      }
-
-      if (
-        !document ||
-        String(document.employee_id) !==
-          String(employeeId) ||
-        String(document.document_type ?? '')
-          .trim()
-          .toLowerCase() !== item.documentType
-      ) {
-        return NextResponse.json(
-          {
-            error:
-              'A supporting document does not match this employee or document type.',
-          },
-          { status: 400 },
-        );
-      }
-
-      if (
-        String(document.verification_status ?? '')
-          .toLowerCase() !== 'pending' ||
-        document.profile_change_request_id
-      ) {
-        return NextResponse.json(
-          {
-            error:
-              'A supporting document is no longer pending or is already linked to another request. Refresh and upload again if needed.',
-          },
-          { status: 409 },
-        );
-      }
-    }
-
-    // --------------------------------------------------
-    // VALIDATE OPTIONAL CERTIFICATION DOCUMENT
-    // --------------------------------------------------
-
-    if (normalizedCertificationDocumentId) {
-      const {
-        data: certificationDocument,
-        error: certificationError,
-      } = await admin
-        .from('employee_documents')
-        .select(
-          'id, employee_id, document_type, verification_status, profile_change_request_id',
-        )
-        .eq('id', normalizedCertificationDocumentId)
-        .maybeSingle();
-
-      if (certificationError) {
-        throw certificationError;
-      }
-
-      if (
-        !certificationDocument ||
-        String(certificationDocument.employee_id) !==
-          String(employeeId) ||
-        String(certificationDocument.document_type ?? '')
-          .trim()
-          .toLowerCase() !==
-          CERTIFICATION_DOCUMENT_TYPE
-      ) {
-        return NextResponse.json(
-          {
-            error:
-              'The professional certification document does not match this employee.',
-          },
-          { status: 400 },
-        );
-      }
-
-      if (
-        certificationDocument.profile_change_request_id
-      ) {
-        return NextResponse.json(
-          {
-            error:
-              'The certification document is already linked to another request.',
-          },
-          { status: 409 },
-        );
-      }
-
-      const certificationStatus = String(
-        certificationDocument.verification_status ?? '',
-      )
-        .trim()
-        .toLowerCase();
-
-      if (
-        !['approved', 'pending'].includes(
-          certificationStatus,
-        )
-      ) {
-        return NextResponse.json(
-          {
-            error:
-              'The certification document has an invalid verification status.',
-          },
-          { status: 409 },
-        );
-      }
-    }
-
-    // --------------------------------------------------
-    // SAVE DIRECT FIELDS
-    // QUALIFICATION, CERTIFICATION AND SKILLS
-    // NO HR APPROVAL REQUIRED
-    // --------------------------------------------------
-
-    let updatedEmployee: Record<string, unknown> | null =
-      null;
-
-    if (hasDirectChanges) {
-      const {
-        data,
-        error: updateError,
-      } = await admin
-        .from('employees')
-        .update(directChanges)
-        .eq('id', employeeId)
-        .select(`
-          id,
-          educational_details,
-          professional_certification_name,
-          professional_certification_organization,
-          professional_certification_credential_id,
-          professional_certification_issue_date,
-          professional_certification_expiry_date,
-          technical_skills
-        `)
-        .maybeSingle();
-
-      if (updateError) {
-        console.error(
-          'DIRECT UPDATE ERROR:',
-          updateError,
-        );
-
-        throw updateError;
-      }
-
-      console.log('UPDATED EMPLOYEE DATA:', data);
-
-      if (!data) {
-        throw new Error(
-          'Employee update returned no record.',
-        );
-      }
-
-      updatedEmployee = data;
-    }
-
-    // --------------------------------------------------
-    // CREATE APPROVAL REQUEST FOR OTHER PROFILE FIELDS
-    // --------------------------------------------------
-
-    let newRequest: { id: string } | null = null;
-
-    if (hasApprovalChanges) {
-      newRequest =
-        await DataStore.createProfileChangeRequest({
+    const payload = await withCognitoTransaction(token, async (client) => {
+      const result = await client.query<{ result: any }>(
+        `SELECT public.submit_profile_change_request_data(
+          $1::uuid, $2::jsonb, $3::jsonb, $4::jsonb, $5::jsonb, $6::uuid
+        ) AS result`,
+        [
           employeeId,
-          requestedChanges: approvalChanges,
-          previousValues,
-        });
-
-      if (
-        !newRequest?.id ||
-        String(newRequest.id).startsWith('pcr-')
-      ) {
-        return NextResponse.json(
-          {
-            error:
-              'The profile-change request could not be saved to the database.',
-            directUpdateSaved: hasDirectChanges,
-          },
-          { status: 500 },
-        );
-      }
-
-      // ------------------------------------------------
-      // LINK SENSITIVE DOCUMENTS TO APPROVAL REQUEST
-      // ------------------------------------------------
-
-      for (const item of normalizedDocuments) {
-        const {
-          data: linkedDocument,
-          error: linkError,
-        } = await admin
-          .from('employee_documents')
-          .update({
-            profile_change_request_id: newRequest.id,
-            profile_change_approved: false,
-          })
-          .eq('id', item.documentId)
-          .eq('employee_id', employeeId)
-          .eq('verification_status', 'pending')
-          .is('profile_change_request_id', null)
-          .select('id')
-          .maybeSingle();
-
-        if (linkError) {
-          throw linkError;
-        }
-
-        if (!linkedDocument) {
-          throw new Error(
-            'A supporting document could not be linked. Please contact HR before retrying.',
-          );
-        }
-      }
-    }
-
-    // --------------------------------------------------
-    // PREPARE DIRECT UPDATE LABELS
-    // --------------------------------------------------
-
-    const directUpdateLabels: string[] = [];
-
-    if (
-      Object.prototype.hasOwnProperty.call(
-        directChanges,
-        'educational_details',
-      )
-    ) {
-      directUpdateLabels.push('Qualification Details');
-    }
-
-    if (
-      CERTIFICATION_TEXT_FIELDS.some((field) =>
-        Object.prototype.hasOwnProperty.call(
-          directChanges,
-          field,
-        ),
-      ) ||
-      CERTIFICATION_DATE_FIELDS.some((field) =>
-        Object.prototype.hasOwnProperty.call(
-          directChanges,
-          field,
-        ),
-      )
-    ) {
-      directUpdateLabels.push(
-        'Professional Certification',
-      );
-    }
-
-    if (
-      Object.prototype.hasOwnProperty.call(
-        directChanges,
-        'technical_skills',
-      )
-    ) {
-      directUpdateLabels.push('Technical Skills');
-    }
-
-    const directUpdateText =
-      directUpdateLabels.join(', ');
-
-    // --------------------------------------------------
-    // SEND INFORMATIONAL NOTIFICATION TO HR
-    // --------------------------------------------------
-
-    try {
-      const {
-        data: hrProfiles,
-        error: hrProfilesError,
-      } = await admin
-        .from('profiles')
-        .select('id, role')
-        .eq('role', 'hr');
-
-      if (hrProfilesError) {
-        throw new Error(hrProfilesError.message);
-      }
-
-      if (!hrProfiles || hrProfiles.length === 0) {
-        console.warn(
-          'No HR profiles found. Notification was not created.',
-        );
-      } else {
-        const employeeName = [
-          employee.first_name,
-          employee.last_name,
+          JSON.stringify(directChanges),
+          JSON.stringify(approvalChanges),
+          JSON.stringify(previousValues ?? {}),
+          JSON.stringify(Object.fromEntries(normalizedDocuments.map((item) => [item.documentType, item.documentId]))),
+          certificationId || null,
         ]
-          .filter(Boolean)
-          .join(' ');
-
-        const notificationTitle =
-          hasDirectChanges
-            ? 'Employee Profile Details Updated'
-            : 'New Profile Change Request';
-
-        let notificationMessage = '';
-
-        if (
-          hasDirectChanges &&
-          hasApprovalChanges
-        ) {
-          notificationMessage =
-            `${employeeName} updated ${directUpdateText}. ` +
-            `Other profile changes are waiting for HR approval. Request ID: ${newRequest?.id}`;
-        } else if (hasDirectChanges) {
-          notificationMessage =
-            `${employeeName} updated ${directUpdateText}. No HR approval is required.`;
-        } else {
-          notificationMessage =
-            `${employeeName} submitted a profile change request. Request ID: ${newRequest?.id}`;
-        }
-
-        const notificationRows = hrProfiles.map(
-          (hrProfile) => ({
-            recipient_user_id: hrProfile.id,
-            employee_id: employeeId,
-            title: notificationTitle,
-            message: notificationMessage,
-            type: 'profile_request',
-            is_read: false,
-          }),
-        );
-
-        const {
-          data: insertedNotifications,
-          error: notificationError,
-        } = await admin
-          .from('notifications')
-          .insert(notificationRows)
-          .select(
-            'id, recipient_user_id, title, type',
-          );
-
-        if (notificationError) {
-          throw new Error(notificationError.message);
-        }
-
-        console.log(
-          'HR notifications successfully created:',
-          insertedNotifications,
-        );
-      }
-    } catch (notificationError: unknown) {
-      // Notification failure must not undo a saved update.
-      console.error(
-        'HR PROFILE NOTIFICATION ERROR:',
-        notificationError instanceof Error
-          ? notificationError.message
-          : notificationError,
       );
-    }
+      return result.rows[0]?.result;
+    });
 
-    // --------------------------------------------------
-    // SUCCESS RESPONSE
-    // --------------------------------------------------
+    if (!payload?.success) return json({ error: 'Unable to submit profile changes.' }, 500);
 
-    let successMessage = '';
-
+    let message = '';
     if (hasDirectChanges && hasApprovalChanges) {
-      successMessage =
-        `${directUpdateText} updated successfully. ` +
-        'Other profile changes were submitted for HR approval.';
+      message = `${directText} updated successfully. Other profile changes were submitted for HR approval.`;
     } else if (hasDirectChanges) {
-      successMessage =
-        `${directUpdateText} updated successfully.`;
+      message = `${directText} updated successfully.`;
     } else {
-      successMessage =
-        'Profile change request submitted successfully.';
+      message = 'Profile change request submitted successfully.';
     }
 
-    return NextResponse.json(
-      {
-        success: true,
-
-        message: successMessage,
-
-        directUpdate: directChanges,
-
-        updatedEmployee,
-
-        request: newRequest,
-
-        certificationDocumentReceived:
-          Boolean(
-            normalizedCertificationDocumentId,
-          ),
-
-        certificationDocumentLinkedToApproval:
-          false,
-      },
-      { status: 201 },
-    );
+    return json({
+      success: true,
+      message,
+      directUpdate: payload.directUpdate ?? directChanges,
+      updatedEmployee: payload.updatedEmployee ?? null,
+      request: payload.request ?? null,
+      certificationDocumentReceived: Boolean(certificationId),
+      certificationDocumentLinkedToApproval: false,
+    }, 201);
   } catch (error: unknown) {
-    console.error(
-      'Profile-change request error:',
-      error,
-    );
-
-    return NextResponse.json(
-      {
-        error:
-          error instanceof Error
-            ? error.message
-            : 'Unable to submit profile changes.',
-      },
-      { status: 500 },
-    );
+    console.error('Profile-change request error:', error);
+    return json({
+      error: error instanceof Error ? error.message : 'Unable to submit profile changes.',
+    }, errorStatus(error));
   }
 }

@@ -1,7 +1,8 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState } from "react"
-import { usePathname,useRouter,useSearchParams } from "next/navigation"
+import { usePathname, useSearchParams } from "next/navigation"
+import { useAppRouter } from "@/components/NavigationLoadingProvider"
 import { exportToExcel } from "@/lib/excel/exportToExcel";
 import companiesData from "@/data/companies.json"
 import jobTitlesData from "@/data/employee_job_titles.json"
@@ -38,6 +39,8 @@ interface EmployeeTableProps {
   employees: Employee[]
   departments: Department[]
   role: UserRole
+  grantedPermissions?: string[]
+  detailBasePath?: string
 }
 
 type EmployeeFilterRecord = Employee & {
@@ -152,18 +155,21 @@ const normalize = (value: unknown) =>
     .toLowerCase()
     .replace(/[\s-]+/g, "_")
 
-const normalizeDate = (value: unknown): string | null => {
-  if (!value) return null;
+const employeeIdCollator = new Intl.Collator("en", {
+  numeric: true,
+  sensitivity: "base",
+})
 
-  if (value instanceof Date) {
-    return Number.isNaN(value.getTime())
-      ? null
-      : value.toISOString().slice(0, 10);
-  }
+function getAnnualCtcLakhs(salary: number | string | null | undefined) {
+  if (salary == null) return null
 
-  const dateString = String(value);
-  return dateString ? dateString.slice(0, 10) : null;
-};
+  const value = Number(salary)
+  if (!Number.isFinite(value)) return null
+  if (value <= 0) return 0
+  if (value <= 100) return value
+  if (value >= 1_000_000) return value / 100_000
+  return (value * 12) / 100_000
+}
 
 const uniqueOptions = (values: string[]) =>
   Array.from(new Set(values.filter(Boolean))).sort((a, b) =>
@@ -348,11 +354,16 @@ export default function EmployeeTable({
   employees,
   departments,
   role = "hr",
+  grantedPermissions,
+  detailBasePath = "/dashboard/employees",
 }: EmployeeTableProps) {
+  const canExportEmployees = grantedPermissions
+    ? grantedPermissions.includes("employees.directory:export")
+    : true;
   const searchParams = useSearchParams()
   const { dashboardFilter,clearDashboardFilter } = useEmployeeDashboardFilter();
   const pathname = usePathname()
-  const router = useRouter()
+  const router = useAppRouter()
   const sidebarStatus = searchParams.get("status") || "all"
   const sidebarNotice = searchParams.get("notice")
   const departmentFromUrl = searchParams.get("department") || ""
@@ -1126,6 +1137,7 @@ export default function EmployeeTable({
 
   // Download one employee's details as excel.
   const handleDownloadEmployee = async (emp: Employee) => {
+    if (!canExportEmployees) return;
     try {
       const experienceLevel =
         (emp as EmployeeFilterRecord).experience_level === "fresher"
@@ -1186,7 +1198,7 @@ export default function EmployeeTable({
         work_location: emp.work_location || "N/A",
         client_type: emp.client_type || "N/A",
         company: emp.company_name || "N/A",
-        ctc: emp.salary || "N/A",
+        ctc: getAnnualCtcLakhs(emp.salary) ?? "N/A",
         esi_number: emp.esi_number || "N/A",
         status: getEmployeeStatusLabel(emp),
 
@@ -1234,7 +1246,7 @@ export default function EmployeeTable({
         { header: "Work Location", key: "work_location", width: 20 },
         { header: "Client Type", key: "client_type", width: 18 },
         { header: "Company", key: "company", width: 25 },
-        { header: "CTC", key: "ctc", width: 18 },
+        { header: "Annual CTC (LPA)", key: "ctc", width: 20, numFmt: '0.00 "LPA"' },
         { header: "ESI Number", key: "esi_number", width: 20 },
         { header: "Status", key: "status", width: 18 },
         { header: "Bank Name", key: "bank_name", width: 22 },
@@ -1399,10 +1411,10 @@ export default function EmployeeTable({
         filterDate = undefined
     }
 
-    const normalizedDate = normalizeDate(filterDate)
+    const normalizedDate = filterDate?.slice(0, 10)
 
     const dateForRange = isAllSubmenu
-      ? normalizeDate(emp.joining_date)
+      ? emp.joining_date?.slice(0, 10)
       : normalizedDate
 
     // Dashboard New Joinings KPI date range.
@@ -1484,28 +1496,28 @@ export default function EmployeeTable({
       let targetDate: string | null = null
       switch (dateField) {
         case "joining_date":
-          targetDate = normalizeDate(emp.joining_date)
+          targetDate = emp.joining_date ? emp.joining_date.slice(0, 10) : null
           break
         case "appointment_date":
-          targetDate = normalizeDate(emp.appointment_date)
+          targetDate = emp.appointment_date ? emp.appointment_date.slice(0, 10) : null
           break
         case "confirmation_date":
-          targetDate = normalizeDate(emp.confirmation_date)
+          targetDate = emp.confirmation_date ? emp.confirmation_date.slice(0, 10) : null
           break
         case "probation_end_date":
-          targetDate = normalizeDate(emp.probation_end_date)
+          targetDate = emp.probation_end_date ? emp.probation_end_date.slice(0, 10) : null
           break
         case "resignation_date":
-          targetDate = normalizeDate(emp.resignation_date)
+          targetDate = emp.resignation_date ? emp.resignation_date.slice(0, 10) : null
           break
         case "exit_date":
-          targetDate = normalizeDate(emp.exit_date)
+          targetDate = emp.exit_date ? emp.exit_date.slice(0, 10) : null
           break
         case "date_of_birth":
-          targetDate = normalizeDate(emp.date_of_birth)
+          targetDate = emp.date_of_birth ? emp.date_of_birth.slice(0, 10) : null
           break
         default:
-          targetDate = normalizeDate(emp.joining_date)
+          targetDate = emp.joining_date ? emp.joining_date.slice(0, 10) : null
       }
 
       if (!targetDate) {
@@ -1657,13 +1669,13 @@ export default function EmployeeTable({
       experienceMonthsMax
     );
 
-    const dob = normalizeDate(emp.date_of_birth)
+    const dob = emp.date_of_birth?.slice(0, 10)
 
     const matchesDobFrom = !dobFrom || (!!dob && dob >= dobFrom)
 
     const matchesDobTo = !dobTo || (!!dob && dob <= dobTo)
 
-    const salary = emp.salary
+    const salary = getAnnualCtcLakhs(emp.salary)
 
     const matchesSalaryMin = !salaryMin || (salary != null && Number(salary) >= Number(salaryMin))
 
@@ -1717,6 +1729,12 @@ export default function EmployeeTable({
       matchesEligibility(ptFilter, emp.pt_eligible) &&
       matchesEligibility(tdsFilter, emp.tds_eligible)
     )
+  }).sort((left, right) => {
+    const leftId = String(left.employee_id ?? "").trim()
+    const rightId = String(right.employee_id ?? "").trim()
+    if (!leftId) return rightId ? 1 : 0
+    if (!rightId) return -1
+    return employeeIdCollator.compare(rightId, leftId)
   })
 
   const totalPages = Math.ceil(filteredEmployees.length / ITEMS_PER_PAGE);
@@ -1792,6 +1810,7 @@ export default function EmployeeTable({
 
   // Download selected employees as one excel file.
   const handleDownloadSelectedEmployees = async () => {
+    if (!canExportEmployees) return;
     const employeesToDownload = filteredEmployees.filter((emp) =>
       selectedEmployees.includes(emp.id)
     );
@@ -1877,7 +1896,7 @@ export default function EmployeeTable({
           work_location: details.work_location || "N/A",
           client_type: details.client_type || "N/A",
           company: emp.company_name || "N/A",
-          ctc: emp.salary ?? "N/A",
+          ctc: getAnnualCtcLakhs(emp.salary) ?? "N/A",
           esi_number: emp.esi_number || "N/A",
           status: getEmployeeStatusLabel(emp),
 
@@ -1927,7 +1946,7 @@ export default function EmployeeTable({
         { header: "Work Location", key: "work_location", width: 20 },
         { header: "Client Type", key: "client_type", width: 18 },
         { header: "Company", key: "company", width: 25 },
-        { header: "CTC", key: "ctc", width: 18, numFmt: '"₹"#,##0.00' },
+        { header: "Annual CTC (LPA)", key: "ctc", width: 20, numFmt: '0.00 "LPA"' },
         { header: "ESI Number", key: "esi_number", width: 20 },
         { header: "Status", key: "status", width: 18 },
         { header: "Bank Name", key: "bank_name", width: 22 },
@@ -2580,7 +2599,7 @@ export default function EmployeeTable({
  
 
               <div>
-                <label className="mb-1 block text-[11px] font-medium text-slate-600">Salary / CTC (₹)</label>
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">Annual CTC (LPA)</label>
                 <div className="grid grid-cols-2 gap-1.5">
                   <input
                     type="number"
@@ -2835,7 +2854,7 @@ export default function EmployeeTable({
               )}
               {(salaryMin || salaryMax) && (
                 <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
-                  Salary: ₹{salaryMin || 0} - ₹{salaryMax || "Any"}
+                  Annual CTC: {salaryMin || 0} - {salaryMax || "Any"} LPA
                   <button type="button" onClick={() => { setSalaryMin(""); setSalaryMax(""); }} className="text-slate-400 hover:text-rose-600">
                     <X className="h-3 w-3" />
                   </button>
@@ -2883,21 +2902,23 @@ export default function EmployeeTable({
                     Clear selection
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={handleDownloadSelectedEmployees}
-                  disabled={selectedEmployees.length === 0 || isDownloading}
-                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-300"
-                >
-                  <Download className="h-4 w-4" />
-                  {isDownloading ? "Generating Excel..." : `Download Selected${selectedEmployees.length ? ` (${selectedEmployees.length})` : ""}`}
-                </button>
+                {canExportEmployees && (
+                  <button
+                    type="button"
+                    onClick={handleDownloadSelectedEmployees}
+                    disabled={selectedEmployees.length === 0 || isDownloading}
+                    className="inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                  >
+                    <Download className="h-4 w-4" />
+                    {isDownloading ? "Generating Excel..." : `Download Selected${selectedEmployees.length ? ` (${selectedEmployees.length})` : ""}`}
+                  </button>
+                )}
               </>
             )}
           </div>
         </div>
 
-        <div className="relative max-h-[650px] overflow-auto">
+        <div className="employee-directory-scroll relative overflow-auto overscroll-contain">
           <table className={`w-full ${isAllSubmenu ? "min-w-[3000px]" : "min-w-[980px]"} border-collapse text-left text-xs`}>
             <thead className="sticky top-0 z-30 bg-slate-100 text-[11px] font-bold uppercase tracking-wider text-slate-800 shadow-sm border-b border-slate-300">
               <tr>
@@ -2931,11 +2952,12 @@ export default function EmployeeTable({
                     <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Date of Birth</th>
                     <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Work Location</th>
                     <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Client Type</th>
+                    <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Client</th>
                     <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Marital Status</th>
                     <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Blood Group</th>
-                    <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Salary / CTC</th>
+                    <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Annual CTC (LPA)</th>
                     <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Appointment Date</th>
-                    <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Confirmation Date</th>
+                    {/* <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Confirmation Date</th> */}
                     <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Probation Duration</th>
                     {/* <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Experience Level</th> */}
                     {/* <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Total Experience</th> */}
@@ -2969,10 +2991,10 @@ export default function EmployeeTable({
                     role="link"
                     tabIndex={0}
                     aria-label={`View ${emp.first_name} ${emp.last_name}`}
-                    onClick={() => router.push(`/dashboard/employees/${emp.id}`)}
+                    onClick={() => router.push(`${detailBasePath}/${emp.id}`)}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" && event.target === event.currentTarget) {
-                        router.push(`/dashboard/employees/${emp.id}`)
+                        router.push(`${detailBasePath}/${emp.id}`)
                       }
                     }}
                     className={`group cursor-pointer transition-colors hover:bg-indigo-50/35 ${
@@ -3005,7 +3027,7 @@ export default function EmployeeTable({
                           </div>
                         )}
                         <div className="min-w-0">
-                          <Link href={`/dashboard/employees/${emp.id}`} onClick={(event) => event.stopPropagation()} className="block truncate text-sm font-bold text-slate-800 transition hover:text-indigo-700">
+                          <Link href={`${detailBasePath}/${emp.id}`} onClick={(event) => event.stopPropagation()} className="block truncate text-sm font-bold text-slate-800 transition hover:text-indigo-700">
                             {emp.first_name} {emp.last_name}
                           </Link>
                           <p className="mt-0.5 max-w-[220px] truncate text-xs text-slate-400">{emp.email || "No email available"}</p>
@@ -3120,11 +3142,20 @@ export default function EmployeeTable({
                           <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs text-slate-500">{formatDate(details.date_of_birth)}</td>
                           <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs text-slate-600">{details.work_location || "—"}</td>
                           <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs capitalize text-slate-600">{details.client_type || "—"}</td>
+                          <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs text-slate-600">{details.company_name || (details.client_type === "in-house" ? "Internal" : "—")}</td>
                           <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs capitalize text-slate-600">{details.marital_status || "—"}</td>
                           <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs text-slate-600">{details.blood_group || "—"}</td>
-                          <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs font-semibold text-slate-700">{details.salary != null ? `₹${Number(details.salary).toLocaleString("en-IN")}` : "—"}</td>
+                          <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs font-semibold text-slate-700">{(() => {
+                            const annualCtcLakhs = getAnnualCtcLakhs(details.salary)
+                            return annualCtcLakhs == null
+                              ? "—"
+                              : `₹${annualCtcLakhs.toLocaleString("en-IN", {
+                                  minimumFractionDigits: 2,
+                                  maximumFractionDigits: 2,
+                                })} LPA`
+                          })()}</td>
                           <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs text-slate-500">{formatDate(details.appointment_date)}</td>
-                          <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs text-slate-500">{formatDate(details.confirmation_date)}</td>
+                          {/* <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs text-slate-500">{formatDate(details.confirmation_date)}</td> */}
                           <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs text-slate-600">{details.probation_duration != null ? `${details.probation_duration} months` : "—"}</td>
                           {/* <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3">
                             {(() => {
@@ -3172,7 +3203,7 @@ export default function EmployeeTable({
                     </td>
                     <td className="sticky right-0 z-20 border-l border-slate-200 border-b border-slate-100 bg-white px-2 py-2 text-center shadow-[-2px_0_5px_-2px_rgba(0,0,0,0.1)]">
                       <div className="flex items-center justify-end gap-1">
-                        <Link href={`/dashboard/employees/${emp.id}`} onClick={(event) => event.stopPropagation()} className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-indigo-100 hover:text-indigo-700" title="View employee details" aria-label={`View ${emp.first_name} ${emp.last_name}`}>
+                        <Link href={`${detailBasePath}/${emp.id}`} onClick={(event) => event.stopPropagation()} className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-indigo-100 hover:text-indigo-700" title="View employee details" aria-label={`View ${emp.first_name} ${emp.last_name}`}>
                           <Eye className="h-4 w-4" />
                         </Link>
                         <button type="button"   onClick={(event) => {

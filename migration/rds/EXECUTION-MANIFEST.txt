@@ -1,0 +1,24 @@
+HRMS AWS MIGRATION - EXECUTION MANIFEST
+Date: 2026-12-03
+
+ORDER 1
+migration/rds/005-signed-cognito-identity-candidate.v5.sql
+
+ORDER 2
+migration/rds/006-rds-auth-compatibility-candidate.sql
+
+ORDER 3
+migration/rds/008-aws-schema-cognito-candidate.sql
+
+ORDER 4
+migration/rds/010-profile-identity-access-candidate.sql
+
+ORDER 5
+migration/rds/007-payroll-cognito-identity-candidate.sql
+
+IMPORTANT:
+- Candidate scripts only; not yet executed on RDS.
+- Keep the application disconnected during schema installation.
+- Preserve existing HRMS UUIDs and source data.
+- Do not execute the old 009 draft.
+- Do not execute the original 002 schema candidate.

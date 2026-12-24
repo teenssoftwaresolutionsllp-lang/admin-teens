@@ -1,260 +1,169 @@
-import { NextResponse } from "next/server";
-import {
-  createClient,
-  createAdminClient,
-} from "@/lib/supabase-server";
+import { NextRequest, NextResponse } from "next/server";
+import { verifyCognitoAccessToken } from "@/lib/cognito-auth";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 import { getS3Object } from "@/lib/s3";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const MIME_TYPES: Record<string, string> = {
   ".pdf": "application/pdf",
   ".doc": "application/msword",
-  ".docx":
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".png": "image/png",
+  ".webp": "image/webp",
 };
 
-function getExtension(fileName: string): string {
-  const index = fileName.lastIndexOf(".");
-  return index >= 0 ? fileName.slice(index).toLowerCase() : "";
+type DocumentData = {
+  storage_path: string | null;
+  file_name: string | null;
+  mime_type: string | null;
+};
+
+function errorResponse(message: string, status: number) {
+  return NextResponse.json(
+    { error: message },
+    { status, headers: { "Cache-Control": "no-store" } }
+  );
+}
+
+function isSafeStoragePath(value: string): boolean {
+  return (
+    value.length <= 1024 &&
+    !value.startsWith("/") &&
+    !value.includes("\\") &&
+    !value.includes("..") &&
+    !value.includes("?") &&
+    !value.includes("#") &&
+    !value.includes("://") &&
+    !value.split("/").some((part) => !part || part === "." || part === "..")
+  );
 }
 
 export async function GET(
-  _request: Request,
+  request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const accessToken = request.cookies.get("hrms_access_token")?.value;
+
+    if (!accessToken || !(await verifyCognitoAccessToken(accessToken))) {
+      return errorResponse("Unauthorized", 401);
+    }
+
     const { id } = await params;
 
-    const supabase = await createClient();
-
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: "Unauthorized" },
-        { status: 401 }
-      );
+    if (!UUID_PATTERN.test(id)) {
+      return errorResponse("Invalid document ID", 400);
     }
 
-    // Keep employee_documents access controlled by RLS.
-    const { data: document, error } = await supabase
-      .from("employee_documents")
-      .select(`
-        id,
-        employee_id,
-        document_url,
-        s3_key,
-        document_name,
-        cloudinary_public_id,
-        cloudinary_resource_type,
-        source_joining_document_id,
-        source_onboarding_document_id
-      `)
-      .eq("id", id)
-      .maybeSingle();
-
-    if (error || !document) {
-      return NextResponse.json(
-        { error: "Document not found" },
-        { status: 404 }
-      );
-    }
-
-    // Confirm the caller is HR/CEO or the employee who owns this record.
-    const admin = await createAdminClient();
-
-    const { data: profile, error: profileError } = await admin
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (profileError) throw profileError;
-
-    const role = String(profile?.role || "").toLowerCase();
-
-    if (role !== "hr" && role !== "ceo") {
-      const { data: employee, error: employeeError } = await admin
-        .from("employees")
-        .select("id")
-        .eq("id", document.employee_id)
-        .eq("user_id", user.id)
-        .maybeSingle();
-
-      if (employeeError) throw employeeError;
-
-      if (!employee) {
-        return NextResponse.json(
-          { error: "Access denied" },
-          { status: 403 }
+    const result = await withCognitoTransaction(
+      accessToken,
+      async (client) => {
+        const query = await client.query<{ data: DocumentData | null }>(
+          `SELECT public.get_employee_document_view_data($1::uuid) AS data`,
+          [id]
         );
+        return query.rows[0]?.data ?? null;
       }
-    }
-
-    let fileUrl = document.document_url;
-    let s3Key: string | null = document.s3_key ?? null;
-    let fileName =
-      document.document_name || "employee-document";
-
-    // Original onboarding document.
-    if (document.source_onboarding_document_id) {
-      const { data: onboardingDocument, error: onboardingError } =
-        await admin
-          .from("joining_onboarding_documents")
-          .select(`
-            id,
-            storage_path,
-            original_file_name,
-            mime_type
-          `)
-          .eq("id", document.source_onboarding_document_id)
-          .maybeSingle();
-
-      if (onboardingError) throw onboardingError;
-
-      if (!onboardingDocument?.storage_path) {
-        return NextResponse.json(
-          { error: "Onboarding document file not found" },
-          { status: 404 }
-        );
-      }
-
-      fileName =
-        onboardingDocument.original_file_name ||
-        fileName;
-
-      const extension = getExtension(fileName);
-
-      if (!extension) {
-        return NextResponse.json(
-          { error: "Document filename has no extension" },
-          { status: 400 }
-        );
-      }
-
-      s3Key = onboardingDocument.storage_path;
-    }
-
-    // Existing joining document.
-    else if (document.source_joining_document_id) {
-     const { data: joiningDocument, error: joiningError } =
-        await admin
-          .from("joining_documents")
-          .select(`
-            id,
-            document_type,
-            storage_path,
-            file_name,
-            mime_type
-          `)
-          .eq("id", document.source_joining_document_id)
-          .maybeSingle();
-
-      if (joiningError) throw joiningError;
-
-      if (!joiningDocument?.storage_path) {
-        return NextResponse.json(
-          { error: "Joining document file not found" },
-          { status: 404 }
-        );
-      }
-
-      fileName =
-        joiningDocument.file_name ||
-        fileName;
-
-      const extension = getExtension(fileName);
-
-      if (!extension) {
-        return NextResponse.json(
-          { error: "Document filename has no extension" },
-          { status: 400 }
-        );
-      }
-
-    s3Key = joiningDocument.storage_path;
-    }
-
-   let fileBody: BodyInit;
-
-    if (s3Key) {
-      const s3Response = await getS3Object(s3Key);
-
-      if (!s3Response.Body) {
-        console.error("S3 document fetch returned an empty body:", {
-          documentId: id,
-        });
-
-        return NextResponse.json(
-          { error: "Failed to fetch document" },
-          { status: 502 }
-        );
-      }
-
-      const fileBuffer = await s3Response.Body.transformToByteArray();
-      fileBody = new Uint8Array(fileBuffer);
-    } else {
-  if (!fileUrl) {
-    return NextResponse.json(
-      { error: "Document URL not found" },
-      { status: 404 }
     );
-  }
 
-  const response = await fetch(fileUrl, {
-    cache: "no-store",
-    signal: AbortSignal.timeout(20000),
-  });
+    if (!result?.storage_path) {
+      return errorResponse("Document file not found", 404);
+    }
 
-  if (!response.ok || !response.body) {
-    console.error("Document fetch failed:", {
-      status: response.status,
-      documentId: id,
-    });
+    if (!isSafeStoragePath(result.storage_path)) {
+      return errorResponse("Invalid document storage path", 400);
+    }
 
-    return NextResponse.json(
-      { error: "Failed to fetch document" },
-      { status: 502 }
-    );
-  }
+    const fileName = (result.file_name || "employee-document")
+      .replace(/[\\/\r\n"]/g, "_")
+      .slice(0, 180);
 
-  fileBody = response.body;
-}
-    const extension = getExtension(fileName);
+    const extension = fileName.includes(".")
+      ? fileName.slice(fileName.lastIndexOf(".")).toLowerCase()
+      : "";
+
+    if (!extension || !MIME_TYPES[extension]) {
+      return errorResponse("Unsupported document format", 400);
+    }
+
+    let s3Object;
+
+    try {
+      s3Object = await getS3Object(result.storage_path);
+    } catch (error) {
+      const s3Error = error as {
+        name?: string;
+        $metadata?: { httpStatusCode?: number };
+      };
+
+      if (
+        s3Error.name === "NoSuchKey" ||
+        s3Error.name === "NotFound" ||
+        s3Error.$metadata?.httpStatusCode === 404
+      ) {
+        return errorResponse("Document file not found in S3", 404);
+      }
+
+      throw error;
+    }
+
+    if (!s3Object.Body) {
+      return errorResponse("Document file is empty in S3", 404);
+    }
+
+    const fileBytes = await s3Object.Body.transformToByteArray();
+    const responseBody = new ArrayBuffer(fileBytes.byteLength);
+    new Uint8Array(responseBody).set(fileBytes);
+
     const contentType =
-      MIME_TYPES[extension] || "application/octet-stream";
+      result.mime_type && Object.values(MIME_TYPES).includes(result.mime_type)
+        ? result.mime_type
+        : MIME_TYPES[extension];
 
-    const canPreviewInline =
-      contentType === "application/pdf" ||
-      contentType.startsWith("image/");
+    const inline =
+      contentType === "application/pdf" || contentType.startsWith("image/");
 
-    const safeFileName = fileName.replace(/["\r\n]/g, "_");
+    const asciiFileName = fileName
+      .replace(/[^\x20-\x7E]/g, "_")
+      .replace(/["\\\\]/g, "_");
+    const encodedFileName = encodeURIComponent(fileName).replace(
+      /['()*]/g,
+      (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`
+    );
 
-    return new Response(fileBody, {
+    return new Response(responseBody, {
       status: 200,
       headers: {
         "Content-Type": contentType,
         "Content-Disposition":
-          `${canPreviewInline ? "inline" : "attachment"}; filename="${safeFileName}"`,
-        "Cache-Control":
-          "private, no-cache, no-store, must-revalidate",
+          `${inline ? "inline" : "attachment"}; filename="${asciiFileName}"; filename*=UTF-8''${encodedFileName}`,
+        "Cache-Control": "private, no-cache, no-store, must-revalidate",
         "X-Content-Type-Options": "nosniff",
       },
     });
   } catch (error) {
-    console.error("Document view error:", error);
+    const dbError = error as { code?: string; message?: string };
 
-    return NextResponse.json(
-      { error: "Failed to view document" },
-      { status: 500 }
-    );
+    console.error("[Employee Document View] Failed:", {
+      code: dbError.code,
+      message: dbError.message,
+    });
+
+    if (dbError.message?.toLowerCase().startsWith("unauthorized")) {
+      return errorResponse("Unauthorized", 401);
+    }
+
+    if (dbError.code === "42501") {
+      return errorResponse("Access denied", 403);
+    }
+
+    return errorResponse("Failed to view document", 500);
   }
 }

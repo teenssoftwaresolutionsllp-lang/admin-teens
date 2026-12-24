@@ -9,6 +9,7 @@ import {
   RawAttendanceLog,
   RawLeaveRequest,
 } from "@/lib/payroll/master-payroll-engine";
+import { getRdsAttendanceReadiness } from "@/lib/payroll/rds-attendance-readiness";
 
 export const runtime = "nodejs";
 
@@ -112,7 +113,9 @@ export async function POST(request: NextRequest) {
           id, employee_id, first_name, last_name, designation,
           joining_date::text AS joining_date, bank_name, bank_account_number, ifsc_code,
           pan_number, uan_number, salary, status, department_id,
-          project_id, pf_eligible, esi_healthcare_eligible,
+          project_id, retained_calendar_id, retained_shift_start_time,
+          retained_shift_end_time, shift_type,
+          pf_eligible, esi_healthcare_eligible,
           pt_eligible, tds_eligible, exit_date::text AS exit_date
         FROM public.employees
         WHERE id = $1
@@ -163,85 +166,30 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      // Attendance records for the requested payroll period.
-      const attendanceResult = await client.query(
-        `SELECT employee_id, attendance_date::text AS attendance_date, status
-         FROM public.attendance_logs
-         WHERE employee_id = $1
-           AND attendance_date >= $2
-           AND attendance_date <= $3`,
-        [employeeId, monthStart, monthEnd]
+      // Use the same RDS attendance-readiness rules as the master register.
+      const readiness = await getRdsAttendanceReadiness(
+        client,
+        [employee],
+        monthStart,
+        monthEnd
       );
 
-      // Approved leave requests, including their leave type details.
-      const leaveResult = await client.query(
-        `SELECT
-           lr.id, lr.employee_id, lr.start_date::text AS start_date, lr.end_date::text AS end_date,
-           lr.total_days, lr.is_half_day, lr.status,
-           CASE WHEN lt.id IS NULL THEN NULL
-             ELSE jsonb_build_object(
-               'id', lt.id,
-               'name', lt.name,
-               'code', lt.code,
-               'is_paid', lt.is_paid
-             )
-           END AS leave_types
-         FROM public.leave_requests lr
-         LEFT JOIN public.leave_types lt ON lt.id = lr.leave_type_id
-         WHERE lr.employee_id = $1
-           AND lr.status = 'approved'
-           AND lr.start_date <= $2
-           AND lr.end_date >= $3`,
-        [employeeId, monthEnd, monthStart]
-      );
-
-      // Preserve the old endpoint's all-calendar holiday lookup.
-      const holidayResult = await client.query(
-        `SELECT holiday_date::text AS holiday_date, is_working_day, is_optional
-         FROM public.holidays
-         WHERE holiday_date >= $1
-           AND holiday_date <= $2`,
-        [monthStart, monthEnd]
-      );
-
-      // Preserve DataStore.getWorkingSaturdays(year, month) behavior:
-      // company-wide calendar only, working days only, Saturdays only.
-      const workingSaturdayResult = await client.query(
-        `SELECT holiday_date::text AS holiday_date
-         FROM public.holidays
-         WHERE holiday_date >= $1
-           AND holiday_date <= $2
-           AND is_working_day = true
-           AND calendar_id IS NULL`,
-        [monthStart, monthEnd]
-      );
-
-      const workingSaturdays = workingSaturdayResult.rows
-        .map((row: { holiday_date: string | Date }) => {
-          const date = String(row.holiday_date).slice(0, 10);
-          return {
-            date,
-            day: Number(date.slice(8, 10)),
-          };
-        })
-        .filter((item: { date: string; day: number }) => {
-          if (!Number.isInteger(item.day)) return false;
-          return new Date(`${item.date}T00:00:00`).getDay() === 6;
-        })
-        .map((item: { day: number }) => item.day)
-        .sort((a: number, b: number) => a - b);
+      const pendingDates =
+        readiness.pendingDatesByEmployee.get(employee.id) ?? [];
+      const lopOptions =
+        readiness.lopOptionsByEmployee.get(employee.id);
 
       const calculatedLopDays = calculateEmployeeLopDays(
         employeeId,
-        attendanceResult.rows as RawAttendanceLog[],
-        leaveResult.rows as RawLeaveRequest[],
+        readiness.finalAttendanceLogs as RawAttendanceLog[],
+        readiness.approvedLeaveRequests as RawLeaveRequest[],
         monthStart,
         monthEnd,
         {
+          ...lopOptions,
           joiningDate: employee.joining_date,
           exitDate: employee.exit_date,
-          holidays: holidayResult.rows,
-          workingSaturdays,
+          pendingDates,
         }
       );
 

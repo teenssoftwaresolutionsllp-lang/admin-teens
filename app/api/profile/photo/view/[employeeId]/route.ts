@@ -1,12 +1,24 @@
-
-import { NextResponse } from "next/server";
-import { createClient, createAdminClient } from "@/lib/supabase-server";
+import { NextRequest, NextResponse } from "next/server";
+import { withCognitoTransaction } from "@/lib/cognito-identity";
 import { getS3SignedUrl } from "@/lib/s3";
 
+type RouteContext = {
+  params: Promise<{ employeeId: string }>;
+};
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
 export async function GET(
-  _request: Request,
-  { params }: { params: Promise<{ employeeId: string }> }
+  request: NextRequest,
+  { params }: RouteContext
 ) {
+  const accessToken = request.cookies.get("hrms_access_token")?.value;
+
+  if (!accessToken) {
+    return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  }
+
   try {
     const { employeeId } = await params;
 
@@ -21,92 +33,46 @@ export async function GET(
       );
     }
 
-    const supabase = await createClient();
-
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: "Unauthorized." },
-        { status: 401 }
-      );
-    }
-
-    const admin = await createAdminClient();
-
-    const { data: employee, error: employeeError } = await admin
-      .from("employees")
-      .select("id, user_id, email, reporting_manager_id")
-      .eq("id", employeeId)
-      .maybeSingle();
-
-    if (employeeError) throw employeeError;
-
-    if (!employee) {
-      return NextResponse.json(
-        { error: "Employee not found." },
-        { status: 404 }
-      );
-    }
-
-    const isOwner =
-      employee.user_id === user.id ||
-      (!!employee.email &&
-        employee.email.toLowerCase() === user.email?.toLowerCase());
-
-    let isAuthorized = isOwner;
-
-    if (!isAuthorized) {
-      const { data: profile, error: profileError } = await admin
-        .from("profiles")
-        .select("role")
-        .eq("id", user.id)
-        .maybeSingle();
-
-      if (profileError) throw profileError;
-
-      const role = String(profile?.role || "").toLowerCase();
-
-      if (["hr", "ceo"].includes(role)) {
-        isAuthorized = true;
-      } else if (role === "employee") {
-        // Check whether the logged-in employee is the reporting
-        // manager of the requested employee.
-        const { data: manager, error: managerError } = await admin
-          .from("employees")
-          .select("id, is_reporting_manager")
-          .eq("user_id", user.id)
-          .maybeSingle();
-
-        if (managerError) throw managerError;
-
-        isAuthorized =
-          !!manager &&
-          manager.is_reporting_manager === true &&
-          employee.reporting_manager_id === manager.id;
+    const authorized = await withCognitoTransaction(
+      accessToken,
+      async (client) => {
+        const result = await client.query<{ allowed: boolean }>(
+          `SELECT public.can_view_profile_photo($1) AS allowed`,
+          [employeeId]
+        );
+        return result.rows[0]?.allowed === true;
       }
-    }
+    );
 
-    if (!isAuthorized) {
+    if (!authorized) {
       return NextResponse.json(
         { error: "You are not authorized to view this photo." },
         { status: 403 }
       );
     }
 
-    const photoKey = `profile-photos/${employee.id}/profile`;
-    const signedUrl = await getS3SignedUrl(photoKey, 300);
+    const signedUrl = await getS3SignedUrl(
+      `profile-photos/${employeeId}/profile`,
+      300
+    );
 
     return NextResponse.redirect(signedUrl, {
-      headers: {
-        "Cache-Control": "private, no-store",
-      },
+      headers: { "Cache-Control": "private, no-store" },
     });
   } catch (error) {
     console.error("[Profile Photo View] Error:", error);
+
+    const message = error instanceof Error ? error.message : "";
+    if (message.startsWith("Unauthorized:")) {
+      return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+    }
+
+    if (message.includes("profile identity could not be resolved")) {
+      return NextResponse.json(
+        { error: "Unable to verify permissions." },
+        { status: 403 }
+      );
+    }
 
     return NextResponse.json(
       { error: "Unable to retrieve profile photo." },
