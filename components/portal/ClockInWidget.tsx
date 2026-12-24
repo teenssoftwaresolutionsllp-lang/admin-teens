@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { AttendanceLog, Project } from "@/lib/types";
+import { showAppAlert } from "@/lib/app-dialog";
 
 export interface SelectedAttendance {
   date: string;
@@ -170,10 +171,11 @@ const [workedMinutes, setWorkedMinutes] = useState(0);
   response: data,
 });
 
-        alert(
+        await showAppAlert(
           data?.error ||
             data?.message ||
-            `Attendance punch failed (${response.status}). Please try again.`
+            `Attendance punch failed (${response.status}). Please try again.`,
+          "Attendance update failed"
         );
 
         return;
@@ -185,7 +187,10 @@ const [workedMinutes, setWorkedMinutes] = useState(0);
       }
     } catch (error) {
       console.error("Punch error:", error);
-      alert("Unable to record attendance. Please try again.");
+      await showAppAlert(
+        "Unable to record attendance. Please try again.",
+        "Attendance update failed"
+      );
     } finally {
       setLoading(false);
     }

@@ -1,5 +1,6 @@
 "use client";
 
+import { showAppConfirm } from "@/lib/app-dialog";
 import {
   createContext,
   useCallback,
@@ -2643,8 +2644,12 @@ export default function CandidateOnboardingForm({ token }: { token: string }) {
       return;
     }
 
-    const confirmed = window.confirm(
-      "Are you sure you want to submit your onboarding details to HR? You will not be able to edit your submission after submitting."
+    const confirmed = await showAppConfirm(
+      "Are you sure you want to submit your onboarding details to HR? You will not be able to edit your submission after submitting.",
+      {
+        title: "Submit onboarding details",
+        confirmLabel: "Submit",
+      }
     );
 
     if (!confirmed) return;
@@ -2911,9 +2916,9 @@ export default function CandidateOnboardingForm({ token }: { token: string }) {
       <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
         <header className="mb-6 rounded-xl bg-slate-900 p-6 text-white">
           <div className="flex items-center gap-4">
-            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-lg bg-white p-2">
+            <div className="flex h-16 w-16 shrink-0 items-center justify-center">
               <Image
-                src="/logo.png"
+                src="/teens-hrm-logo.png"
                 alt="TEENS SOFTWARE SOLUTIONS Logo"
                 width={120}
                 height={120}

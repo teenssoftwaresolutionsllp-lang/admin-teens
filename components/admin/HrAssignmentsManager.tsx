@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { showAppPrompt } from "@/lib/app-dialog";
 import {
   APPROVAL_OR_SENSITIVE_ACTIONS,
   HR_PERMISSION_CATALOG,
@@ -463,7 +464,13 @@ export default function HrAssignmentsManager({ employees }: Props) {
   ) => {
     let reason = "";
     if (action === "revoke") {
-      reason = window.prompt("Reason for revoking this HR assignment:") ?? "";
+      reason =
+        (await showAppPrompt("Reason for revoking this HR assignment:", {
+          title: "Revoke HR assignment",
+          placeholder: "Reason for revocation",
+          required: true,
+          confirmLabel: "Revoke",
+        })) ?? "";
       if (!reason.trim()) return;
     }
 

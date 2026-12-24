@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import Image from "next/image";
-import { useAppRouter } from "@/components/NavigationLoadingProvider";
 import { createClient as createSupabaseBrowserClient } from "@/lib/supabase-browser";
 import {
   Bell,
@@ -39,7 +38,6 @@ type NotificationFetchResult =
   | { unauthorized: false; notifications: NotificationItem[] };
 
 export default function Header({ profile, onMenuClick }: HeaderProps) {
-  const router = useAppRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
 
@@ -53,17 +51,123 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     !isProjectManager &&
     (pathname === "/manager" || pathname.startsWith("/manager/"));
 
+  const isHrWorkspace =
+    pathname === "/hr-workspace" || pathname.startsWith("/hr-workspace/");
+
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [notificationBuzz, setNotificationBuzz] = useState(false);
   const [loadingNotifications, setLoadingNotifications] = useState(true);
   const [notificationError, setNotificationError] = useState("");
   const [avatarUrl, setAvatarUrl] = useState(profile.avatar_url || "");
 
   const notificationRef = useRef<HTMLDivElement>(null);
+  const notificationsSnapshotRef = useRef<NotificationItem[]>([]);
+  const hasNotificationsSnapshotRef = useRef(false);
+  const notificationAudioContextRef = useRef<AudioContext | null>(null);
+  const notificationBuzzTimeoutRef = useRef<number | null>(null);
+
+  const triggerNotificationBuzz = useCallback(() => {
+    setNotificationBuzz(false);
+    window.requestAnimationFrame(() => setNotificationBuzz(true));
+
+    if (notificationBuzzTimeoutRef.current !== null) {
+      window.clearTimeout(notificationBuzzTimeoutRef.current);
+    }
+
+    notificationBuzzTimeoutRef.current = window.setTimeout(() => {
+      setNotificationBuzz(false);
+      notificationBuzzTimeoutRef.current = null;
+    }, 700);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (notificationBuzzTimeoutRef.current !== null) {
+        window.clearTimeout(notificationBuzzTimeoutRef.current);
+      }
+    },
+    []
+  );
+
+  const applyNotificationSnapshot = useCallback(
+    (nextNotifications: NotificationItem[]) => {
+      const previousIds = new Set(
+        notificationsSnapshotRef.current.map((notification) => notification.id)
+      );
+      const hasNewUnreadNotification =
+        hasNotificationsSnapshotRef.current &&
+        nextNotifications.some(
+          (notification) =>
+            !notification.read && !previousIds.has(notification.id)
+        );
+
+      notificationsSnapshotRef.current = nextNotifications;
+      hasNotificationsSnapshotRef.current = true;
+      setNotifications(nextNotifications);
+
+      if (hasNewUnreadNotification) {
+        triggerNotificationBuzz();
+      }
+
+      const audioContext = notificationAudioContextRef.current;
+      if (hasNewUnreadNotification && audioContext?.state === "running") {
+        const now = audioContext.currentTime;
+        const oscillator = audioContext.createOscillator();
+        const volume = audioContext.createGain();
+
+        oscillator.type = "sine";
+        oscillator.frequency.setValueAtTime(660, now);
+        volume.gain.setValueAtTime(0.0001, now);
+        volume.gain.exponentialRampToValueAtTime(0.025, now + 0.015);
+        volume.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+        oscillator.connect(volume);
+        volume.connect(audioContext.destination);
+        oscillator.start(now);
+        oscillator.stop(now + 0.125);
+      }
+    },
+    [triggerNotificationBuzz]
+  );
 
   const unreadCount = notifications.filter(
     (notification) => !notification.read
   ).length;
+
+  useEffect(() => {
+    const unlockNotificationSound = () => {
+      if (!notificationAudioContextRef.current && window.AudioContext) {
+        notificationAudioContextRef.current = new window.AudioContext();
+      }
+
+      const audioContext = notificationAudioContextRef.current;
+      if (!audioContext || audioContext.state === "running") {
+        document.removeEventListener("pointerdown", unlockNotificationSound);
+        document.removeEventListener("keydown", unlockNotificationSound);
+        return;
+      }
+
+      void audioContext
+        .resume()
+        .then(() => {
+          if (audioContext.state === "running") {
+            document.removeEventListener("pointerdown", unlockNotificationSound);
+            document.removeEventListener("keydown", unlockNotificationSound);
+          }
+        })
+        .catch((error: unknown) => {
+          console.warn("Unable to enable notification sound:", error);
+        });
+    };
+
+    document.addEventListener("pointerdown", unlockNotificationSound);
+    document.addEventListener("keydown", unlockNotificationSound);
+
+    return () => {
+      document.removeEventListener("pointerdown", unlockNotificationSound);
+      document.removeEventListener("keydown", unlockNotificationSound);
+    };
+  }, []);
 
   const getPageTitle = () => {
     // PROJECT MANAGER PAGES
@@ -334,13 +438,13 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
       const result = await fetchNotifications();
 
       if (result.unauthorized) {
-        setNotifications([]);
-        setNotificationsOpen(false);
-        router.replace("/login");
+        setNotificationError(
+          "Notifications could not be loaded because your session could not be verified. Your current page remains open."
+        );
         return;
       }
 
-      setNotifications(result.notifications);
+      applyNotificationSnapshot(result.notifications);
       setNotificationError("");
     } catch (error) {
       const message =
@@ -355,12 +459,11 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     } finally {
       setLoadingNotifications(false);
     }
-  }, [fetchNotifications, router]);
+  }, [applyNotificationSnapshot, fetchNotifications]);
 
   // AUTOMATIC NOTIFICATION REFRESH
 
-  // Refresh periodically and whenever the user returns to this tab.
-  // Realtime notification updates.
+  // Use realtime for immediate updates and polling as a fallback.
   useEffect(() => {
     let cancelled = false;
     const supabase = createSupabaseBrowserClient();
@@ -371,11 +474,11 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
 
         if (!cancelled) {
           if (result.unauthorized) {
-            setNotifications([]);
-            setNotificationsOpen(false);
-            router.replace("/login");
+            setNotificationError(
+              "Notifications could not be loaded because your session could not be verified. Your current page remains open."
+            );
           } else {
-            setNotifications(result.notifications);
+            applyNotificationSnapshot(result.notifications);
             setNotificationError("");
           }
         }
@@ -422,7 +525,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
       if (document.visibilityState === "visible") {
         void refreshNotifications();
       }
-    }, 60_000);
+    }, 30 * 1000);
 
     window.addEventListener("focus", refreshWhenVisible);
     document.addEventListener("visibilitychange", refreshWhenVisible);
@@ -434,7 +537,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
       document.removeEventListener("visibilitychange", refreshWhenVisible);
       void supabase.removeChannel(channel);
     };
-  }, [fetchNotifications, refreshNotifications, router]);
+  }, [applyNotificationSnapshot, fetchNotifications, refreshNotifications]);
 
   // CLOSE NOTIFICATION POPUP
 
@@ -580,6 +683,154 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     });
   };
 
+  const getNotificationHref = (notification: NotificationItem) => {
+    const type = notification.type?.toLowerCase() || "";
+    const content =
+      `${notification.title} ${notification.message}`.toLowerCase();
+    const isEmployee = profile.role === "employee";
+    const isHr = profile.role === "hr" || profile.role === "ceo";
+    const roleHome = isEmployee
+      ? isHrWorkspace
+        ? "/hr-workspace"
+        : isProjectManager
+        ? "/manager-workspace"
+        : isReportingManager
+          ? "/manager"
+          : "/portal"
+      : "/dashboard";
+
+    if (type === "announcement" || content.includes("announcement")) {
+      if (isHrWorkspace) return "/hr-workspace/projects";
+      if (isProjectManager) return "/manager-workspace/calendar";
+      if (isEmployee) return "/portal#company-events";
+      return isHr ? "/dashboard/projects" : roleHome;
+    }
+
+    if (type === "manager_leave") {
+      return isHrWorkspace
+        ? "/hr-workspace/approvals?status=pending"
+        : isEmployee
+        ? "/manager/leaves"
+        : "/dashboard/approvals?status=pending";
+    }
+    if (type === "timesheet_submitted") {
+      return isHrWorkspace
+        ? "/hr-workspace/attendance"
+        : isProjectManager
+          ? "/manager-workspace/tasks"
+          : isReportingManager
+            ? "/manager/attendance-timesheet"
+            : isEmployee
+              ? "/portal/timesheet"
+              : "/dashboard/attendance";
+    }
+    if (
+      type === "manager_assignment" ||
+      type === "manager_unassignment"
+    ) {
+      return isHrWorkspace
+        ? "/hr-workspace/employees/reporting-managers"
+        : isHr
+          ? "/dashboard/employees/reporting-managers"
+          : isProjectManager
+            ? "/manager-workspace/assignments"
+            : isReportingManager
+              ? "/manager/team"
+              : "/portal/team-report";
+    }
+
+    if (type.includes("leave") || content.includes("leave")) {
+      return isHrWorkspace
+        ? "/hr-workspace/approvals?status=pending"
+        : isEmployee && isReportingManager
+          ? "/manager/leaves"
+          : isEmployee
+            ? "/portal/leaves"
+            : "/dashboard/approvals?status=pending";
+    }
+
+    if (type.includes("wfh")) {
+      return isHrWorkspace
+        ? "/hr-workspace/approvals?status=pending"
+        : isReportingManager
+        ? "/manager/attendance-timesheet"
+        : isProjectManager
+          ? "/manager-workspace/tasks"
+          : isEmployee
+            ? "/portal/attendance"
+            : "/dashboard/approvals?status=pending";
+    }
+
+    if (type.includes("resignation") || content.includes("resignation")) {
+      return isHrWorkspace
+        ? "/hr-workspace/approvals?status=pending"
+        : isEmployee
+          ? "/portal/resignation"
+          : "/dashboard/approvals?status=pending";
+    }
+
+    if (type.includes("profile")) {
+      return isHrWorkspace
+        ? "/hr-workspace/approvals?status=pending"
+        : isEmployee
+          ? "/portal/profile"
+          : "/dashboard/approvals?status=pending";
+    }
+
+    if (type.includes("promotion")) {
+      return isHrWorkspace
+        ? "/hr-workspace/employees"
+        : isEmployee
+          ? "/portal/profile"
+          : "/dashboard/promotions";
+    }
+
+    if (type.includes("payslip")) {
+      return isHrWorkspace
+        ? "/hr-workspace/payroll"
+        : isEmployee
+          ? "/portal/payslips"
+          : "/dashboard/payroll";
+    }
+
+    if (
+      type.includes("attendance") ||
+      type.includes("timesheet")
+    ) {
+      return isHrWorkspace
+        ? "/hr-workspace/attendance"
+        : isReportingManager
+          ? "/manager/attendance-timesheet"
+          : isProjectManager
+            ? "/manager-workspace/tasks"
+            : isEmployee
+              ? type.includes("timesheet")
+                ? "/portal/timesheet"
+                : "/portal/attendance"
+              : "/dashboard/attendance";
+    }
+
+    if (type.includes("joining") || type.includes("document")) {
+      return isHrWorkspace
+        ? "/hr-workspace/onboarding"
+        : isEmployee
+          ? "/portal/profile"
+          : "/dashboard/joining";
+    }
+
+    if (type.includes("holiday")) {
+      return isHrWorkspace
+        ? "/hr-workspace/projects"
+        : isProjectManager
+          ? "/manager-workspace/calendar"
+          : isEmployee
+            ? "/portal/event"
+            : "/dashboard/projects";
+    }
+
+    return roleHome;
+  };
+
   const badge = getRoleBadge(profile.role);
 
   // PROFILE DESTINATION
@@ -632,10 +883,18 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
             onClick={toggleNotifications}
             className="relative flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 hover:text-indigo-600 sm:h-10 sm:w-10"
           >
-            <Bell className="h-5 w-5" />
+            <Bell
+              className={`h-5 w-5 ${
+                notificationBuzz ? "animate-notification-buzz" : ""
+              }`}
+            />
 
             {unreadCount > 0 && (
-              <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-white bg-red-500 px-1 text-[10px] font-bold text-white">
+              <span
+                className={`absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-white bg-red-500 px-1 text-[10px] font-bold text-white ${
+                  notificationBuzz ? "animate-notification-pulse" : ""
+                }`}
+              >
                 {unreadCount > 99 ? "99+" : unreadCount}
               </span>
             )}
@@ -739,56 +998,51 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
                       }`}
                     >
                       <div className="flex items-start gap-2 sm:gap-3">
-                        <div
-                          className={`mt-0.5 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full ${getNotificationCategoryStyle(
-                            notification.type
-                          )}`}
+                        <Link
+                          href={getNotificationHref(notification)}
+                          aria-label={`Open notification: ${notification.title}`}
+                          onClick={() => {
+                            setNotificationsOpen(false);
+                            if (!notification.read) {
+                              void markNotificationAsRead(notification.id);
+                            }
+                          }}
+                          className="group flex min-w-0 flex-1 items-start gap-2 sm:gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                         >
-                          {notification.type?.toLowerCase() ===
-                          "announcement" ? (
-                            <Megaphone className="h-4 w-4" />
-                          ) : (
-                            <BellRing className="h-4 w-4" />
-                          )}
-                        </div>
+                          <span
+                            className={`mt-0.5 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full ${getNotificationCategoryStyle(
+                              notification.type
+                            )}`}
+                          >
+                            {notification.type?.toLowerCase() ===
+                            "announcement" ? (
+                              <Megaphone className="h-4 w-4" />
+                            ) : (
+                              <BellRing className="h-4 w-4" />
+                            )}
+                          </span>
 
-                        <div className="min-w-0 flex-1">
-                          {notification.type?.toLowerCase() ===
-                            "announcement" &&
-                          profile.role === "employee" &&
-                          !isProjectManager &&
-                          !isReportingManager ? (
-                            <Link
-                              href="/portal#company-events"
-                              onClick={() => setNotificationsOpen(false)}
-                              className={`break-words text-sm font-semibold hover:underline ${getNotificationTitleColor(
+                          <span className="min-w-0 flex-1">
+                            <span
+                              className={`block break-words text-sm font-semibold group-hover:underline ${getNotificationTitleColor(
                                 notification.title,
                                 notification.type
                               )}`}
                             >
                               {notification.title}
-                            </Link>
-                          ) : (
-                            <p
-                              className={`break-words text-sm font-semibold ${getNotificationTitleColor(
-                                notification.title,
-                                notification.type
-                              )}`}
-                            >
-                              {notification.title}
-                            </p>
-                          )}
+                            </span>
 
-                          <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-5 text-slate-600">
-                            {notification.message}
-                          </p>
+                            <span className="mt-1 block whitespace-pre-wrap break-words text-xs leading-5 text-slate-600">
+                              {notification.message}
+                            </span>
 
-                          {formatNotificationTime(notification) && (
-                            <p className="mt-1.5 text-[11px] text-slate-400">
-                              {formatNotificationTime(notification)}
-                            </p>
-                          )}
-                        </div>
+                            {formatNotificationTime(notification) && (
+                              <span className="mt-1.5 block text-[11px] text-slate-400">
+                                {formatNotificationTime(notification)}
+                              </span>
+                            )}
+                          </span>
+                        </Link>
 
                         {!notification.read && (
                           <div className="flex flex-shrink-0 items-center gap-1">

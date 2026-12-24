@@ -62,7 +62,8 @@ export async function proxy(request: NextRequest) {
   const isTemporaryAuthFailure =
     error?.name === "AuthRetryableFetchError" ||
     error?.status === 0 ||
-    error?.name === "AbortError";
+    error?.name === "AbortError" ||
+    (error?.status !== undefined && error.status >= 500);
 
   if (!user && isTemporaryAuthFailure && isApiPath) {
     return NextResponse.json(

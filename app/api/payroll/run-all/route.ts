@@ -12,6 +12,7 @@ import {
 } from "@/lib/payroll/master-payroll-engine";
 import { getPendingFinalAttendanceForPayroll } from "@/lib/payroll/attendance-readiness";
 import { requireHrPermission } from "@/lib/hr-permissions";
+import { isStatutoryPreviewOnly } from "@/lib/payroll/statutory-preview";
 
 export const dynamic = "force-dynamic";
 
@@ -56,6 +57,16 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         { error: auth.error },
         { status: auth.status }
+      );
+    }
+
+    if (isStatutoryPreviewOnly()) {
+      return NextResponse.json(
+        {
+          error:
+            "Payslip finalization is blocked while PF, PT, and TDS rules are in provisional preview mode. Verify and approve the statutory rules first.",
+        },
+        { status: 409 }
       );
     }
 

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { showAppAlert, showAppConfirm, showAppPrompt } from "@/lib/app-dialog";
 
 type Props = {
   leaveId: string | null | undefined;
@@ -135,10 +136,15 @@ export default function ManagerLeaveActions({ leaveId }: Props) {
   // APPROVE LEAVE
   // =========================================
 
-  function approveLeave() {
+  async function approveLeave() {
     if (loading !== null) return;
 
-    if (!window.confirm("Approve this leave request?")) {
+    if (
+      !(await showAppConfirm("Approve this leave request?", {
+        title: "Approve leave request",
+        confirmLabel: "Approve",
+      }))
+    ) {
       return;
     }
 
@@ -149,7 +155,7 @@ export default function ManagerLeaveActions({ leaveId }: Props) {
   // REJECT LEAVE
   // =========================================
 
-  function rejectLeave() {
+  async function rejectLeave() {
     if (loading !== null) return;
     setRejectReason("");
     setShowRejectModal(true);

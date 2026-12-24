@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase-server";
 import { getPendingFinalAttendanceForPayroll } from "@/lib/payroll/attendance-readiness";
 import { requireHrPermission } from "@/lib/hr-permissions";
+import { isStatutoryPreviewOnly } from "@/lib/payroll/statutory-preview";
 import {
   calculateMasterPayrollRow,
   calculateRegisterTotals,
@@ -130,6 +131,8 @@ export async function GET(request: NextRequest) {
         uan_number,
         salary,
         status,
+        state,
+        work_location,
         department_id,
         department:departments(name),
         project_id,
@@ -198,6 +201,44 @@ export async function GET(request: NextRequest) {
       payslipsByEmployee.set(
         p.employee_id,
         p as Record<string, unknown>
+      );
+    }
+
+    const taxYearStart = month >= 4 ? year : year - 1;
+    const { data: taxYearPayslips, error: taxYearPayslipsError } = await admin
+      .from("payslips")
+      .select(
+        "employee_id, payroll_month, payroll_year, deductions_breakup, is_current"
+      )
+      .gte("payroll_year", taxYearStart)
+      .lte("payroll_year", taxYearStart + 1)
+      .eq("is_current", true);
+
+    if (taxYearPayslipsError) {
+      throw new Error(
+        `Could not load tax-year TDS history: ${taxYearPayslipsError.message}`
+      );
+    }
+
+    const selectedPeriod = year * 12 + month;
+    const tdsAlreadyDeductedByEmployee = new Map<string, number>();
+    for (const slip of taxYearPayslips ?? []) {
+      const slipPeriod = Number(slip.payroll_year) * 12 + Number(slip.payroll_month);
+      if (slipPeriod >= selectedPeriod) continue;
+
+      const deductions = Array.isArray(slip.deductions_breakup)
+        ? (slip.deductions_breakup as Array<Record<string, unknown>>)
+        : [];
+      const tdsAmount = deductions
+        .filter((item) => item.code === "TDS" || item.name === "TDS")
+        .reduce((sum, item) => {
+          const amount = Number(item.amount || 0);
+          return Number.isFinite(amount) && amount > 0 ? sum + amount : sum;
+        }, 0);
+      if (!slip.employee_id || tdsAmount <= 0) continue;
+      tdsAlreadyDeductedByEmployee.set(
+        slip.employee_id,
+        (tdsAlreadyDeductedByEmployee.get(slip.employee_id) ?? 0) + tdsAmount
       );
     }
 
@@ -409,7 +450,13 @@ export async function GET(request: NextRequest) {
         existingSlip,
         pendingStatutory,
         employeeDaysInPeriod,
-        pendingDays
+        pendingDays,
+        {
+          payrollMonth: month,
+          payrollYear: year,
+          tdsAlreadyDeducted:
+            tdsAlreadyDeductedByEmployee.get(emp.id) ?? 0,
+        }
       );
     });
 
@@ -428,6 +475,9 @@ export async function GET(request: NextRequest) {
         endDate: monthEnd,
       },
       hasSavedRun,
+      statutoryPreviewOnly: isStatutoryPreviewOnly(),
+      statutoryPreviewNotice:
+        "Provisional only: PF assumes Basic wages and user-supplied caps; PT assumes Telangana when work location is missing or generic (such as On-site, Hybrid, or Remote), and is zero for a known other-state location; TDS uses the supplied new-regime slabs before deductions, rebate, surcharge, and cess. Advance and LOP remain zero unless approved recovery or attendance data applies. HR must verify these assumptions and rules before finalization.",
       employeeCount: rows.length,
       rows,
       totals,

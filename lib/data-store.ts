@@ -23,6 +23,21 @@ type EffectiveShift = {
   halfDayCutoffMinutes: number;
 };
 
+const employeeIdCollator = new Intl.Collator("en", {
+  numeric: true,
+  sensitivity: "base",
+});
+
+function sortEmployeesById(employees: Employee[]): Employee[] {
+  return [...employees].sort((left, right) => {
+    const leftId = String(left.employee_id ?? "").trim();
+    const rightId = String(right.employee_id ?? "").trim();
+    if (!leftId) return rightId ? 1 : 0;
+    if (!rightId) return -1;
+    return employeeIdCollator.compare(rightId, leftId);
+  });
+}
+
 function getEffectiveShift(employee: Employee): EffectiveShift {
   // An assigned project always takes priority.
   if (employee.project_id) {
@@ -312,10 +327,10 @@ export class DataStore {
         if (includeProject) {
          projects = await this.getProjects();
         }
-        const result = data.map((emp) => ({
+        const result = sortEmployeesById(data.map((emp) => ({
           ...emp,
           project: includeProject ? projects.find((p) => p.id === emp.project_id)  || undefined : undefined,
-        }));
+        })));
         // Sync DB data into cache
         for (const emp of result) {
           this.seedEmployeeToCache(emp);
@@ -327,10 +342,10 @@ export class DataStore {
     }
 
     // Return from in-memory cache
-    return cache.employees.map((emp) => ({
+    return sortEmployeesById(cache.employees.map((emp) => ({
       ...emp,
       project: emp.project || cache.projects.find((p) => p.id === emp.project_id) || undefined,
-    }));
+    })));
   }
 
   static async getEmployeeById(id: string): Promise<Employee | null> {

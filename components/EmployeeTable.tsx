@@ -1,7 +1,9 @@
 "use client"
 
+import { showAppAlert } from "@/lib/app-dialog";
 import { useEffect, useMemo, useRef, useState } from "react"
 import { usePathname, useSearchParams } from "next/navigation"
+import { createPortal } from "react-dom"
 import { useAppRouter } from "@/components/NavigationLoadingProvider"
 import { exportToExcel } from "@/lib/excel/exportToExcel";
 import companiesData from "@/data/companies.json"
@@ -154,6 +156,22 @@ const normalize = (value: unknown) =>
     .trim()
     .toLowerCase()
     .replace(/[\s-]+/g, "_")
+
+const employeeIdCollator = new Intl.Collator("en", {
+  numeric: true,
+  sensitivity: "base",
+})
+
+function getAnnualCtcLakhs(salary: number | string | null | undefined) {
+  if (salary == null) return null
+
+  const value = Number(salary)
+  if (!Number.isFinite(value)) return null
+  if (value <= 0) return 0
+  if (value <= 100) return value
+  if (value >= 1_000_000) return value / 100_000
+  return (value * 12) / 100_000
+}
 
 const uniqueOptions = (values: string[]) =>
   Array.from(new Set(values.filter(Boolean))).sort((a, b) =>
@@ -436,6 +454,14 @@ export default function EmployeeTable({
   const [isDownloading, setIsDownloading] = useState(false)
   const [currentPage, setCurrentPage] = useState(1);
   const ITEMS_PER_PAGE = 10;
+  const [floatingDirectoryScrollbar, setFloatingDirectoryScrollbar] = useState<{
+    left: number
+    top: number
+    width: number
+    contentWidth: number
+  } | null>(null)
+  const employeeDirectoryScrollRef = useRef<HTMLDivElement>(null)
+  const floatingDirectoryScrollRef = useRef<HTMLDivElement>(null)
 
   const showExitDetails = [
     "terminated",
@@ -1182,7 +1208,7 @@ export default function EmployeeTable({
         work_location: emp.work_location || "N/A",
         client_type: emp.client_type || "N/A",
         company: emp.company_name || "N/A",
-        ctc: emp.salary || "N/A",
+        ctc: getAnnualCtcLakhs(emp.salary) ?? "N/A",
         esi_number: emp.esi_number || "N/A",
         status: getEmployeeStatusLabel(emp),
 
@@ -1230,7 +1256,7 @@ export default function EmployeeTable({
         { header: "Work Location", key: "work_location", width: 20 },
         { header: "Client Type", key: "client_type", width: 18 },
         { header: "Company", key: "company", width: 25 },
-        { header: "CTC", key: "ctc", width: 18 },
+        { header: "Annual CTC (LPA)", key: "ctc", width: 20, numFmt: '0.00 "LPA"' },
         { header: "ESI Number", key: "esi_number", width: 20 },
         { header: "Status", key: "status", width: 18 },
         { header: "Bank Name", key: "bank_name", width: 22 },
@@ -1659,7 +1685,7 @@ export default function EmployeeTable({
 
     const matchesDobTo = !dobTo || (!!dob && dob <= dobTo)
 
-    const salary = emp.salary
+    const salary = getAnnualCtcLakhs(emp.salary)
 
     const matchesSalaryMin = !salaryMin || (salary != null && Number(salary) >= Number(salaryMin))
 
@@ -1713,6 +1739,12 @@ export default function EmployeeTable({
       matchesEligibility(ptFilter, emp.pt_eligible) &&
       matchesEligibility(tdsFilter, emp.tds_eligible)
     )
+  }).sort((left, right) => {
+    const leftId = String(left.employee_id ?? "").trim()
+    const rightId = String(right.employee_id ?? "").trim()
+    if (!leftId) return rightId ? 1 : 0
+    if (!rightId) return -1
+    return employeeIdCollator.compare(rightId, leftId)
   })
 
   const totalPages = Math.ceil(filteredEmployees.length / ITEMS_PER_PAGE);
@@ -1721,6 +1753,92 @@ export default function EmployeeTable({
     (currentPage - 1) * ITEMS_PER_PAGE,
     currentPage * ITEMS_PER_PAGE
   );
+
+  useEffect(() => {
+    const scrollContainer = employeeDirectoryScrollRef.current
+    const table = scrollContainer?.querySelector("table")
+    if (!scrollContainer || !table) {
+      setFloatingDirectoryScrollbar(null)
+      return
+    }
+
+    const updateScrollbar = () => {
+      const bounds = scrollContainer.getBoundingClientRect()
+      const contentWidth = Math.ceil(scrollContainer.scrollWidth)
+      const visibleTop = Math.max(bounds.top, 0)
+      const visibleBottom = Math.min(bounds.bottom, window.innerHeight)
+      const visibleLeft = Math.max(bounds.left, 0)
+      const visibleRight = Math.min(bounds.right, window.innerWidth)
+
+      if (
+        contentWidth <= scrollContainer.clientWidth + 1 ||
+        visibleBottom - visibleTop < 16 ||
+        visibleRight <= visibleLeft
+      ) {
+        setFloatingDirectoryScrollbar(null)
+        return
+      }
+
+      const nextScrollbar = {
+        left: visibleLeft,
+        top: visibleBottom - 16,
+        width: visibleRight - visibleLeft,
+        contentWidth,
+      }
+
+      setFloatingDirectoryScrollbar((current) => {
+        if (
+          current &&
+          Math.abs(current.left - nextScrollbar.left) < 1 &&
+          Math.abs(current.top - nextScrollbar.top) < 1 &&
+          Math.abs(current.width - nextScrollbar.width) < 1 &&
+          current.contentWidth === nextScrollbar.contentWidth
+        ) {
+          return current
+        }
+        return nextScrollbar
+      })
+    }
+
+    const syncFloatingScroll = () => {
+      const floatingScrollbar = floatingDirectoryScrollRef.current
+      if (
+        floatingScrollbar &&
+        floatingScrollbar.scrollLeft !== scrollContainer.scrollLeft
+      ) {
+        floatingScrollbar.scrollLeft = scrollContainer.scrollLeft
+      }
+      updateScrollbar()
+    }
+
+    scrollContainer.addEventListener("scroll", syncFloatingScroll)
+    window.addEventListener("scroll", updateScrollbar, true)
+    window.addEventListener("resize", updateScrollbar)
+
+    const resizeObserver = new ResizeObserver(updateScrollbar)
+    resizeObserver.observe(scrollContainer)
+    resizeObserver.observe(table)
+    updateScrollbar()
+
+    return () => {
+      scrollContainer.removeEventListener("scroll", syncFloatingScroll)
+      window.removeEventListener("scroll", updateScrollbar, true)
+      window.removeEventListener("resize", updateScrollbar)
+      resizeObserver.disconnect()
+    }
+  }, [filteredEmployees.length, isAllSubmenu, isFilterActive, role, showExitDetails])
+
+  useEffect(() => {
+    const scrollContainer = employeeDirectoryScrollRef.current
+    const floatingScrollbar = floatingDirectoryScrollRef.current
+    if (
+      scrollContainer &&
+      floatingScrollbar &&
+      floatingScrollbar.scrollLeft !== scrollContainer.scrollLeft
+    ) {
+      floatingScrollbar.scrollLeft = scrollContainer.scrollLeft
+    }
+  }, [floatingDirectoryScrollbar])
 
 
   useEffect(() => {
@@ -1794,7 +1912,10 @@ export default function EmployeeTable({
     );
 
     if (employeesToDownload.length === 0) {
-      alert("Please select at least one employee.");
+      void showAppAlert(
+        "Please select at least one employee.",
+        "No employees selected"
+      );
       return;
     }
 
@@ -1874,7 +1995,7 @@ export default function EmployeeTable({
           work_location: details.work_location || "N/A",
           client_type: details.client_type || "N/A",
           company: emp.company_name || "N/A",
-          ctc: emp.salary ?? "N/A",
+          ctc: getAnnualCtcLakhs(emp.salary) ?? "N/A",
           esi_number: emp.esi_number || "N/A",
           status: getEmployeeStatusLabel(emp),
 
@@ -1924,7 +2045,7 @@ export default function EmployeeTable({
         { header: "Work Location", key: "work_location", width: 20 },
         { header: "Client Type", key: "client_type", width: 18 },
         { header: "Company", key: "company", width: 25 },
-        { header: "CTC", key: "ctc", width: 18, numFmt: '"₹"#,##0.00' },
+        { header: "Annual CTC (LPA)", key: "ctc", width: 20, numFmt: '0.00 "LPA"' },
         { header: "ESI Number", key: "esi_number", width: 20 },
         { header: "Status", key: "status", width: 18 },
         { header: "Bank Name", key: "bank_name", width: 22 },
@@ -1960,7 +2081,10 @@ export default function EmployeeTable({
       });
     } catch (error) {
       console.error("Failed to generate employee Excel:", error);
-      alert("Failed to generate employee Excel.");
+      void showAppAlert(
+        "Failed to generate employee Excel.",
+        "Export failed"
+      );
     } finally {
       setIsDownloading(false);
     }
@@ -2577,7 +2701,7 @@ export default function EmployeeTable({
  
 
               <div>
-                <label className="mb-1 block text-[11px] font-medium text-slate-600">Salary / CTC (₹)</label>
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">Annual CTC (LPA)</label>
                 <div className="grid grid-cols-2 gap-1.5">
                   <input
                     type="number"
@@ -2832,7 +2956,7 @@ export default function EmployeeTable({
               )}
               {(salaryMin || salaryMax) && (
                 <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
-                  Salary: ₹{salaryMin || 0} - ₹{salaryMax || "Any"}
+                  Annual CTC: {salaryMin || 0} - {salaryMax || "Any"} LPA
                   <button type="button" onClick={() => { setSalaryMin(""); setSalaryMax(""); }} className="text-slate-400 hover:text-rose-600">
                     <X className="h-3 w-3" />
                   </button>
@@ -2896,7 +3020,10 @@ export default function EmployeeTable({
           </div>
         </div>
 
-        <div className="relative max-h-[650px] overflow-auto">
+        <div
+          ref={employeeDirectoryScrollRef}
+          className="employee-directory-scroll relative overflow-auto overscroll-contain"
+        >
           <table className={`w-full ${isAllSubmenu ? "min-w-[3000px]" : "min-w-[980px]"} border-collapse text-left text-xs`}>
             <thead className="sticky top-0 z-30 bg-slate-100 text-[11px] font-bold uppercase tracking-wider text-slate-800 shadow-sm border-b border-slate-300">
               <tr>
@@ -2930,9 +3057,10 @@ export default function EmployeeTable({
                     <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Date of Birth</th>
                     <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Work Location</th>
                     <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Client Type</th>
+                    <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Client</th>
                     <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Marital Status</th>
                     <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Blood Group</th>
-                    <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Salary / CTC</th>
+                    <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Annual CTC (LPA)</th>
                     <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Appointment Date</th>
                     {/* <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Confirmation Date</th> */}
                     <th className="sticky top-0 z-30 whitespace-nowrap border-r border-slate-300 border-b border-slate-200 bg-slate-100 px-4 py-3 font-bold text-slate-900">Probation Duration</th>
@@ -3119,9 +3247,18 @@ export default function EmployeeTable({
                           <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs text-slate-500">{formatDate(details.date_of_birth)}</td>
                           <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs text-slate-600">{details.work_location || "—"}</td>
                           <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs capitalize text-slate-600">{details.client_type || "—"}</td>
+                          <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs text-slate-600">{details.company_name || (details.client_type === "in-house" ? "Internal" : "—")}</td>
                           <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs capitalize text-slate-600">{details.marital_status || "—"}</td>
                           <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs text-slate-600">{details.blood_group || "—"}</td>
-                          <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs font-semibold text-slate-700">{details.salary != null ? `₹${Number(details.salary).toLocaleString("en-IN")}` : "—"}</td>
+                          <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs font-semibold text-slate-700">{(() => {
+                            const annualCtcLakhs = getAnnualCtcLakhs(details.salary)
+                            return annualCtcLakhs == null
+                              ? "—"
+                              : `₹${annualCtcLakhs.toLocaleString("en-IN", {
+                                  minimumFractionDigits: 2,
+                                  maximumFractionDigits: 2,
+                                })} LPA`
+                          })()}</td>
                           <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs text-slate-500">{formatDate(details.appointment_date)}</td>
                           {/* <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs text-slate-500">{formatDate(details.confirmation_date)}</td> */}
                           <td className="whitespace-nowrap border-r border-slate-200 border-b border-slate-100 px-4 py-3 text-xs text-slate-600">{details.probation_duration != null ? `${details.probation_duration} months` : "—"}</td>
@@ -3245,6 +3382,37 @@ export default function EmployeeTable({
           </div>
         </div>
       </section>
+      {floatingDirectoryScrollbar &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={floatingDirectoryScrollRef}
+            aria-label="Scroll employee directory horizontally"
+            tabIndex={0}
+            onScroll={(event) => {
+              const scrollContainer = employeeDirectoryScrollRef.current
+              if (
+                scrollContainer &&
+                scrollContainer.scrollLeft !== event.currentTarget.scrollLeft
+              ) {
+                scrollContainer.scrollLeft = event.currentTarget.scrollLeft
+              }
+            }}
+            className="fixed z-50 h-4 overflow-x-auto overflow-y-hidden border border-slate-400 bg-slate-200 shadow-lg"
+            style={{
+              left: floatingDirectoryScrollbar.left,
+              top: floatingDirectoryScrollbar.top,
+              width: floatingDirectoryScrollbar.width,
+            }}
+          >
+            <div
+              aria-hidden="true"
+              className="h-px"
+              style={{ width: floatingDirectoryScrollbar.contentWidth }}
+            />
+          </div>,
+          document.body
+        )}
     </div>
   )
 }

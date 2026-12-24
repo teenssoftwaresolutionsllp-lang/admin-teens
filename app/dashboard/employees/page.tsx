@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 // import Link from "next/link";
 import EmployeeTable from "@/components/EmployeeTable";
 import JoiningEmployeesView from "@/components/admin/JoiningEmployeesView";
+import { getEducationRecordsFromDetails } from "@/lib/employee-education";
 // import { Users, UserCheck, Clock, Building2, UserPlus } from "lucide-react";
 
 type EmployeesPageProps = {
@@ -77,7 +78,7 @@ export default async function EmployeesPage({
   const probationStatus = normalizeStatus(params.probationStatus);
   const isProbationFilter = ["pending", "completed"].includes(probationStatus);
 
-  const employees = await DataStore.getEmployees();
+  const employees = await DataStore.getEmployees(false);
 
   // Keep existing Joining page behavior.
   if (selectedStatus === "joining") {
@@ -97,73 +98,96 @@ export default async function EmployeesPage({
   // Load departments for EmployeeTable and department filtering.
   const adminClient = await createAdminClient();
 
-  const {
-    data: dbDepartments,
-    error: departmentsError,
-  } = await adminClient
-    .from("departments")
-    .select("id, name, description, created_at")
-    .order("name", { ascending: true });
+  const employeeIds = employees.map((emp) => emp.id);
+  const [
+    departmentsResult,
+    educationRes,
+    previousEmploymentRes,
+    projects,
+  ] =
+    await Promise.all([
+      adminClient
+        .from("departments")
+        .select("id, name, description, created_at")
+        .order("name", { ascending: true }),
+      employeeIds.length > 0
+        ? adminClient
+            .from("employee_education")
+            .select("*")
+            .in("employee_id", employeeIds)
+            .order("year_of_passing", { ascending: false })
+        : Promise.resolve(null),
+      employeeIds.length > 0
+        ? adminClient
+            .from("employee_previous_employment")
+            .select("*")
+            .in("employee_id", employeeIds)
+            .order("employment_start_date", { ascending: false })
+        : Promise.resolve(null),
+      employees.length > 0
+        ? DataStore.getProjects()
+        : Promise.resolve([]),
+    ]);
 
-  if (departmentsError) {
+  if (departmentsResult.error) {
     console.error(
       "Failed to load departments:",
-      departmentsError
+      departmentsResult.error
     );
   }
 
-  const departments = dbDepartments ?? [];
+  const departments = departmentsResult.data ?? [];
+  const projectsById = new Map(
+    projects.map((project) => [project.id, project])
+  );
 
   // Batch-fetch education and previous employment records for all employees
-  const employeeIds = employees.map((emp) => emp.id);
   const educationByEmployee: Record<string, Record<string, unknown>[]> = {};
   const previousEmploymentByEmployee: Record<string, Record<string, unknown>[]> = {};
 
-  if (employeeIds.length > 0) {
-    const [educationRes, previousEmploymentRes] = await Promise.all([
-      adminClient
-        .from("employee_education")
-        .select("*")
-        .in("employee_id", employeeIds)
-        .order("year_of_passing", { ascending: false }),
-      adminClient
-        .from("employee_previous_employment")
-        .select("*")
-        .in("employee_id", employeeIds)
-        .order("employment_start_date", { ascending: false }),
-    ]);
-
-    if (educationRes.error) {
-      console.error("Failed to load employee education:", educationRes.error);
-    } else if (educationRes.data) {
-      educationRes.data.forEach((rec) => {
-        const empId = rec.employee_id as string;
-        if (!educationByEmployee[empId]) {
-          educationByEmployee[empId] = [];
-        }
-        educationByEmployee[empId].push(rec);
-      });
-    }
-
-    if (previousEmploymentRes.error) {
-      console.error(
-        "Failed to load employee previous employment:",
-        previousEmploymentRes.error
-      );
-    } else if (previousEmploymentRes.data) {
-      previousEmploymentRes.data.forEach((rec) => {
-        const empId = rec.employee_id as string;
-        if (!previousEmploymentByEmployee[empId]) {
-          previousEmploymentByEmployee[empId] = [];
-        }
-        previousEmploymentByEmployee[empId].push(rec);
-      });
-    }
+  if (educationRes?.error) {
+    console.error("Failed to load employee education:", educationRes.error);
+  } else if (educationRes?.data) {
+    educationRes.data.forEach((rec) => {
+      const empId = rec.employee_id as string;
+      if (!educationByEmployee[empId]) {
+        educationByEmployee[empId] = [];
+      }
+      educationByEmployee[empId].push(rec);
+    });
   }
 
-  const enrichedEmployees = employees.map((emp) => ({
+  if (previousEmploymentRes?.error) {
+    console.error(
+      "Failed to load employee previous employment:",
+      previousEmploymentRes.error
+    );
+  } else if (previousEmploymentRes?.data) {
+    previousEmploymentRes.data.forEach((rec) => {
+      const empId = rec.employee_id as string;
+      if (!previousEmploymentByEmployee[empId]) {
+        previousEmploymentByEmployee[empId] = [];
+      }
+      previousEmploymentByEmployee[empId].push(rec);
+    });
+  }
+
+  const employeesWithProjects = employees.map((emp) => ({
     ...emp,
-    education_records: educationByEmployee[emp.id] || [],
+    project: emp.project_id
+      ? projectsById.get(emp.project_id)
+      : undefined,
+  }));
+  employeesWithProjects.forEach((employee) =>
+    DataStore.seedEmployeeToCache(employee)
+  );
+
+  const enrichedEmployees = employeesWithProjects.map((emp) => ({
+    ...emp,
+    education_records:
+      educationByEmployee[emp.id]?.length
+        ? educationByEmployee[emp.id]
+        : getEducationRecordsFromDetails(emp.educational_details),
     previous_employment_records: previousEmploymentByEmployee[emp.id] || [],
   }));
 

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { Toaster } from "react-hot-toast"; 
 import { NavigationLoadingProvider } from "@/components/NavigationLoadingProvider";
+import AppDialogHost from "@/components/AppDialogHost";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -18,9 +19,9 @@ export const metadata: Metadata = {
   title: "Teens Software Solutions - Admin Portal",
   description: "HR Management System",
   icons: {
-    icon: "/logo.png",
-    shortcut: "/logo.png",
-    apple: "/logo.png",
+    icon: "/teens-hrm-logo.png",
+    shortcut: "/teens-hrm-logo.png",
+    apple: "/teens-hrm-logo.png",
   },
 };
 
@@ -33,6 +34,7 @@ export default async function RootLayout(props: {
         className={`${geistSans.variable} ${geistMono.variable} antialiased min-h-screen bg-slate-50`}
       >
         <Toaster position="top-center" />
+        <AppDialogHost />
 
         <NavigationLoadingProvider>{props.children}</NavigationLoadingProvider>
       </body>

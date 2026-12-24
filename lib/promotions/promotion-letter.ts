@@ -95,7 +95,7 @@ export async function generatePromotionLetterPdf(
     // Header
     doc.fillColor(navy).font("Helvetica-Bold").fontSize(19);
 
-    const logoPath = path.join(process.cwd(), "public", "logo.png");
+    const logoPath = path.join(process.cwd(), "public", "teens-hrm-logo.png");
 
     if (fs.existsSync(logoPath)) {
       doc.image(logoPath, 55, 35, {

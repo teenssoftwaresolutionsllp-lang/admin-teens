@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Mail, ShieldCheck } from "lucide-react";
+import { showAppAlert, showAppConfirm } from "@/lib/app-dialog";
 
 interface Props {
   candidateId: string;
@@ -31,8 +32,12 @@ export default function OnboardingLinkAction({
   async function handleSendLink() {
     if (loading || alreadySent || verificationCompleted) return;
 
-    const confirmed = window.confirm(
-      "Prepare the candidate's onboarding draft and send a secure onboarding link to their registered personal email?"
+    const confirmed = await showAppConfirm(
+      "Prepare the candidate's onboarding draft and send a secure onboarding link to their registered personal email?",
+      {
+        title: "Send onboarding link",
+        confirmLabel: "Send link",
+      }
     );
 
     if (!confirmed) return;
@@ -76,18 +81,20 @@ export default function OnboardingLinkAction({
         );
       }
 
-      window.alert(
-        sendResult.message || "Onboarding link sent successfully."
+      await showAppAlert(
+        sendResult.message || "Onboarding link sent successfully.",
+        "Onboarding link sent"
       );
 
       router.refresh();
     } catch (error) {
       console.error("[Onboarding Link] Action failed:", error);
 
-      window.alert(
+      await showAppAlert(
         error instanceof Error
           ? error.message
-          : "Something went wrong. Please try again."
+          : "Something went wrong. Please try again.",
+        "Unable to send link"
       );
     } finally {
       setLoading(false);
