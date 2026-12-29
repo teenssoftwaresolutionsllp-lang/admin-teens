@@ -28,6 +28,7 @@ type BenchEmployeeRow = {
   expected_availability_date: string | null;
   bench_status: string;
   readiness_status: string;
+  has_review?: boolean;
   allocation_pct: number;
   allocation_status: string;
   attendance_status: string;
@@ -74,6 +75,7 @@ export default function BenchEmployeesDirectoryPage() {
       start_date: string;
       bench_status: string;
       readiness_status: string;
+  has_review?: boolean;
       is_current: boolean;
     }>;
     skills: Array<{
@@ -266,6 +268,38 @@ export default function BenchEmployeesDirectoryPage() {
           Export CSV
         </button>
       </div>
+
+      {/* Pending Performance Review Notification */}
+      {(() => {
+        const unreviewed = employees.filter((e) => e.has_review === false);
+        if (unreviewed.length === 0) return null;
+        const preview = unreviewed
+          .slice(0, 3)
+          .map((e) => e.name)
+          .join(", ");
+        const extra = unreviewed.length > 3 ? ` +${unreviewed.length - 3} more` : "";
+        return (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            <div>
+              <span className="font-semibold">
+                {unreviewed.length} bench{" "}
+                {unreviewed.length === 1 ? "employee needs" : "employees need"} a
+                Performance Review:
+              </span>{" "}
+              <span className="text-amber-800">
+                {preview}
+                {extra}
+              </span>
+            </div>
+            <Link
+              href="/bench-workspace/reviews"
+              className="inline-flex items-center rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+            >
+              Take Performance Review
+            </Link>
+          </div>
+        );
+      })()}
 
       {/* Filters */}
       <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-4">

@@ -149,10 +149,15 @@ export default function ResourceRequestsPage() {
         >
           <option value="">Select Eligible Candidate</option>
           {candidates
-            .filter((c) => c.allocation_pct < 100)
+            .filter(
+              (c) =>
+                c.allocation_pct < 100 &&
+                c.bench_status === "Available" &&
+                c.readiness_status === "Ready"
+            )
             .map((c) => (
               <option key={c.id} value={c.id}>
-                {c.name} ({c.readiness_status} · {100 - c.allocation_pct}% free)
+                {c.name} ({c.bench_status} · {c.readiness_status} · {100 - c.allocation_pct}% free)
               </option>
             ))}
         </select>

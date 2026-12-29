@@ -171,8 +171,15 @@ export async function GET(req: NextRequest) {
         secondary_skills: secondarySkills,
         bench_start_date: assignment?.start_date || emp.joining_date || null,
         expected_availability_date: assignment?.expected_availability_date || null,
-        bench_status: assignment?.bench_status || (leaveSet.has(emp.id) ? "On Leave" : "Available"),
-        readiness_status: reviewMap.get(emp.id) || assignment?.readiness_status || "Under Evaluation",
+        bench_status:
+          assignment?.bench_status ||
+          (leaveSet.has(emp.id)
+            ? "On Leave"
+            : String(emp.joining_date || "").slice(0, 10) === today
+              ? "Training"
+              : "Available"),
+        readiness_status: reviewMap.get(emp.id) || "Under Evaluation",
+        has_review: reviewMap.has(emp.id),
         allocation_pct: allocationPct,
         allocation_status: allocationStatus,
         attendance_status: attendanceStatus,
@@ -282,7 +289,7 @@ export async function PATCH(req: NextRequest) {
         .insert({
           employee_id: employeeId,
           bench_manager_id: manager.id,
-          bench_status: benchStatus || "Available",
+          bench_status: benchStatus || "Training",
           readiness_status: readinessStatus || "Under Evaluation",
           expected_availability_date: expectedAvailabilityDate || null,
           notes: notes || null,

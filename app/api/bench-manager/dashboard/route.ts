@@ -140,6 +140,7 @@ export async function GET(req: NextRequest) {
     let ready = 0;
     let needsTraining = 0;
     let readinessEval = 0;
+    const unreviewedEmployees: string[] = [];
 
     const aging = {
       "0-15": 0,
@@ -148,6 +149,13 @@ export async function GET(req: NextRequest) {
       "61-90": 0,
       "90+": 0,
     };
+
+    const reviewMap = new Map<string, string>();
+    for (const r of reviewsRes.data || []) {
+      if (!reviewMap.has(r.employee_id)) {
+        reviewMap.set(r.employee_id, r.readiness_decision);
+      }
+    }
 
     const todayMs = Date.now();
     for (const emp of employees) {
@@ -168,7 +176,12 @@ export async function GET(req: NextRequest) {
       else if (bStatus === "Allocated") allocated++;
       else if (bStatus === "On Leave") onLeave++;
 
-      const rStatus = a?.readiness_status || "Under Evaluation";
+      const rStatus = reviewMap.get(emp.id) || "Under Evaluation";
+      if (!reviewMap.has(emp.id)) {
+        const empName =
+          `${emp.first_name ?? ""} ${emp.last_name ?? ""}`.trim() || "Employee";
+        unreviewedEmployees.push(empName);
+      }
       if (rStatus === "Ready") ready++;
       else if (rStatus === "Needs Training") needsTraining++;
       else readinessEval++;
@@ -321,10 +334,11 @@ export async function GET(req: NextRequest) {
         released,
       },
       readiness: {
-        ready,
-        needsTraining,
-        underEvaluation: readinessEval,
+        ready: perfReady,
+        needsTraining: perfNeedsTraining,
+        underEvaluation: perfUnderEval,
       },
+      unreviewedEmployees,
       performanceReadiness: {
         ready: perfReady,
         needsTraining: perfNeedsTraining,

@@ -43,6 +43,7 @@ type DashboardPayload = {
     needsTraining: number;
     underEvaluation: number;
   };
+  unreviewedEmployees?: string[];
   aging: {
     "0-15": number;
     "16-30": number;
@@ -386,6 +387,33 @@ export default function BenchDashboardCards({
             </div>
           </div>
 
+          {/* Pending Performance Review Notification */}
+          {data.unreviewedEmployees && data.unreviewedEmployees.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              <div>
+                <span className="font-semibold">
+                  {data.unreviewedEmployees.length} bench{" "}
+                  {data.unreviewedEmployees.length === 1
+                    ? "employee needs"
+                    : "employees need"}{" "}
+                  a Performance Review:
+                </span>{" "}
+                <span className="text-amber-800">
+                  {data.unreviewedEmployees.slice(0, 3).join(", ")}
+                  {data.unreviewedEmployees.length > 3
+                    ? ` +${data.unreviewedEmployees.length - 3} more`
+                    : ""}
+                </span>
+              </div>
+              <Link
+                href="/bench-workspace/reviews"
+                className="inline-flex items-center rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+              >
+                Take Performance Review
+              </Link>
+            </div>
+          )}
+
           {/* 2. Employee Overview – KPI Cards */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <KpiCard
@@ -405,17 +433,23 @@ export default function BenchDashboardCards({
               iconColor="text-emerald-600"
             />
             <KpiCard
-              label="Ready for Allocation"
-              value={data.readiness.ready}
-              href="/bench-workspace/skills-readiness"
-              icon={BadgeCheck}
-              iconBg="bg-emerald-100"
-              iconColor="text-emerald-600"
+              label="Pending Performance Reviews"
+              value={Math.max(
+                0,
+                data.employee.total -
+                  (data.performanceReadiness.ready +
+                    data.performanceReadiness.needsTraining +
+                    data.performanceReadiness.underEvaluation)
+              )}
+              href="/bench-workspace/reviews"
+              icon={ClipboardList}
+              iconBg="bg-amber-100"
+              iconColor="text-amber-600"
             />
             <KpiCard
               label="Needs Training"
               value={data.readiness.needsTraining}
-              href="/bench-workspace/skills-readiness"
+              href="/bench-workspace/reviews"
               icon={GraduationCap}
               iconBg="bg-amber-100"
               iconColor="text-amber-600"
@@ -423,7 +457,7 @@ export default function BenchDashboardCards({
             <KpiCard
               label="Under Evaluation"
               value={data.readiness.underEvaluation}
-              href="/bench-workspace/skills-readiness"
+              href="/bench-workspace/reviews"
               icon={ClipboardList}
               iconBg="bg-sky-100"
               iconColor="text-sky-600"
@@ -507,24 +541,36 @@ export default function BenchDashboardCards({
                 {(() => {
                   const pr = data.performanceReadiness;
                   const prTotal = pr.ready + pr.needsTraining + pr.underEvaluation;
+                  const notReviewed = Math.max(0, data.employee.total - prTotal);
+                  const totalWithUnreviewed = prTotal + notReviewed;
                   return (
                     <>
                       <DonutChart
                         centerValue={
-                          prTotal > 0 ? `${Math.round((pr.ready / prTotal) * 100)}%` : "0%"
+                          totalWithUnreviewed > 0
+                            ? `${Math.round((pr.ready / totalWithUnreviewed) * 100)}%`
+                            : "0%"
                         }
-                        centerLabel="Ready"
-                        segments={[
-                          { label: "Ready", value: pr.ready, color: "#10b981", href: "/bench-workspace/reviews" },
-                          { label: "Needs Training", value: pr.needsTraining, color: "#f59e0b", href: "/bench-workspace/reviews" },
-                          { label: "Under Evaluation", value: pr.underEvaluation, color: "#6366f1", href: "/bench-workspace/reviews" },
-                        ]}
+                        centerLabel={prTotal > 0 ? "Ready" : "Not Reviewed"}
+                        segments={
+                          prTotal > 0
+                            ? [
+                                { label: "Ready", value: pr.ready, color: "#10b981", href: "/bench-workspace/reviews" },
+                                { label: "Needs Training", value: pr.needsTraining, color: "#f59e0b", href: "/bench-workspace/reviews" },
+                                { label: "Under Evaluation", value: pr.underEvaluation, color: "#6366f1", href: "/bench-workspace/reviews" },
+                                { label: "Not Reviewed", value: notReviewed, color: "#cbd5e1", href: "/bench-workspace/reviews" },
+                              ]
+                            : [
+                                { label: "Not Reviewed", value: Math.max(1, notReviewed), color: "#cbd5e1", href: "/bench-workspace/reviews" },
+                              ]
+                        }
                       />
                       <div className="flex-1 space-y-2.5 text-xs">
                         {[
                           { label: "Ready", val: pr.ready, color: "bg-emerald-500" },
                           { label: "Needs Training", val: pr.needsTraining, color: "bg-amber-500" },
                           { label: "Under Evaluation", val: pr.underEvaluation, color: "bg-indigo-500" },
+                          { label: "Not Reviewed", val: notReviewed, color: "bg-slate-300" },
                         ].map((item) => (
                           <Link
                             key={item.label}

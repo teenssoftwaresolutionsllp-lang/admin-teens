@@ -60,6 +60,12 @@ export async function GET() {
       skillsMap.set(s.employee_id, list);
     }
 
+    const today = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
     const todayMs = Date.now();
     const rows = employees.map((e) => {
       const a = assignMap.get(e.id);
@@ -76,8 +82,12 @@ export async function GET() {
         department: e.department || "—",
         designation: e.designation || "—",
         skills: skillsMap.get(e.id) || [],
-        bench_status: a?.bench_status || "Available",
-        readiness_status: reviewMap.get(e.id) || a?.readiness_status || "Under Evaluation",
+        bench_status:
+          a?.bench_status ||
+          (String(e.joining_date || "").slice(0, 10) === today
+            ? "Training"
+            : "Available"),
+        readiness_status: reviewMap.get(e.id) || "Under Evaluation",
         allocation_pct: allocationPct,
         bench_start_date: startDate,
         aging_days: days,

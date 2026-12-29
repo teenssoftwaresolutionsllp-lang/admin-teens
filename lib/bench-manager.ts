@@ -94,16 +94,18 @@ export async function getAuthorizedBenchEmployees(
     .from("employees")
     .select("*")
     .is("reporting_manager_id", null)
-    .or("is_reporting_manager.is.null,is_reporting_manager.eq.false")
-    .or("is_manager.is.null,is_manager.eq.false")
-    .or("is_bench_manager.is.null,is_bench_manager.eq.false")
     .order("first_name");
 
   if (error) {
     throw new Error(`Unable to load bench employees: ${error.message}`);
   }
 
-  return data || [];
+  return (data || []).filter(
+    (emp) =>
+      emp.is_reporting_manager !== true &&
+      emp.is_manager !== true &&
+      emp.is_bench_manager !== true
+  );
 }
 
 /**
@@ -115,15 +117,18 @@ export async function isEmployeeInBenchScope(
 ): Promise<boolean> {
   const { data, error } = await admin
     .from("employees")
-    .select("id")
+    .select("id, is_reporting_manager, is_manager, is_bench_manager")
     .eq("id", employeeId)
     .is("reporting_manager_id", null)
-    .or("is_reporting_manager.is.null,is_reporting_manager.eq.false")
-    .or("is_manager.is.null,is_manager.eq.false")
-    .or("is_bench_manager.is.null,is_bench_manager.eq.false")
     .maybeSingle();
 
-  return !error && Boolean(data);
+  return (
+    !error &&
+    Boolean(data) &&
+    data?.is_reporting_manager !== true &&
+    data?.is_manager !== true &&
+    data?.is_bench_manager !== true
+  );
 }
 
 /**
