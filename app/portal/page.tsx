@@ -503,7 +503,7 @@ export default async function EmployeePortalPage() {
                 </p>
 
                 <Link
-                  href="/portal/timesheets"
+                  href="/portal/timesheet"
                   className="mt-2 inline-flex items-center gap-1 text-xs font-bold text-red-700 underline underline-offset-2 hover:text-red-900"
                 >
                   Fill Timesheet

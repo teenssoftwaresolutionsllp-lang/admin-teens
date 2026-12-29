@@ -1,3 +1,4 @@
+
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
@@ -7,18 +8,32 @@ export async function proxy(request: NextRequest) {
   });
 
   const path = request.nextUrl.pathname;
+
   const isDashboardPath = path.startsWith("/dashboard");
   const isPortalPath = path.startsWith("/portal");
   const isWorkspacePath = path.startsWith("/workspace");
   const isHrWorkspacePath = path.startsWith("/hr-workspace");
+
   const isLoginPath = path === "/login";
   const isChangePasswordPath = path === "/change-password";
+
   const isApiPath = path.startsWith("/api/");
   const isChangePasswordApi = path === "/api/auth/change-password";
   const isLoginApi = path === "/api/auth/login";
   const isLogoutApi = path === "/api/auth/logout";
+
   const isProtectedAppPath =
-    isDashboardPath || isPortalPath || isWorkspacePath || isHrWorkspacePath;
+    isDashboardPath ||
+    isPortalPath ||
+    isWorkspacePath ||
+    isHrWorkspacePath;
+
+  // IMPORTANT:
+  // Login does not require an existing Supabase session.
+  // Let the login API authenticate the supplied credentials.
+  if (isLoginApi || isLogoutApi) {
+    return supabaseResponse;
+  }
 
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -29,17 +44,17 @@ export async function proxy(request: NextRequest) {
           return request.cookies.getAll();
         },
         setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value }) =>
-            request.cookies.set(name, value)
-          );
+          cookiesToSet.forEach(({ name, value }) => {
+            request.cookies.set(name, value);
+          });
 
           supabaseResponse = NextResponse.next({
             request,
           });
 
-          cookiesToSet.forEach(({ name, value, options }) =>
-            supabaseResponse.cookies.set(name, value, options)
-          );
+          cookiesToSet.forEach(({ name, value, options }) => {
+            supabaseResponse.cookies.set(name, value, options);
+          });
         },
       },
     }
@@ -51,12 +66,15 @@ export async function proxy(request: NextRequest) {
   } = await supabase.auth.getUser();
 
   if (error) {
-    console.error("SUPABASE PROXY AUTH ERROR:", {
-      message: error.message,
-      status: error.status,
-      name: error.name,
-      path,
-    });
+    // Missing session is normal for unauthenticated visitors.
+    if (error.name !== "AuthSessionMissingError") {
+      console.error("SUPABASE PROXY AUTH ERROR:", {
+        message: error.message,
+        status: error.status,
+        name: error.name,
+        path,
+      });
+    }
   }
 
   const isTemporaryAuthFailure =
@@ -73,7 +91,9 @@ export async function proxy(request: NextRequest) {
       },
       {
         status: 503,
-        headers: { "Retry-After": "5" },
+        headers: {
+          "Retry-After": "5",
+        },
       }
     );
   }
@@ -97,9 +117,11 @@ export async function proxy(request: NextRequest) {
 
   if (!user && (isProtectedAppPath || isChangePasswordPath)) {
     const url = request.nextUrl.clone();
+
     url.pathname = "/login";
     url.search = "";
     url.searchParams.set("next", path);
+
     return NextResponse.redirect(url);
   }
 
@@ -137,8 +159,10 @@ export async function proxy(request: NextRequest) {
 
     const role =
       profile?.role || user.user_metadata?.role || "employee";
+
     const mustChangePassword =
-      role === "employee" && profile?.must_change_password === true;
+      role === "employee" &&
+      profile?.must_change_password === true;
 
     if (mustChangePassword) {
       if (
@@ -160,8 +184,10 @@ export async function proxy(request: NextRequest) {
 
       if (!isApiPath && !isChangePasswordPath) {
         const url = request.nextUrl.clone();
+
         url.pathname = "/change-password";
         url.search = "";
+
         return NextResponse.redirect(url);
       }
     }
@@ -174,8 +200,10 @@ export async function proxy(request: NextRequest) {
           : "/dashboard";
 
       const url = request.nextUrl.clone();
+
       url.pathname = destination;
       url.search = "";
+
       return NextResponse.redirect(url);
     }
   }

@@ -1,3 +1,4 @@
+
 import { NextResponse } from "next/server";
 import { DataStore } from "@/lib/data-store";
 import { createClient, createAdminClient } from "@/lib/supabase-server";
@@ -154,6 +155,13 @@ async function uploadSupportingDocument(
   return { path };
 }
 
+type LeaveRequestWithReviewer = Omit<
+  Awaited<ReturnType<typeof DataStore.getLeaveRequests>>[number],
+  "manager_reviewed_by"
+> & {
+  manager_reviewed_by?: string | null;
+};
+
 export async function GET(request: Request) {
   try {
     const supabase = await createClient();
@@ -170,11 +178,16 @@ export async function GET(request: Request) {
     }
 
     const hrCtx = await getHrAccessContext();
+
     if (!hrCtx) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      return NextResponse.json(
+        { error: "Unauthorized" },
+        { status: 401 }
+      );
     }
 
     const { searchParams } = new URL(request.url);
+
     const requestedEmployeeId =
       searchParams.get("employeeId") || undefined;
 
@@ -183,13 +196,16 @@ export async function GET(request: Request) {
       Boolean(hrCtx.employeeId) &&
       requestedEmployeeId === hrCtx.employeeId;
 
-    let requests = await DataStore.getLeaveRequests(requestedEmployeeId);
+    let requests = await DataStore.getLeaveRequests(
+      requestedEmployeeId
+    );
 
     if (!isSelfQuery && !hrCtx.isFullHrOrCeo) {
       if (!hasPermission(hrCtx, "leave.requests", "view")) {
-        // Regular employees querying without employeeId only see their own leave requests
         requests = hrCtx.employeeId
-          ? requests.filter((r) => r.employee_id === hrCtx.employeeId)
+          ? requests.filter(
+              (r) => r.employee_id === hrCtx.employeeId
+            )
           : [];
       } else {
         const allowedDeptIds = getAllowedDepartmentIds(
@@ -197,20 +213,26 @@ export async function GET(request: Request) {
           "leave.requests",
           "view"
         );
+
         if (allowedDeptIds !== null) {
           if (allowedDeptIds.length === 0) {
             requests = [];
           } else {
             const allEmployees = await DataStore.getEmployees();
+
             const allowedEmpIds = new Set(
               allEmployees
                 .filter(
                   (e) =>
-                    e.department_id && allowedDeptIds.includes(e.department_id)
+                    e.department_id &&
+                    allowedDeptIds.includes(e.department_id)
                 )
                 .map((e) => e.id)
             );
-            requests = requests.filter((r) => allowedEmpIds.has(r.employee_id));
+
+            requests = requests.filter(
+              (r) => allowedEmpIds.has(r.employee_id)
+            );
           }
         }
       }
@@ -229,46 +251,75 @@ export async function GET(request: Request) {
         : [];
 
     const adminClient = await createAdminClient();
+
     const { data: allEmps } = await adminClient
       .from("employees")
-      .select("id, user_id, first_name, last_name, reporting_manager_id, is_bench_manager");
+      .select(
+        "id, user_id, first_name, last_name, reporting_manager_id, is_bench_manager"
+      );
 
-    const empById = new Map((allEmps || []).map((e) => [e.id, e]));
-    const empByUserId = new Map(
-      (allEmps || []).filter((e) => e.user_id).map((e) => [e.user_id, e])
+    const empById = new Map(
+      (allEmps || []).map((e) => [e.id, e])
     );
-    const benchMgr = (allEmps || []).find((e) => e.is_bench_manager === true);
+
+    const empByUserId = new Map(
+      (allEmps || [])
+        .filter((e) => e.user_id)
+        .map((e) => [e.user_id, e])
+    );
+
+    const benchMgr = (allEmps || []).find(
+      (e) => e.is_bench_manager === true
+    );
 
     const { data: activeAllocs } = await adminClient
       .from("allocation_history")
       .select("employee_id, project_name")
       .eq("status", "Active");
+
     const projectByEmp = new Map(
-      (activeAllocs || []).map((a) => [a.employee_id, a.project_name])
+      (activeAllocs || []).map((a) => [
+        a.employee_id,
+        a.project_name,
+      ])
     );
 
-    const enrichedRequests = requests.map((r: any) => {
-      const reviewer = r.manager_reviewed_by
-        ? empByUserId.get(r.manager_reviewed_by) ||
-          empById.get(r.manager_reviewed_by)
-        : null;
-      const emp = empById.get(r.employee_id);
-      const fallbackMgr = emp?.reporting_manager_id
-        ? empById.get(emp.reporting_manager_id)
-        : benchMgr;
-      const mgr = reviewer || fallbackMgr;
-      const managerName = mgr
-        ? `${mgr.first_name ?? ""} ${mgr.last_name ?? ""}`.trim()
-        : "—";
-      const managerType = mgr?.is_bench_manager ? "Bench Manager" : "Reporting Manager";
+    // Enrich leave requests without using EnrichedRequest.
+const enrichedRequests = (
+  requests as LeaveRequestWithReviewer[]
+).map((r) => {
+  const reviewer = r.manager_reviewed_by
+    ? empByUserId.get(r.manager_reviewed_by) ??
+      empById.get(r.manager_reviewed_by) ??
+      null
+    : null;
 
-      return {
-        ...r,
-        manager_name: managerName,
-        manager_type: mgr ? managerType : null,
-        project_name: projectByEmp.get(r.employee_id) || "Bench",
-      };
-    });
+  const emp = empById.get(r.employee_id);
+
+  const fallbackMgr = emp?.reporting_manager_id
+    ? empById.get(emp.reporting_manager_id) ?? null
+    : benchMgr ?? null;
+
+  const mgr = reviewer ?? fallbackMgr;
+
+  const managerName = mgr
+    ? `${mgr.first_name ?? ""} ${mgr.last_name ?? ""}`.trim()
+    : "—";
+
+  const managerType = mgr
+    ? mgr.is_bench_manager
+      ? "Bench Manager"
+      : "Reporting Manager"
+    : null;
+
+  return {
+    ...r,
+    manager_name: managerName,
+    manager_type: managerType,
+    project_name:
+      projectByEmp.get(r.employee_id) || "Bench",
+  };
+});
 
     return NextResponse.json(
       {
@@ -324,7 +375,6 @@ export async function POST(request: Request) {
     let body: Record<string, unknown>;
     let supportingFile: File | null = null;
 
-    // Read multipart form data when the frontend uploads a document.
     if (contentType.includes("multipart/form-data")) {
       const formData = await request.formData();
 
@@ -378,7 +428,6 @@ export async function POST(request: Request) {
       body.specialLeaveDuration
     );
 
-    // Required field validation.
     if (
       !employeeId ||
       !leaveTypeId ||
@@ -429,7 +478,6 @@ export async function POST(request: Request) {
       );
     }
 
-    // Find employee record.
     const employee = await DataStore.getEmployeeById(employeeId);
 
     if (!employee) {
@@ -441,7 +489,6 @@ export async function POST(request: Request) {
       );
     }
 
-    // Read the authenticated user's role.
     const { data: profile, error: profileError } = await supabase
       .from("profiles")
       .select("role")
@@ -480,7 +527,6 @@ export async function POST(request: Request) {
       );
     }
 
-    // Check employee joining date.
     const joiningDate = employee.joining_date
       ? String(employee.joining_date).split("T")[0]
       : "";
@@ -506,7 +552,6 @@ export async function POST(request: Request) {
 
     admin = await createAdminClient();
 
-    // Read leave type from database.
     const { data: leaveType, error: leaveTypeError } =
       await admin
         .from("leave_types")
@@ -527,14 +572,10 @@ export async function POST(request: Request) {
 
     const code = String(leaveType.code).toUpperCase();
 
-    // Calculate calendar days and working days.
     const inclusiveDays = getInclusiveDays(startDate, endDate);
     const workingDays = getWorkingDays(startDate, endDate);
 
-    // =====================================================
     // MATERNITY AND PATERNITY VALIDATIONS
-    // =====================================================
-
     if (code === "ML" || code === "PL") {
       if (!supportingFile) {
         return NextResponse.json(
@@ -556,7 +597,6 @@ export async function POST(request: Request) {
         );
       }
 
-      // Always read gender from the database.
       const { data: employeeRecord, error: employeeError } =
         await admin
           .from("employees")
@@ -579,7 +619,6 @@ export async function POST(request: Request) {
         employeeRecord.gender || ""
       ).toLowerCase();
 
-      // MATERNITY LEAVE
       if (code === "ML") {
         if (employeeGender !== "female") {
           return NextResponse.json(
@@ -622,7 +661,6 @@ export async function POST(request: Request) {
         days = maternityDays;
       }
 
-      // PATERNITY LEAVE
       if (code === "PL") {
         if (employeeGender !== "male") {
           return NextResponse.json(
@@ -660,7 +698,6 @@ export async function POST(request: Request) {
         days = paternityDuration;
       }
     } else if (!isHalfDay) {
-      // REGULAR LEAVE VALIDATION
       const expectedDays =
         code === "LOP" ? workingDays : inclusiveDays;
 
@@ -681,15 +718,11 @@ export async function POST(request: Request) {
       days = expectedDays;
     }
 
-    // Half-day always counts as 0.5.
     if (isHalfDay) {
       days = 0.5;
     }
 
-    // =====================================================
     // GET REPORTING MANAGER
-    // =====================================================
-
     const {
       data: employeeManagerData,
       error: managerLookupError,
@@ -751,10 +784,7 @@ export async function POST(request: Request) {
       );
     }
 
-    // =====================================================
     // CHECK OVERLAPPING LEAVE REQUESTS
-    // =====================================================
-
     const { data: overlappingLeaves, error: overlapError } =
       await admin
         .from("leave_requests")
@@ -792,10 +822,7 @@ export async function POST(request: Request) {
       );
     }
 
-    // =====================================================
     // UPLOAD SUPPORTING DOCUMENT
-    // =====================================================
-
     if (supportingFile) {
       const uploaded = await uploadSupportingDocument(
         admin,
@@ -806,11 +833,7 @@ export async function POST(request: Request) {
       uploadedPath = uploaded.path;
     }
 
-    // =====================================================
     // CREATE LEAVE REQUEST
-    // DataStore creates it with pending_manager status.
-    // =====================================================
-
     const leaveReq = await DataStore.createLeaveRequest({
       employeeId,
       leaveTypeId,
@@ -831,11 +854,7 @@ export async function POST(request: Request) {
         code === "ML" || code === "PL" ? "days" : undefined,
     });
 
-    // =====================================================
     // NOTIFY REPORTING MANAGER ONLY
-    // HR WILL BE NOTIFIED AFTER MANAGER APPROVAL
-    // =====================================================
-
     try {
       const notificationMessage =
         `${employee.first_name || ""} ${employee.last_name || ""}`.trim() +
@@ -867,6 +886,7 @@ export async function POST(request: Request) {
                 is_read: false,
               }))
             );
+
           if (notificationInsertError) {
             throw new Error(notificationInsertError.message);
           }
@@ -893,18 +913,13 @@ export async function POST(request: Request) {
         manager.user_id
       );
     } catch (notificationError) {
-      // Do not cancel a successfully created leave request
-      // if notification creation fails.
       console.error(
         "Reporting Manager notification creation failed:",
         notificationError
       );
     }
 
-    // =====================================================
     // SUCCESS RESPONSE
-    // =====================================================
-
     return NextResponse.json(
       {
         success: true,
@@ -937,7 +952,6 @@ export async function POST(request: Request) {
   } catch (error: unknown) {
     console.error("POST /api/leaves error:", error);
 
-    // Remove uploaded document if leave creation fails.
     if (admin && uploadedPath) {
       try {
         await admin.storage

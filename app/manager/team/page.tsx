@@ -3,8 +3,10 @@ import {
   createClient,
   createAdminClient,
 } from "@/lib/supabase-server";
+
 import { redirect } from "next/navigation";
 import Link from "next/link";
+
 import {
   Users,
   ArrowLeft,
@@ -35,9 +37,9 @@ function isActiveEmployee(status?: string | null) {
 }
 
 export default async function ManagerTeamPage() {
+  // AUTHENTICATION
   const supabase = await createClient();
 
-  // AUTHENTICATION
   const {
     data: { user },
   } = await supabase.auth.getUser();
@@ -47,25 +49,29 @@ export default async function ManagerTeamPage() {
   }
 
   // CHECK USER ROLE
-  const { data: profile } = await supabase
+  const { data: profile, error: profileError } = await supabase
     .from("profiles")
     .select("role")
     .eq("id", user.id)
     .maybeSingle();
 
   if (
+    profileError ||
     !profile ||
-    String(profile.role).toLowerCase() !== "employee"
+    String(profile.role || "").toLowerCase() !== "employee"
   ) {
     redirect("/portal");
   }
 
+  // ADMIN CLIENT
   const admin = await createAdminClient();
 
   // GET REPORTING MANAGER
   const { data: manager, error: managerError } = await admin
     .from("employees")
-    .select("id, user_id, is_reporting_manager")
+    .select(
+      "id, user_id, first_name, last_name, is_reporting_manager"
+    )
     .eq("user_id", user.id)
     .maybeSingle();
 
@@ -74,11 +80,27 @@ export default async function ManagerTeamPage() {
     !manager ||
     manager.is_reporting_manager !== true
   ) {
+    console.error(
+      "Reporting manager fetch error:",
+      managerError?.message
+    );
+
     redirect("/portal");
   }
 
-  // FETCH ONLY EMPLOYEES WITH ASSIGNED PROJECTS
-  const { data: employees, error: employeeError } = await admin
+  // INDIA TODAY
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+
+  // FETCH ONLY DIRECT TEAM MEMBERS WITH ASSIGNED PROJECTS
+  const {
+    data: employeesData,
+    error: employeeError,
+  } = await admin
     .from("employees")
     .select(`
       id,
@@ -88,7 +110,9 @@ export default async function ManagerTeamPage() {
       email,
       designation,
       status,
-      project_id
+      project_id,
+      planned_last_working_date,
+      exit_date
     `)
     .eq("reporting_manager_id", manager.id)
     .not("project_id", "is", null)
@@ -101,27 +125,72 @@ export default async function ManagerTeamPage() {
     );
   }
 
-  // REMOVE INACTIVE AND EXITED EMPLOYEES
-  const activeEmployees = (employees || []).filter(
-    (employee) => isActiveEmployee(employee.status)
+  // FILTER ACTIVE EMPLOYEES WITH VALID PROJECT IDS
+  const activeEmployees = (employeesData || []).filter(
+    (employee) => {
+      // PROJECT IS REQUIRED
+      if (
+        typeof employee.project_id !== "string" ||
+        !employee.project_id.trim()
+      ) {
+        return false;
+      }
+
+      // ACTIVE STATUS IS REQUIRED
+      if (!isActiveEmployee(employee.status)) {
+        return false;
+      }
+
+      // CHECK LAST WORKING DATE
+      const lastWorkingDate =
+        employee.planned_last_working_date ||
+        employee.exit_date;
+
+      if (
+        lastWorkingDate &&
+        today > String(lastWorkingDate).slice(0, 10)
+      ) {
+        return false;
+      }
+
+      return true;
+    }
   );
 
-  // FETCH ASSIGNED PROJECTS
+  // DEBUG COUNTS
+  console.log("Reporting Manager Team:", {
+    managerId: manager.id,
+    managerName: `${manager.first_name || ""} ${manager.last_name || ""}`,
+    fetchedEmployees: employeesData?.length || 0,
+    displayedEmployees: activeEmployees.length,
+    employeesWithProject: activeEmployees.filter(
+      (employee) => Boolean(employee.project_id)
+    ).length,
+  });
+
+  // UNIQUE PROJECT IDS
   const projectIds = Array.from(
     new Set(
       activeEmployees
         .map((employee) => employee.project_id)
-        .filter(Boolean)
+        .filter(
+          (projectId): projectId is string =>
+            typeof projectId === "string" &&
+            projectId.trim().length > 0
+        )
     )
   );
 
-  const { data: projects, error: projectError } =
-    projectIds.length > 0
-      ? await admin
-          .from("projects")
-          .select("id, name")
-          .in("id", projectIds)
-      : { data: [], error: null };
+  // FETCH PROJECT DETAILS
+  const {
+    data: projectsData,
+    error: projectError,
+  } = projectIds.length > 0
+    ? await admin
+        .from("projects")
+        .select("id, name")
+        .in("id", projectIds)
+    : { data: [], error: null };
 
   if (projectError) {
     console.error(
@@ -130,9 +199,11 @@ export default async function ManagerTeamPage() {
     );
   }
 
+  const projects = projectsData || [];
+
   // PROJECT LOOKUP
   const projectMap = new Map(
-    (projects || []).map((project) => [
+    projects.map((project) => [
       project.id,
       project.name,
     ])
@@ -201,7 +272,7 @@ export default async function ManagerTeamPage() {
             </h3>
 
             <p className="mt-1 text-xs text-slate-400">
-              Employees with assigned projects will appear here.
+              Active employees with assigned projects will appear here.
             </p>
           </div>
         ) : (

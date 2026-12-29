@@ -45,7 +45,12 @@ body {
 
 button:not(:disabled):not([aria-disabled="true"]),
 a[href]:not([aria-disabled="true"]),
-[role="button"]:not([aria-disabled="true"]) {
+[role="button"]:not([aria-disabled="true"]),
+input[type="button"]:not(:disabled),
+input[type="submit"]:not(:disabled),
+input[type="reset"]:not(:disabled),
+select:not(:disabled),
+summary {
   cursor: pointer;
 }
 

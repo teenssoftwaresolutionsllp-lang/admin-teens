@@ -21,6 +21,9 @@ import {
   ShieldCheck,
 } from "lucide-react";
 
+export const dynamic = "force-dynamic";
+export const revalidate = 0;
+
 function getInitials(
   firstName?: string | null,
   lastName?: string | null
@@ -60,6 +63,26 @@ function normalizeStatus(status?: string | null) {
     .trim()
     .toLowerCase()
     .replace(/[\s-]+/g, "_");
+}
+
+function hasAssignedProject(projectId?: string | null) {
+  return (
+    typeof projectId === "string" &&
+    projectId.trim().length > 0
+  );
+}
+
+function isActiveEmployee(status?: string | null) {
+  const value = normalizeStatus(status);
+
+  return ![
+    "terminated",
+    "resigned",
+    "inactive",
+    "laid_off",
+    "terminated_member",
+    "resigned_member",
+  ].includes(value);
 }
 
 function statusStyle(status?: string | null) {
@@ -194,26 +217,27 @@ export default async function ManagerPage() {
     day: "2-digit",
   }).format(new Date());
 
-  // DIRECT TEAM ONLY
+  // DIRECT TEAM ONLY - FETCH EMPLOYEES WITH PROJECTS
   const { data: teamMembersData, error: teamError } = await admin
     .from("employees")
     .select(
       "id, first_name, last_name, email, designation, status, project_id, profile_photo_url, planned_last_working_date, exit_date"
     )
     .eq("reporting_manager_id", employee.id)
+    .not("project_id", "is", null)
     .order("first_name", { ascending: true });
 
   if (teamError) {
     console.error("Manager team fetch error:", teamError.message);
   }
 
-  // FILTER EMPLOYEES
+  // FILTER: ONLY ACTIVE EMPLOYEES WITH A VALID PROJECT
   const teamMembers = (teamMembersData || []).filter((member) => {
-    const status = normalizeStatus(member.status);
+    if (!hasAssignedProject(member.project_id)) {
+      return false;
+    }
 
-    if (
-      ["terminated", "inactive", "laid_off"].includes(status)
-    ) {
+    if (!isActiveEmployee(member.status)) {
       return false;
     }
 
@@ -230,7 +254,11 @@ export default async function ManagerPage() {
     return true;
   });
 
+  // ONLY FILTERED PROJECT-ASSIGNED EMPLOYEES
   const teamIds = teamMembers.map((member) => member.id);
+
+  // TEAM MEMBER COUNT - WITH PROJECTS ONLY
+  const totalTeamMembers = teamMembers.length;
 
   // EMPLOYEE NAME
   function getEmployeeName(employeeId: string) {
@@ -245,15 +273,13 @@ export default async function ManagerPage() {
       .join(" ");
   }
 
-  // PROJECT IDS
+  // PROJECT IDS - ONLY FROM FILTERED TEAM
   const projectIds = Array.from(
     new Set(
       teamMembers
         .map((member) => member.project_id)
-        .filter(
-          (projectId): projectId is string =>
-            typeof projectId === "string" && projectId.length > 0
-        )
+        .filter(hasAssignedProject)
+        .map((projectId) => projectId.trim())
     )
   );
 
@@ -275,7 +301,7 @@ export default async function ManagerPage() {
 
   const projects = projectsData || [];
 
-  // TODAY'S ATTENDANCE
+  // TODAY'S ATTENDANCE - ONLY FILTERED TEAM
   const { data: attendanceData, error: attendanceError } =
     teamIds.length > 0
       ? await admin
@@ -320,7 +346,7 @@ export default async function ManagerPage() {
       .map((item) => item.employee_id)
   ).size;
 
-  // APPROVED WFH
+  // APPROVED WFH - ONLY FILTERED TEAM
   const {
     data: approvedWfhData,
     error: approvedWfhError,
@@ -368,7 +394,7 @@ export default async function ManagerPage() {
       isApprovedWfh: approvedWfhEmployeeIds.has(member.id),
     }));
 
-  // WFH REQUESTS
+  // WFH REQUESTS - ONLY FILTERED TEAM
   const {
     data: wfhRequestsData,
     error: wfhRequestsError,
@@ -406,8 +432,8 @@ export default async function ManagerPage() {
   const stats = [
     {
       title: "Team Members",
-      value: teamMembers.length,
-      subtitle: "Employees reporting to you",
+      value: totalTeamMembers,
+      subtitle: "Active employees with assigned projects",
       icon: Users,
       iconColor: "text-sky-600",
       iconBg: "bg-sky-50",
@@ -423,7 +449,7 @@ export default async function ManagerPage() {
     {
       title: "Present Today",
       value: presentCount,
-      subtitle: "Team members present today",
+      subtitle: "Project-assigned team members present",
       icon: UserCheck,
       iconColor: "text-emerald-600",
       iconBg: "bg-emerald-50",
@@ -728,12 +754,18 @@ export default async function ManagerPage() {
           </div>
         </div>
 
-        {/* TEAM MEMBERS */}
+        {/* TEAM MEMBERS - PROJECT-ASSIGNED EMPLOYEES ONLY */}
         <div className="mb-5 min-w-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
           <div className="mb-4 flex items-center justify-between gap-2">
-            <h2 className="text-[11px] font-bold sm:text-xs">
-              Team Members
-            </h2>
+            <div>
+              <h2 className="text-[11px] font-bold sm:text-xs">
+                Team Members
+              </h2>
+
+              <p className="mt-1 text-[9px] text-slate-400">
+                {totalTeamMembers} active employees with assigned projects
+              </p>
+            </div>
 
             <Link
               href="/manager/team"
@@ -753,7 +785,7 @@ export default async function ManagerPage() {
               <Users className="mx-auto mb-2 h-7 w-7 text-slate-300" />
 
               <p className="text-[10px] text-slate-500 sm:text-xs">
-                No employees assigned to you.
+                No project-assigned employees found in your team.
               </p>
             </div>
           ) : (
