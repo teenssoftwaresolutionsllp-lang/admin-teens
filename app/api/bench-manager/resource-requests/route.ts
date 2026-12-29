@@ -36,6 +36,22 @@ export async function GET() {
           .order("created_at", { ascending: false }),
       ]);
 
+    if (requestsRes.error) {
+      throw new Error(
+        `Failed to load resource requests: ${requestsRes.error.message}`
+      );
+    }
+    if (nominationsRes.error) {
+      throw new Error(
+        `Failed to load resource nominations: ${nominationsRes.error.message}`
+      );
+    }
+    if (assignmentsRes.error) {
+      throw new Error(
+        `Failed to load bench assignments: ${assignmentsRes.error.message}`
+      );
+    }
+
     const empMap = new Map(
       employees.map((e) => [
         e.id,

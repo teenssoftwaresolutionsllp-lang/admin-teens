@@ -91,17 +91,27 @@ async function getEmployeeId(
   return employeeQuery.data?.id ?? null;
 }
 
-async function isReportingManager(
+async function getManagerNotificationContext(
   admin: Awaited<ReturnType<typeof createAdminClient>>,
   employeeId: string | null
-): Promise<boolean> {
+): Promise<{
+  canReceiveManagerNotifications: boolean;
+  isBenchManager: boolean;
+  isProjectManager: boolean;
+}> {
   if (!employeeId) {
-    return false;
+    return {
+      canReceiveManagerNotifications: false,
+      isBenchManager: false,
+      isProjectManager: false,
+    };
   }
 
   const { data, error } = await admin
     .from("employees")
-    .select("is_reporting_manager, is_bench_manager")
+    .select(
+      "designation, is_reporting_manager, is_bench_manager"
+    )
     .eq("id", employeeId)
     .maybeSingle();
 
@@ -109,7 +119,18 @@ async function isReportingManager(
     throw new Error(error.message);
   }
 
-  return data?.is_reporting_manager === true || data?.is_bench_manager === true;
+  const isBenchManager = data?.is_bench_manager === true;
+  const isProjectManager =
+    String(data?.designation ?? "").trim().toLowerCase() === "manager";
+
+  return {
+    canReceiveManagerNotifications:
+      data?.is_reporting_manager === true ||
+      isBenchManager ||
+      isProjectManager,
+    isBenchManager,
+    isProjectManager,
+  };
 }
 
 // GET: Fetch notifications for the logged-in user.
@@ -133,7 +154,7 @@ export async function GET() {
       user.email
     );
 
-    const reportingManager = await isReportingManager(
+    const managerContext = await getManagerNotificationContext(
       admin,
       employeeId
     );
@@ -149,12 +170,18 @@ export async function GET() {
 
     // Manager-only notifications should not appear
     // in a normal employee's notification list.
-    if (!reportingManager) {
+    if (!managerContext.canReceiveManagerNotifications) {
       recipientQuery = recipientQuery
         .neq("type", "manager_leave")
+        .neq("type", "bench_manager_leave")
+        .neq("type", "project_manager_leave")
+        .neq("type", "bench_manager_wfh")
+        .neq("type", "manager_wfh")
+        .neq("type", "project_manager_wfh")
         .neq("type", "timesheet_submitted")
         .neq("type", "manager_assignment")
-        .neq("type", "manager_unassignment");
+        .neq("type", "manager_unassignment")
+        .neq("type", "resource_request");
     }
 
     const {
@@ -202,16 +229,28 @@ export async function GET() {
           new Date(a.created_at).getTime()
       )
       .slice(0, 50)
-      .map((item) => ({
-        id: item.id,
-        title: item.title,
-        message: item.message,
-        type: item.type ?? "info",
-        time: item.created_at,
-        created_at: item.created_at,
-        read: Boolean(item.is_read),
-        is_read: Boolean(item.is_read),
-      }));
+      .map((item) => {
+        let type = item.type ?? "info";
+
+        if (managerContext.isBenchManager) {
+          if (type === "manager_leave") type = "bench_manager_leave";
+          if (type === "manager_wfh") type = "bench_manager_wfh";
+        } else if (managerContext.isProjectManager) {
+          if (type === "manager_leave") type = "project_manager_leave";
+          if (type === "manager_wfh") type = "project_manager_wfh";
+        }
+
+        return {
+          id: item.id,
+          title: item.title,
+          message: item.message,
+          type,
+          time: item.created_at,
+          created_at: item.created_at,
+          read: Boolean(item.is_read),
+          is_read: Boolean(item.is_read),
+        };
+      });
 
     const unreadCount = notifications.filter(
       (item) => !item.read

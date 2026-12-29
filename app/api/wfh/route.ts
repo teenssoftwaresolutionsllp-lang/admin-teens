@@ -28,6 +28,7 @@ type ApprovalManager = {
   user_id: string;
   first_name: string | null;
   last_name: string | null;
+  is_bench_manager?: boolean;
 };
 
 function getIndiaToday(): string {
@@ -283,6 +284,7 @@ async function getProjectManagerForReportingManager(
       user_id: selected.user_id!,
       first_name: selected.first_name,
       last_name: selected.last_name,
+      is_bench_manager: false,
     },
   };
 }
@@ -309,7 +311,7 @@ async function getReportingManager(
 
   const { data: manager, error } = await admin
     .from("employees")
-    .select("id, user_id, first_name, last_name, status")
+    .select("id, user_id, first_name, last_name, status, is_bench_manager")
     .eq("id", reportingManagerId)
     .maybeSingle();
 
@@ -348,6 +350,7 @@ async function getReportingManager(
       user_id: manager.user_id,
       first_name: manager.first_name,
       last_name: manager.last_name,
+      is_bench_manager: manager.is_bench_manager === true,
     },
   };
 }
@@ -573,7 +576,8 @@ export async function POST(request: Request) {
       const { data: benchManagers, error: benchManagerError } = await admin
         .from("employees")
         .select("id, user_id, first_name, last_name")
-        .eq("is_bench_manager", true);
+        .eq("is_bench_manager", true)
+        .not("user_id", "is", null);
 
       if (benchManagerError) {
         console.error("WFH bench manager lookup failed:", benchManagerError);
@@ -583,9 +587,7 @@ export async function POST(request: Request) {
         );
       }
 
-      const availableBenchManagers = (benchManagers ?? []).filter(
-        (manager) => manager.user_id !== null
-      );
+      const availableBenchManagers = benchManagers ?? [];
 
       if (availableBenchManagers.length === 0) {
         return NextResponse.json(
@@ -603,6 +605,7 @@ export async function POST(request: Request) {
         user_id: benchManager.user_id,
         first_name: benchManager.first_name,
         last_name: benchManager.last_name,
+        is_bench_manager: true,
       };
       notificationRecipientUserIds = Array.from(
         new Set(
@@ -672,9 +675,15 @@ export async function POST(request: Request) {
       ? `${employeeName} has submitted a Work From Home request for ${requestDate}. Please review it as Project Manager.`
       : `${employeeName} has submitted a Work From Home request for ${requestDate}. Please review it.`;
 
+    const isBenchManagerApproval =
+      !isReportingManager &&
+      (isBenchManagerFallback ||
+        approvalManager.is_bench_manager === true);
     const notificationType = isReportingManager
       ? "project_manager_wfh"
-      : "manager_wfh";
+      : isBenchManagerApproval
+        ? "bench_manager_wfh"
+        : "manager_wfh";
 
     // =====================================
     // 11. SEND NOTIFICATION
@@ -710,7 +719,7 @@ export async function POST(request: Request) {
 
     const approvalManagerType = isReportingManager
       ? "Project Manager"
-      : isBenchManagerFallback
+      : isBenchManagerApproval
         ? "Bench Manager"
         : "Reporting Manager";
 
@@ -726,6 +735,12 @@ export async function POST(request: Request) {
           type: approvalManagerType,
         },
         notificationSent: !notificationError,
+        ...(notificationError
+          ? {
+              notificationWarning:
+                "The WFH request was created, but its manager notification could not be sent.",
+            }
+          : {}),
       },
       { status: 201 }
     );

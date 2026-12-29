@@ -6,7 +6,9 @@ import { useRouter } from "next/navigation";
 
 import Header from "@/components/Header";
 import Sidebar from "@/components/Sidebar";
-import { createClient as createSupabaseBrowserClient } from "@/lib/supabase-browser";
+import {
+  createClient as createSupabaseBrowserClient,
+} from "@/lib/supabase-browser";
 import type { Profile } from "@/lib/types";
 
 import {
@@ -25,7 +27,17 @@ import {
 } from "lucide-react";
 
 type RequestStatus = "pending" | "approved" | "rejected";
+
 type TabType = "leave" | "wfh";
+
+type EmployeeInfo = {
+  id?: string;
+  employee_id?: string;
+  first_name?: string;
+  last_name?: string;
+  email?: string;
+  designation?: string;
+};
 
 type ApprovalRequest = {
   id: string;
@@ -48,17 +60,11 @@ type ApprovalRequest = {
 type RawRequest = {
   id: string;
   employee_id?: string;
-  employee?: {
-    id?: string;
-    employee_id?: string;
-    first_name?: string;
-    last_name?: string;
-    email?: string;
-    designation?: string;
-  } | null;
+  employee?: EmployeeInfo | null;
   employee_name?: string;
   employee_email?: string;
   employee_code?: string;
+  employee_designation?: string;
   request_type?: string;
   leave_type?: string | { name?: string; title?: string } | null;
   leave_type_name?: string;
@@ -67,6 +73,7 @@ type RawRequest = {
   request_date?: string;
   total_days?: number;
   totalDays?: number;
+  days?: number;
   reason?: string;
   status: string;
   created_at?: string;
@@ -74,12 +81,25 @@ type RawRequest = {
   supporting_document_url?: string;
 };
 
+type ApiResponse = {
+  success?: boolean;
+  error?: string;
+  message?: string;
+  requests?: RawRequest[];
+  data?: RawRequest[];
+  employeeNotificationSent?: boolean;
+  hrNotificationSent?: boolean;
+};
+
 const API = {
   leave: "/api/project-manager/approvals/leaves",
   wfh: "/api/project-manager/approvals/wfh",
 };
 
-async function readApiResponse(response: Response, apiName: string) {
+async function readApiResponse(
+  response: Response,
+  apiName: string
+): Promise<ApiResponse> {
   const contentType = response.headers.get("content-type") || "";
   const responseText = await response.text();
 
@@ -91,21 +111,19 @@ async function readApiResponse(response: Response, apiName: string) {
       .slice(0, 200);
 
     throw new Error(
-      `${apiName} API returned HTML instead of JSON. HTTP ${response.status}. URL: ${response.url}. Response: ${preview}`
+      `${apiName} API returned an invalid response. HTTP ${response.status}. ${preview}`
     );
   }
 
   try {
-    return JSON.parse(responseText);
+    return JSON.parse(responseText) as ApiResponse;
   } catch {
     throw new Error(`${apiName} API returned invalid JSON.`);
   }
 }
 
-// Only these statuses belong in the PM approval workflow.
-// pending_hr is intentionally excluded because it belongs to HR.
 function normalizeStatus(status: string): RequestStatus | null {
-  const value = (status || "").trim().toLowerCase();
+  const value = String(status ?? "").trim().toLowerCase();
 
   if (value === "approved") return "approved";
   if (value === "rejected") return "rejected";
@@ -121,7 +139,6 @@ function normalizeStatus(status: string): RequestStatus | null {
   return null;
 }
 
-// Convert API response into the structure used by the table.
 function normalizeRequest(
   item: RawRequest,
   tab: TabType
@@ -137,17 +154,17 @@ function normalizeRequest(
       ? item.leave_type
       : item.leave_type?.name || item.leave_type?.title || "";
 
-  // WFH database uses request_date, not start_date/end_date.
   const requestDate = item.request_date || "";
 
   return {
     id: item.id,
     employee_id: item.employee_id || employee?.id,
-    employee_name: employeeName || "Employee",
+    employee_name: employeeName || "Unknown Employee",
     employee_email: item.employee_email || employee?.email || "",
     employee_code:
       item.employee_code || employee?.employee_id || "",
-    employee_designation: employee?.designation || "",
+    employee_designation:
+      item.employee_designation || employee?.designation || "",
     request_type:
       item.request_type ||
       item.leave_type_name ||
@@ -156,38 +173,41 @@ function normalizeRequest(
     start_date: item.start_date || requestDate,
     end_date: item.end_date || requestDate,
     request_date: requestDate,
-    total_days: item.total_days ?? item.totalDays,
+    total_days:
+      item.total_days ?? item.totalDays ?? item.days,
     reason: item.reason || "",
-    status: item.status || "",
+    status: item.status,
     created_at: item.created_at,
     document_url:
       item.document_url || item.supporting_document_url || "",
   };
 }
 
-type ApiResponse = {
-  requests?: RawRequest[];
-  data?: RawRequest[];
-};
-
-function extractRequests(data: unknown): RawRequest[] {
-  if (Array.isArray(data)) {
-    return data as RawRequest[];
+function extractRequests(data: ApiResponse): RawRequest[] {
+  if (Array.isArray(data.requests)) {
+    return data.requests;
   }
 
-  if (data && typeof data === "object") {
-    const response = data as ApiResponse;
-
-    if (Array.isArray(response.requests)) {
-      return response.requests;
-    }
-
-    if (Array.isArray(response.data)) {
-      return response.data;
-    }
+  if (Array.isArray(data.data)) {
+    return data.data;
   }
 
   return [];
+}
+
+function getStatusLabel(status: string): string {
+  const normalized = normalizeStatus(status);
+
+  switch (normalized) {
+    case "pending":
+      return "Pending";
+    case "approved":
+      return "Approved";
+    case "rejected":
+      return "Rejected";
+    default:
+      return status.replaceAll("_", " ");
+  }
 }
 
 export default function ProjectManagerApprovalsPage() {
@@ -203,7 +223,6 @@ export default function ProjectManagerApprovalsPage() {
 
   const [leaveRequests, setLeaveRequests] =
     useState<ApprovalRequest[]>([]);
-
   const [wfhRequests, setWfhRequests] =
     useState<ApprovalRequest[]>([]);
 
@@ -225,8 +244,6 @@ export default function ProjectManagerApprovalsPage() {
 
     const loadProfile = async () => {
       try {
-        setProfileLoading(true);
-
         const supabase = createSupabaseBrowserClient();
 
         const {
@@ -264,29 +281,31 @@ export default function ProjectManagerApprovalsPage() {
           avatar_url: profileData.avatar_url ?? null,
         } as Profile;
 
-        if (mounted) setProfile(currentProfile);
+        if (mounted) {
+          setProfile(currentProfile);
+        }
       } catch (err) {
         console.error("Unable to load Project Manager profile:", err);
         router.replace("/login");
       } finally {
-        if (mounted) setProfileLoading(false);
+        if (mounted) {
+          setProfileLoading(false);
+        }
       }
     };
 
-    loadProfile();
+    void loadProfile();
 
     return () => {
       mounted = false;
     };
   }, [router]);
 
-  // Load Leave and WFH requests.
+  // Fetch only actual database requests.
   const loadRequests = useCallback(async (showRefresh = false) => {
     try {
       if (showRefresh) {
         setRefreshing(true);
-      } else {
-        setLoading(true);
       }
 
       setError("");
@@ -294,10 +313,12 @@ export default function ProjectManagerApprovalsPage() {
 
       const [leaveResponse, wfhResponse] = await Promise.all([
         fetch(API.leave, {
+          method: "GET",
           credentials: "include",
           cache: "no-store",
         }),
         fetch(API.wfh, {
+          method: "GET",
           credentials: "include",
           cache: "no-store",
         }),
@@ -308,25 +329,32 @@ export default function ProjectManagerApprovalsPage() {
         readApiResponse(wfhResponse, "WFH"),
       ]);
 
-      if (!leaveResponse.ok) {
+      if (!leaveResponse.ok || leaveData.success === false) {
         throw new Error(
           leaveData.error || "Unable to load leave requests."
         );
       }
 
-      if (!wfhResponse.ok) {
+      if (!wfhResponse.ok || wfhData.success === false) {
         throw new Error(
           wfhData.error || "Unable to load WFH requests."
         );
       }
 
+      // No mock data and no locally generated request records.
       const leaveItems = extractRequests(leaveData)
+        .filter((item) => Boolean(item.id))
         .map((item) => normalizeRequest(item, "leave"))
-        .filter((item) => normalizeStatus(item.status) !== null);
+        .filter(
+          (item) => normalizeStatus(item.status) !== null
+        );
 
       const wfhItems = extractRequests(wfhData)
+        .filter((item) => Boolean(item.id))
         .map((item) => normalizeRequest(item, "wfh"))
-        .filter((item) => normalizeStatus(item.status) !== null);
+        .filter(
+          (item) => normalizeStatus(item.status) !== null
+        );
 
       setLeaveRequests(leaveItems);
       setWfhRequests(wfhItems);
@@ -334,33 +362,22 @@ export default function ProjectManagerApprovalsPage() {
       setError(
         err instanceof Error
           ? err.message
-          : "Something went wrong."
+          : "Something went wrong while loading requests."
       );
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
   }, []);
+
+  // Initial fetch.
   useEffect(() => {
-    let isMounted = true;
-
-    const fetchRequests = async () => {
-      if (!isMounted) return;
-
-      await loadRequests();
-    };
-
-    void fetchRequests();
-
-    return () => {
-      isMounted = false;
-    };
+    void Promise.resolve().then(() => loadRequests());
   }, [loadRequests]);
 
   const requests =
     activeTab === "leave" ? leaveRequests : wfhRequests;
 
-  // Apply status and employee search filters.
   const filteredRequests = requests.filter((request) => {
     const matchesStatus =
       normalizeStatus(request.status) === statusFilter;
@@ -395,11 +412,20 @@ export default function ProjectManagerApprovalsPage() {
     (item) => normalizeStatus(item.status) === "rejected"
   ).length;
 
-  // Approve or reject.
+  // Approve or reject a real database request.
   const handleApproval = async (
     request: ApprovalRequest,
     action: "approve" | "reject"
   ) => {
+    const normalizedStatus = normalizeStatus(request.status);
+
+    if (normalizedStatus !== "pending") {
+      setError(
+        "This request has already been processed. Please refresh the page."
+      );
+      return;
+    }
+
     let reason: string | undefined;
 
     if (action === "reject") {
@@ -413,6 +439,11 @@ export default function ProjectManagerApprovalsPage() {
 
       if (!reason) {
         setError("Please provide a rejection reason.");
+        return;
+      }
+
+      if (reason.length > 1000) {
+        setError("Rejection reason cannot exceed 1000 characters.");
         return;
       }
     }
@@ -431,7 +462,7 @@ export default function ProjectManagerApprovalsPage() {
       setSuccess("");
 
       const response = await fetch(
-        `${API[activeTab]}/${request.id}`,
+        `${API[activeTab]}/${encodeURIComponent(request.id)}`,
         {
           method: "PATCH",
           credentials: "include",
@@ -444,21 +475,45 @@ export default function ProjectManagerApprovalsPage() {
 
       const result = await readApiResponse(
         response,
-        `${activeTab === "leave" ? "Leave" : "WFH"} approval`
+        activeTab === "leave" ? "Leave approval" : "WFH approval"
       );
 
-      if (!response.ok) {
+      if (!response.ok || result.success === false) {
         throw new Error(
           result.error || `Unable to ${action} request.`
         );
       }
 
-      setSuccess(
-        `${activeTab === "leave" ? "Leave" : "WFH"} request ${action}d successfully.`
-      );
+      if (activeTab === "leave") {
+        const employeeSent =
+          result.employeeNotificationSent === true;
+        const hrSent =
+          result.hrNotificationSent === true;
+
+        if (employeeSent && hrSent) {
+          setSuccess(
+            action === "approve"
+              ? "Leave approved successfully. Notifications sent to HR and employee."
+              : "Leave rejected successfully. Notifications sent to HR and employee."
+          );
+        } else {
+          setSuccess(
+            action === "approve"
+              ? "Leave approved successfully. One or more notifications could not be sent. Please check server logs."
+              : "Leave rejected successfully. One or more notifications could not be sent. Please check server logs."
+          );
+        }
+      } else {
+        setSuccess(
+          action === "approve"
+            ? "WFH request approved successfully."
+            : "WFH request rejected successfully."
+        );
+      }
 
       setSelectedRequest(null);
 
+      // Reload real database records after processing.
       await loadRequests(true);
     } catch (err) {
       setError(
@@ -471,7 +526,6 @@ export default function ProjectManagerApprovalsPage() {
     }
   };
 
-  // Format date-only values without timezone shifting.
   const formatDate = (date?: string) => {
     if (!date) return "-";
 
@@ -481,7 +535,6 @@ export default function ProjectManagerApprovalsPage() {
     if (parts.length !== 3) return "-";
 
     const [year, month, day] = parts.map(Number);
-
     const parsed = new Date(year, month - 1, day);
 
     if (
@@ -513,6 +566,12 @@ export default function ProjectManagerApprovalsPage() {
     return "bg-amber-100 text-amber-700";
   };
 
+  const statusOptions: RequestStatus[] = [
+    "pending",
+    "approved",
+    "rejected",
+  ];
+
   if (profileLoading || !profile) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F4F6FB]">
@@ -542,20 +601,20 @@ export default function ProjectManagerApprovalsPage() {
         <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
           <div className="mx-auto w-full max-w-[1600px] space-y-6 p-4 sm:p-6 lg:p-8">
 
-            {/* PAGE TITLE */}
+            {/* Page heading */}
             <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
               <div>
                 <h1 className="text-2xl font-bold text-slate-900">
                   Leave & WFH Approvals
                 </h1>
-
                 <p className="mt-1 text-sm text-slate-500">
-                  Manage Reporting Manager leave and work-from-home requests.
+                  Manage employee leave and work-from-home requests.
                 </p>
               </div>
 
               <button
-                onClick={() => loadRequests(true)}
+                type="button"
+                onClick={() => void loadRequests(true)}
                 disabled={refreshing}
                 className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-50"
               >
@@ -568,7 +627,7 @@ export default function ProjectManagerApprovalsPage() {
               </button>
             </div>
 
-            {/* ALERTS */}
+            {/* Error message */}
             {error && (
               <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
                 <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
@@ -576,14 +635,15 @@ export default function ProjectManagerApprovalsPage() {
               </div>
             )}
 
+            {/* Success message */}
             {success && (
-              <div className="flex items-center gap-2 rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-700">
-                <CheckCircle2 className="h-5 w-5 shrink-0" />
-                {success}
+              <div className="flex items-start gap-2 rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-700">
+                <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" />
+                <span className="break-words">{success}</span>
               </div>
             )}
 
-            {/* STATISTICS */}
+            {/* Request statistics */}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <StatCard
                 title="Pending Requests"
@@ -607,15 +667,18 @@ export default function ProjectManagerApprovalsPage() {
               />
             </div>
 
-            {/* LEAVE / WFH TABS */}
+            {/* Leave / WFH tabs */}
             <div className="rounded-xl border border-slate-200 bg-white p-2 shadow-sm">
               <div className="grid grid-cols-2 gap-2">
                 <button
+                  type="button"
                   onClick={() => {
                     setActiveTab("leave");
                     setStatusFilter("pending");
                     setSearch("");
                     setSelectedRequest(null);
+                    setError("");
+                    setSuccess("");
                   }}
                   className={`flex items-center justify-center gap-2 rounded-lg px-4 py-3 text-sm font-semibold transition ${
                     activeTab === "leave"
@@ -628,11 +691,14 @@ export default function ProjectManagerApprovalsPage() {
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => {
                     setActiveTab("wfh");
                     setStatusFilter("pending");
                     setSearch("");
                     setSelectedRequest(null);
+                    setError("");
+                    setSuccess("");
                   }}
                   className={`flex items-center justify-center gap-2 rounded-lg px-4 py-3 text-sm font-semibold transition ${
                     activeTab === "wfh"
@@ -646,40 +712,38 @@ export default function ProjectManagerApprovalsPage() {
               </div>
             </div>
 
-            {/* REQUEST LIST */}
+            {/* Request table */}
             <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
               <div className="flex flex-col gap-4 border-b border-slate-200 p-4 lg:flex-row lg:items-center lg:justify-between">
                 <div className="flex flex-wrap gap-2">
-                  {(
-                    ["pending", "approved", "rejected"] as RequestStatus[]
-                  ).map((status) => (
+                  {statusOptions.map((status) => (
                     <button
+                      type="button"
                       key={status}
                       onClick={() => setStatusFilter(status)}
-                      className={`rounded-lg px-4 py-2 text-sm font-semibold capitalize ${
+                      className={`rounded-lg px-4 py-2 text-sm font-semibold ${
                         statusFilter === status
                           ? "bg-slate-900 text-white"
                           : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                       }`}
                     >
-                      {status}
+                      {status.charAt(0).toUpperCase() +
+                        status.slice(1)}
                     </button>
                   ))}
                 </div>
 
                 <div className="relative w-full lg:max-w-xs">
                   <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-
                   <input
                     value={search}
-                    onChange={(e) => setSearch(e.target.value)}
+                    onChange={(event) => setSearch(event.target.value)}
                     placeholder="Search employee..."
                     className="w-full rounded-lg border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
                   />
                 </div>
               </div>
 
-              {/* TABLE */}
               {loading ? (
                 <div className="flex items-center justify-center py-20 text-slate-500">
                   <RefreshCw className="mr-2 h-5 w-5 animate-spin" />
@@ -694,11 +758,11 @@ export default function ProjectManagerApprovalsPage() {
                   )}
 
                   <h3 className="font-semibold text-slate-700">
-                    No {statusFilter} requests found
+                    No {getStatusLabel(statusFilter).toLowerCase()} requests found
                   </h3>
 
                   <p className="mt-1 text-sm text-slate-400">
-                    Requests will appear here when available.
+                    No matching records were returned by the server.
                   </p>
                 </div>
               ) : (
@@ -717,98 +781,129 @@ export default function ProjectManagerApprovalsPage() {
                     </thead>
 
                     <tbody className="divide-y divide-slate-100">
-                      {filteredRequests.map((request) => (
-                        <tr key={request.id} className="hover:bg-slate-50">
-                          <td className="px-5 py-4">
-                            <div className="flex items-center gap-3">
-                              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-indigo-50 text-indigo-600">
-                                <UserRound className="h-5 w-5" />
+                      {filteredRequests.map((request) => {
+                        const normalized =
+                          normalizeStatus(request.status);
+
+                        const canProcess = normalized === "pending";
+
+                        return (
+                          <tr
+                            key={request.id}
+                            className="hover:bg-slate-50"
+                          >
+                            <td className="px-5 py-4">
+                              <div className="flex items-center gap-3">
+                                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-indigo-50 text-indigo-600">
+                                  <UserRound className="h-5 w-5" />
+                                </div>
+
+                                <div>
+                                  <p className="font-semibold text-slate-800">
+                                    {request.employee_name}
+                                  </p>
+
+                                  <p className="text-xs text-slate-500">
+                                    {request.employee_email ||
+                                      request.employee_code ||
+                                      request.employee_designation ||
+                                      "Employee"}
+                                  </p>
+                                </div>
                               </div>
+                            </td>
 
-                              <div>
-                                <p className="font-semibold text-slate-800">
-                                  {request.employee_name}
-                                </p>
+                            <td className="px-5 py-4 text-sm text-slate-700">
+                              {request.request_type ||
+                                (activeTab === "leave"
+                                  ? "Leave"
+                                  : "WFH")}
+                            </td>
 
-                                <p className="text-xs text-slate-500">
-                                  {request.employee_email ||
-                                    request.employee_code ||
-                                    request.employee_designation ||
-                                    "Employee"}
-                                </p>
-                              </div>
-                            </div>
-                          </td>
+                            <td className="px-5 py-4 text-sm text-slate-600">
+                              {formatDate(request.start_date)}
+                            </td>
 
-                          <td className="px-5 py-4 text-sm text-slate-700">
-                            {request.request_type ||
-                              (activeTab === "leave" ? "Leave" : "WFH")}
-                          </td>
+                            <td className="px-5 py-4 text-sm text-slate-600">
+                              {formatDate(request.end_date)}
+                            </td>
 
-                          <td className="px-5 py-4 text-sm text-slate-600">
-                            {formatDate(request.start_date)}
-                          </td>
+                            <td className="px-5 py-4 text-sm text-slate-600">
+                              {request.total_days != null
+                                ? `${request.total_days} days`
+                                : activeTab === "wfh"
+                                  ? "1 day"
+                                  : "-"}
+                            </td>
 
-                          <td className="px-5 py-4 text-sm text-slate-600">
-                            {formatDate(request.end_date)}
-                          </td>
-
-                          <td className="px-5 py-4 text-sm text-slate-600">
-                            {request.total_days != null
-                              ? `${request.total_days} days`
-                              : activeTab === "wfh"
-                                ? "1 day"
-                                : "-"}
-                          </td>
-
-                          <td className="px-5 py-4">
-                            <span
-                              className={`rounded-full px-3 py-1 text-xs font-semibold capitalize ${getStatusStyle(
-                                request.status
-                              )}`}
-                            >
-                              {request.status.replaceAll("_", " ")}
-                            </span>
-                          </td>
-
-                          <td className="px-5 py-4">
-                            <div className="flex items-center gap-2">
-                              <button
-                                onClick={() => setSelectedRequest(request)}
-                                className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                            <td className="px-5 py-4">
+                              <span
+                                className={`rounded-full px-3 py-1 text-xs font-semibold ${getStatusStyle(
+                                  request.status
+                                )}`}
                               >
-                                View
-                              </button>
+                                {getStatusLabel(request.status)}
+                              </span>
+                            </td>
 
-                              {normalizeStatus(request.status) === "pending" && (
-                                <>
-                                  <button
-                                    onClick={() =>
-                                      handleApproval(request, "approve")
-                                    }
-                                    disabled={processingId === request.id}
-                                    title="Approve"
-                                    className="rounded-lg bg-green-600 p-2 text-white hover:bg-green-700 disabled:opacity-50"
-                                  >
-                                    <Check className="h-4 w-4" />
-                                  </button>
+                            <td className="px-5 py-4">
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedRequest(request)
+                                  }
+                                  className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                                >
+                                  View
+                                </button>
 
-                                  <button
-                                    onClick={() =>
-                                      handleApproval(request, "reject")
-                                    }
-                                    disabled={processingId === request.id}
-                                    title="Reject"
-                                    className="rounded-lg bg-red-600 p-2 text-white hover:bg-red-700 disabled:opacity-50"
-                                  >
-                                    <X className="h-4 w-4" />
-                                  </button>
-                                </>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
+                                {canProcess && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleApproval(
+                                          request,
+                                          "approve"
+                                        )
+                                      }
+                                      disabled={
+                                        processingId === request.id
+                                      }
+                                      title="Approve"
+                                      className="rounded-lg bg-green-600 p-2 text-white hover:bg-green-700 disabled:opacity-50"
+                                    >
+                                      {processingId === request.id ? (
+                                        <RefreshCw className="h-4 w-4 animate-spin" />
+                                      ) : (
+                                        <Check className="h-4 w-4" />
+                                      )}
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleApproval(
+                                          request,
+                                          "reject"
+                                        )
+                                      }
+                                      disabled={
+                                        processingId === request.id
+                                      }
+                                      title="Reject"
+                                      className="rounded-lg bg-red-600 p-2 text-white hover:bg-red-700 disabled:opacity-50"
+                                    >
+                                      <X className="h-4 w-4" />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -818,7 +913,7 @@ export default function ProjectManagerApprovalsPage() {
         </div>
       </main>
 
-      {/* REQUEST DETAILS MODAL */}
+      {/* Request details modal */}
       {selectedRequest && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/50 p-4">
           <div className="w-full max-w-lg rounded-2xl bg-white shadow-2xl">
@@ -829,11 +924,14 @@ export default function ProjectManagerApprovalsPage() {
                 </h2>
 
                 <p className="text-sm text-slate-500">
-                  {activeTab === "leave" ? "Leave Request" : "WFH Request"}
+                  {activeTab === "leave"
+                    ? "Leave Request"
+                    : "WFH Request"}
                 </p>
               </div>
 
               <button
+                type="button"
                 onClick={() => setSelectedRequest(null)}
                 className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
               >
@@ -844,7 +942,7 @@ export default function ProjectManagerApprovalsPage() {
             <div className="space-y-4 p-5">
               <Detail
                 label="Employee"
-                value={selectedRequest.employee_name || "Employee"}
+                value={selectedRequest.employee_name || "Unknown Employee"}
               />
 
               <Detail
@@ -880,7 +978,7 @@ export default function ProjectManagerApprovalsPage() {
 
               <Detail
                 label="Status"
-                value={selectedRequest.status.replaceAll("_", " ")}
+                value={getStatusLabel(selectedRequest.status)}
               />
 
               <div>
@@ -908,6 +1006,7 @@ export default function ProjectManagerApprovalsPage() {
 
             <div className="flex justify-end gap-3 border-t border-slate-200 p-5">
               <button
+                type="button"
                 onClick={() => setSelectedRequest(null)}
                 className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600"
               >
@@ -917,8 +1016,9 @@ export default function ProjectManagerApprovalsPage() {
               {normalizeStatus(selectedRequest.status) === "pending" && (
                 <>
                   <button
+                    type="button"
                     onClick={() =>
-                      handleApproval(selectedRequest, "reject")
+                      void handleApproval(selectedRequest, "reject")
                     }
                     disabled={processingId === selectedRequest.id}
                     className="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
@@ -927,8 +1027,9 @@ export default function ProjectManagerApprovalsPage() {
                   </button>
 
                   <button
+                    type="button"
                     onClick={() =>
-                      handleApproval(selectedRequest, "approve")
+                      void handleApproval(selectedRequest, "approve")
                     }
                     disabled={processingId === selectedRequest.id}
                     className="rounded-lg bg-green-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
@@ -966,7 +1067,9 @@ function StatCard({
     <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="flex items-center justify-between">
         <div>
-          <p className="text-sm font-medium text-slate-500">{title}</p>
+          <p className="text-sm font-medium text-slate-500">
+            {title}
+          </p>
 
           <p className="mt-2 text-3xl font-bold text-slate-900">
             {value}

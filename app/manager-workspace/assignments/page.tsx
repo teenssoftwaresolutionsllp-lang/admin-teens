@@ -14,6 +14,7 @@ import {
   CalendarDays,
   CheckCircle2,
   ChevronDown,
+  BriefcaseBusiness,
   FolderKanban,
   RefreshCw,
   Search,
@@ -31,6 +32,8 @@ import Sidebar from "@/components/Sidebar";
 import Header from "@/components/Header";
 import { createClient as createSupabaseBrowserClient } from "@/lib/supabase-browser";
 import type { Profile } from "@/lib/types";
+import jobTitlesData from "@/data/employee_job_titles.json";
+import skillsData from "@/data/skills.json";
 
 // --------------------------------------------------
 // TYPES
@@ -74,6 +77,60 @@ type DashboardResponse = {
   projects?: Project[];
   reportingManagers?: ReportingManager[];
   message?: string;
+};
+
+type ResourceRequestForm = {
+  projectType: "new" | "existing";
+  projectId: string;
+  projectName: string;
+  requiredRole: string;
+  technology: string;
+  experienceRange: string;
+  timeframe: string;
+  resourceCount: string;
+  additionalRequirements: string;
+};
+
+const IT_JOB_DEPARTMENTS = new Set([
+  "Software Engineering",
+  "Quality Assurance and Testing",
+  "DevOps, Cloud and Infrastructure",
+  "Data and Artificial Intelligence",
+  "Cybersecurity",
+  "UI, UX and Design",
+]);
+
+const itJobDepartments = jobTitlesData.departments.filter((department) =>
+  IT_JOB_DEPARTMENTS.has(department.name)
+);
+
+const experienceRangeOptions = [
+  { value: "0-1", label: "0-1 years" },
+  { value: "2-5", label: "2-5 years" },
+  { value: "6-8", label: "6-8 years" },
+  { value: "9-12", label: "9-12 years" },
+  { value: "13+", label: "13+ years" },
+];
+
+const timeframeOptions = [
+  { value: "immediately", label: "Immediately" },
+  { value: "1-day", label: "Within 1 day" },
+  { value: "3-days", label: "Within 3 days" },
+  { value: "7-days", label: "Within 7 days" },
+  { value: "10-days", label: "Within 10 days" },
+  { value: "15-days", label: "Within 15 days" },
+];
+
+const initialResourceRequestForm: ResourceRequestForm = {
+  projectType: "new",
+  projectId: "",
+  projectName: "",
+  requiredRole: "",
+  technology: "",
+  experienceRange: "",
+  timeframe: "",
+  resourceCount: "1",
+  additionalRequirements: "",
 };
 
 // --------------------------------------------------
@@ -156,10 +213,17 @@ export default function ProjectAssignmentsPage() {
   // Popup states.
   const [showAllAssignments, setShowAllAssignments] = useState(false);
   const [showAssignProject, setShowAssignProject] = useState(false);
+  const [showResourceRequest, setShowResourceRequest] = useState(false);
 
   // Assignment form states.
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [selectedManagerIds, setSelectedManagerIds] = useState<string[]>([]);
+
+  const [resourceRequestForm, setResourceRequestForm] =
+    useState<ResourceRequestForm>(initialResourceRequestForm);
+  const [resourceRequestSaving, setResourceRequestSaving] = useState(false);
+  const [resourceRequestError, setResourceRequestError] = useState("");
+  const [resourceRequestWarning, setResourceRequestWarning] = useState("");
 
   // Keep the latest selected project ID available to loadAssignments.
   const selectedProjectIdRef = useRef("");
@@ -169,12 +233,19 @@ export default function ProjectAssignmentsPage() {
   // --------------------------------------------------
 
   useEffect(() => {
-    if (!showAllAssignments && !showAssignProject) return;
+    if (
+      !showAllAssignments &&
+      !showAssignProject &&
+      !showResourceRequest
+    ) {
+      return;
+    }
 
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !saving) {
+      if (event.key === "Escape" && !saving && !resourceRequestSaving) {
         setShowAllAssignments(false);
         setShowAssignProject(false);
+        setShowResourceRequest(false);
       }
     };
 
@@ -183,7 +254,13 @@ export default function ProjectAssignmentsPage() {
     return () => {
       window.removeEventListener("keydown", handleEscape);
     };
-  }, [showAllAssignments, showAssignProject, saving]);
+  }, [
+    showAllAssignments,
+    showAssignProject,
+    showResourceRequest,
+    saving,
+    resourceRequestSaving,
+  ]);
 
   // --------------------------------------------------
   // LOAD PROFILE
@@ -496,6 +573,59 @@ export default function ProjectAssignmentsPage() {
     }
   };
 
+  const handleResourceRequest = async (
+    event: React.FormEvent<HTMLFormElement>
+  ) => {
+    event.preventDefault();
+    setResourceRequestError("");
+    setResourceRequestWarning("");
+    setResourceRequestSaving(true);
+
+    try {
+      const response = await fetch("/api/project-manager/resource-requests", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(resourceRequestForm),
+      });
+
+      const responseText = await response.text();
+      let result: {
+        success?: boolean;
+        message?: string;
+        notificationWarning?: string;
+      };
+
+      try {
+        result = JSON.parse(responseText);
+      } catch {
+        console.error("Invalid resource request response:", responseText);
+        throw new Error(
+          "The server returned an invalid response while submitting the request."
+        );
+      }
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.message || "Unable to submit resource request.");
+      }
+
+      setSuccess(result.message || "Resource request submitted successfully.");
+      setResourceRequestWarning(result.notificationWarning || "");
+      setResourceRequestForm(initialResourceRequestForm);
+      setShowResourceRequest(false);
+    } catch (err) {
+      console.error("Resource request submission error:", err);
+      setResourceRequestError(
+        err instanceof Error
+          ? err.message
+          : "Unable to submit resource request."
+      );
+    } finally {
+      setResourceRequestSaving(false);
+    }
+  };
+
   // --------------------------------------------------
   // SEARCH AND FILTER
   // --------------------------------------------------
@@ -598,6 +728,22 @@ export default function ProjectAssignmentsPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  onClick={() => {
+                    setError("");
+                    setSuccess("");
+                    setResourceRequestError("");
+                    setResourceRequestWarning("");
+                    setResourceRequestForm(initialResourceRequestForm);
+                    setShowResourceRequest(true);
+                  }}
+                  className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700"
+                >
+                  <BriefcaseBusiness size={15} />
+                  Resource Request
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => openAssignProjectPopup()}
                   disabled={loading || projects.length === 0}
                   className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
@@ -639,7 +785,7 @@ export default function ProjectAssignmentsPage() {
             </section>
 
             {/* ERROR MESSAGE */}
-            {error && !showAssignProject && (
+            {error && !showAssignProject && !showResourceRequest && (
               <div className="flex items-start gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
                 <AlertCircle size={18} className="mt-0.5 shrink-0" />
                 <span>{error}</span>
@@ -647,12 +793,23 @@ export default function ProjectAssignmentsPage() {
             )}
 
             {/* SUCCESS MESSAGE */}
-            {success && !showAssignProject && (
+            {success &&
+              !showAssignProject &&
+              !showResourceRequest && (
               <div className="flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-700">
                 <CheckCircle2 size={18} className="mt-0.5 shrink-0" />
                 <span>{success}</span>
               </div>
             )}
+
+            {resourceRequestWarning &&
+              !showAssignProject &&
+              !showResourceRequest && (
+                <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+                  <AlertCircle size={18} className="mt-0.5 shrink-0" />
+                  <span>{resourceRequestWarning}</span>
+                </div>
+              )}
 
             {/* SUMMARY CARDS */}
             <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -1426,6 +1583,376 @@ export default function ProjectAssignmentsPage() {
                 </button>
               </div>
             </div>
+          </section>
+        </div>
+      )}
+
+      {showResourceRequest && (
+        <div
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-sm sm:p-6"
+          onMouseDown={(event) => {
+            if (
+              event.target === event.currentTarget &&
+              !resourceRequestSaving
+            ) {
+              setShowResourceRequest(false);
+            }
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="resource-request-title"
+            className="flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+          >
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 px-4 py-4 sm:px-6">
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+                  <BriefcaseBusiness size={21} />
+                </div>
+                <div className="min-w-0">
+                  <h2
+                    id="resource-request-title"
+                    className="text-base font-bold text-slate-900 sm:text-lg"
+                  >
+                    Create Resource Request
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Submit project staffing requirements to Bench Managers.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowResourceRequest(false)}
+                disabled={resourceRequestSaving}
+                aria-label="Close resource request popup"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 disabled:opacity-50"
+              >
+                <X size={19} />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleResourceRequest}
+              className="flex min-h-0 flex-1 flex-col"
+            >
+              <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-6">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="resource-project-type"
+                      className="block text-sm font-semibold text-slate-700"
+                    >
+                      Project Type
+                    </label>
+                    <select
+                      id="resource-project-type"
+                      required
+                      value={resourceRequestForm.projectType}
+                      onChange={(event) =>
+                        setResourceRequestForm((current) => ({
+                          ...current,
+                          projectType: event.target.value as "new" | "existing",
+                          projectId: "",
+                          projectName: "",
+                        }))
+                      }
+                      disabled={resourceRequestSaving}
+                      className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-indigo-400"
+                    >
+                      <option value="new">New Project</option>
+                      <option value="existing">Existing Project</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-2">
+                    {resourceRequestForm.projectType === "existing" ? (
+                      <>
+                        <label
+                          htmlFor="resource-project-select"
+                          className="block text-sm font-semibold text-slate-700"
+                        >
+                          Existing Project
+                        </label>
+                        <select
+                          id="resource-project-select"
+                          required
+                          value={resourceRequestForm.projectId}
+                          onChange={(event) =>
+                            setResourceRequestForm((current) => ({
+                              ...current,
+                              projectId: event.target.value,
+                            }))
+                          }
+                          disabled={
+                            resourceRequestSaving ||
+                            loading ||
+                            projects.length === 0
+                          }
+                          className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-indigo-400 disabled:cursor-not-allowed disabled:bg-slate-50"
+                        >
+                          <option value="">Select an existing project</option>
+                          {projects.map((project) => (
+                            <option key={project.id} value={project.id}>
+                              {project.name}
+                            </option>
+                          ))}
+                        </select>
+                        {!loading && projects.length === 0 && (
+                          <p className="text-xs text-amber-700">
+                            No existing projects are available. Choose New
+                            Project instead.
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <label
+                          htmlFor="resource-project-name"
+                          className="block text-sm font-semibold text-slate-700"
+                        >
+                          New Project Name
+                        </label>
+                        <input
+                          id="resource-project-name"
+                          required
+                          maxLength={150}
+                          value={resourceRequestForm.projectName}
+                          onChange={(event) =>
+                            setResourceRequestForm((current) => ({
+                              ...current,
+                              projectName: event.target.value,
+                            }))
+                          }
+                          disabled={resourceRequestSaving}
+                          placeholder="Enter the project name"
+                          className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none placeholder:text-slate-400 focus:border-indigo-400 disabled:bg-slate-50"
+                        />
+                      </>
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="resource-required-role"
+                      className="block text-sm font-semibold text-slate-700"
+                    >
+                      Required IT Job Role
+                    </label>
+                    <select
+                      id="resource-required-role"
+                      required
+                      value={resourceRequestForm.requiredRole}
+                      onChange={(event) =>
+                        setResourceRequestForm((current) => ({
+                          ...current,
+                          requiredRole: event.target.value,
+                        }))
+                      }
+                      disabled={resourceRequestSaving}
+                      className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-indigo-400"
+                    >
+                      <option value="">Select an IT job role</option>
+                      {itJobDepartments.map((department) => (
+                        <optgroup
+                          key={department.name}
+                          label={department.name}
+                        >
+                          {department.titles.map((title) => (
+                            <option key={title} value={title}>
+                              {title}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="resource-technology"
+                      className="block text-sm font-semibold text-slate-700"
+                    >
+                      Technology / Skill
+                    </label>
+                    <select
+                      id="resource-technology"
+                      required
+                      value={resourceRequestForm.technology}
+                      onChange={(event) =>
+                        setResourceRequestForm((current) => ({
+                          ...current,
+                          technology: event.target.value,
+                        }))
+                      }
+                      disabled={resourceRequestSaving}
+                      className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-indigo-400"
+                    >
+                      <option value="">Select a technology or skill</option>
+                      {skillsData.categories.map((category) => (
+                        <optgroup key={category.name} label={category.name}>
+                          {category.skills.map((skill) => (
+                            <option key={skill} value={skill}>
+                              {skill}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="resource-experience"
+                      className="block text-sm font-semibold text-slate-700"
+                    >
+                      Required Experience
+                    </label>
+                    <select
+                      id="resource-experience"
+                      required
+                      value={resourceRequestForm.experienceRange}
+                      onChange={(event) =>
+                        setResourceRequestForm((current) => ({
+                          ...current,
+                          experienceRange: event.target.value,
+                        }))
+                      }
+                      disabled={resourceRequestSaving}
+                      className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-indigo-400"
+                    >
+                      <option value="">Select an experience range</option>
+                      {experienceRangeOptions.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="resource-timeframe"
+                      className="block text-sm font-semibold text-slate-700"
+                    >
+                      Required By
+                    </label>
+                    <select
+                      id="resource-timeframe"
+                      required
+                      value={resourceRequestForm.timeframe}
+                      onChange={(event) =>
+                        setResourceRequestForm((current) => ({
+                          ...current,
+                          timeframe: event.target.value,
+                        }))
+                      }
+                      disabled={resourceRequestSaving}
+                      className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-indigo-400"
+                    >
+                      <option value="">Select when resources are needed</option>
+                      {timeframeOptions.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-2 sm:col-span-2">
+                    <label
+                      htmlFor="resource-count"
+                      className="block text-sm font-semibold text-slate-700"
+                    >
+                      Number of Resources
+                    </label>
+                    <select
+                      id="resource-count"
+                      value={resourceRequestForm.resourceCount}
+                      onChange={(event) =>
+                        setResourceRequestForm((current) => ({
+                          ...current,
+                          resourceCount: event.target.value,
+                        }))
+                      }
+                      disabled={resourceRequestSaving}
+                      className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-indigo-400 sm:max-w-[calc(50%-0.5rem)]"
+                    >
+                      {Array.from({ length: 10 }, (_, index) => index + 1).map(
+                        (count) => (
+                          <option key={count} value={count}>
+                            {count}
+                          </option>
+                        )
+                      )}
+                    </select>
+                  </div>
+
+                  <div className="space-y-2 sm:col-span-2">
+                    <label
+                      htmlFor="resource-additional-requirements"
+                      className="block text-sm font-semibold text-slate-700"
+                    >
+                      Additional Requirements
+                      <span className="ml-1 font-normal text-slate-400">
+                        (optional)
+                      </span>
+                    </label>
+                    <textarea
+                      id="resource-additional-requirements"
+                      maxLength={2000}
+                      rows={3}
+                      value={resourceRequestForm.additionalRequirements}
+                      onChange={(event) =>
+                        setResourceRequestForm((current) => ({
+                          ...current,
+                          additionalRequirements: event.target.value,
+                        }))
+                      }
+                      disabled={resourceRequestSaving}
+                      placeholder="Add any other skills or project details"
+                      className="w-full resize-y rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-700 outline-none placeholder:text-slate-400 focus:border-indigo-400 disabled:bg-slate-50"
+                    />
+                  </div>
+                </div>
+
+                {resourceRequestError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700"
+                  >
+                    <AlertCircle size={16} className="mt-0.5 shrink-0" />
+                    {resourceRequestError}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex shrink-0 flex-col-reverse justify-end gap-2 border-t border-slate-200 bg-slate-50 p-4 sm:flex-row sm:px-6">
+                <button
+                  type="button"
+                  onClick={() => setShowResourceRequest(false)}
+                  disabled={resourceRequestSaving}
+                  className="inline-flex h-10 items-center justify-center rounded-xl border border-slate-200 bg-white px-5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={resourceRequestSaving}
+                  className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {resourceRequestSaving ? (
+                    <RefreshCw size={15} className="animate-spin" />
+                  ) : (
+                    <BriefcaseBusiness size={15} />
+                  )}
+                  {resourceRequestSaving
+                    ? "Submitting Request..."
+                    : "Submit Resource Request"}
+                </button>
+              </div>
+            </form>
           </section>
         </div>
       )}
