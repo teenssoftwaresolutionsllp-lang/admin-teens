@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -11,6 +10,7 @@ import {
   CalendarDays,
   Users,
   CheckCircle2,
+  X,
 } from "lucide-react";
 
 import Sidebar from "@/components/Sidebar";
@@ -28,6 +28,19 @@ type Project = {
   status: string;
   dueDate: string;
   description?: string;
+  startDate?: string;
+  priority?: string;
+  reportingManagers: ProjectPerson[];
+  assignedEmployees: ProjectPerson[];
+};
+
+type ProjectPerson = {
+  id: string;
+  employeeId: string;
+  name: string;
+  email: string;
+  designation: string;
+  status: string;
 };
 
 type DashboardResponse = {
@@ -37,6 +50,24 @@ type DashboardResponse = {
 };
 
 function mapProject(project: Record<string, unknown>): Project {
+  const mapPeople = (value: unknown): ProjectPerson[] =>
+    Array.isArray(value)
+      ? value.flatMap((person) => {
+          if (!person || typeof person !== "object") return [];
+
+          const record = person as Record<string, unknown>;
+
+          return [{
+            id: String(record.id ?? ""),
+            employeeId: String(record.employeeId ?? ""),
+            name: String(record.name ?? "Unknown"),
+            email: String(record.email ?? ""),
+            designation: String(record.designation ?? ""),
+            status: String(record.status ?? "Unknown"),
+          }];
+        })
+      : [];
+
   return {
     id: String(project.id ?? ""),
     code: String(project.code ?? ""),
@@ -49,7 +80,16 @@ function mapProject(project: Record<string, unknown>): Project {
       project.dueDate ?? project.end_date ?? project.endDate ?? ""
     ),
     description: String(project.description ?? ""),
+    startDate: String(project.startDate ?? ""),
+    priority: String(project.priority ?? ""),
+    reportingManagers: mapPeople(project.reportingManagers),
+    assignedEmployees: mapPeople(project.assignedEmployees),
   };
+}
+
+function isActiveProject(project: Project) {
+  const status = project.status.toLowerCase();
+  return status === "active" || status.includes("progress");
 }
 
 function getStatusClass(status: string) {
@@ -91,20 +131,22 @@ function formatDueDate(value: string) {
 export default function ManagerWorkspaceProjectsPage() {
   const router = useRouter();
 
-  // Shared workspace profile
   const [profile, setProfile] = useState<Profile | null>(null);
   const [profileLoading, setProfileLoading] = useState(true);
 
-  // Sidebar mobile state
   const [mobileOpen, setMobileOpen] = useState(false);
 
-  // Projects state
   const [projects, setProjects] = useState<Project[]>([]);
   const [search, setSearch] = useState("");
+  const [projectFilter, setProjectFilter] = useState<
+    "all" | "active" | "completed"
+  >("all");
+  const [selectedProject, setSelectedProject] =
+    useState<Project | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  // Load the same logged-in profile used by the dashboard Header
+  // Load logged-in profile
   useEffect(() => {
     let cancelled = false;
 
@@ -171,76 +213,89 @@ export default function ManagerWorkspaceProjectsPage() {
       }
     }
 
-    void loadProfile();
+    loadProfile().catch((err: unknown) => {
+      console.error("Profile loading failed:", err);
+    });
 
     return () => {
       cancelled = true;
     };
   }, [router]);
 
-  // Load all projects
-  const loadProjects = useCallback(async () => {
+  // Load projects without using the void operator
+  const loadProjects = useCallback((): void => {
     setLoading(true);
     setError("");
 
-    try {
-      const response = await fetch("/api/project-manager/dashboard", {
-        method: "GET",
-        cache: "no-store",
+    fetch("/api/project-manager/dashboard", {
+      method: "GET",
+      cache: "no-store",
+    })
+      .then(async (response) => {
+        const result: DashboardResponse = await response.json();
+
+        if (!response.ok || !result.success) {
+          throw new Error(
+            result.message || "Unable to load projects."
+          );
+        }
+
+        setProjects((result.projects ?? []).map(mapProject));
+      })
+      .catch((err: unknown) => {
+        console.error("Projects loading error:", err);
+
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Unable to load projects."
+        );
+      })
+      .finally(() => {
+        setLoading(false);
       });
-
-      const result: DashboardResponse = await response.json();
-
-      if (!response.ok || !result.success) {
-        throw new Error(result.message || "Unable to load projects.");
-      }
-
-      setProjects((result.projects ?? []).map(mapProject));
-    } catch (err) {
-      console.error("Projects loading error:", err);
-
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to load projects."
-      );
-    } finally {
-      setLoading(false);
-    }
   }, []);
 
+  // Load projects when the page opens
   useEffect(() => {
-    void loadProjects();
+    const timer = window.setTimeout(() => {
+      loadProjects();
+    }, 0);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [loadProjects]);
 
   // Search projects
   const filteredProjects = useMemo(() => {
     const query = search.trim().toLowerCase();
 
-    if (!query) return projects;
+    return projects.filter((project) => {
+      const matchesFilter =
+        projectFilter === "all" ||
+        (projectFilter === "active" && isActiveProject(project)) ||
+        (projectFilter === "completed" &&
+          project.status.toLowerCase().includes("complete"));
 
-    return projects.filter((project) =>
-      [
-        project.name,
-        project.code,
-        project.manager,
-        project.status,
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(query)
-    );
-  }, [projects, search]);
+      const matchesSearch =
+        !query ||
+        [
+          project.name,
+          project.code,
+          project.manager,
+          project.status,
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(query);
+
+      return matchesFilter && matchesSearch;
+    });
+  }, [projects, projectFilter, search]);
 
   // Project statistics
-  const activeCount = projects.filter((project) => {
-    const status = project.status.toLowerCase();
-
-    return (
-      status === "active" ||
-      status.includes("progress")
-    );
-  }).length;
+  const activeCount = projects.filter(isActiveProject).length;
 
   const completedCount = projects.filter((project) =>
     project.status.toLowerCase().includes("complete")
@@ -248,8 +303,7 @@ export default function ManagerWorkspaceProjectsPage() {
 
   return (
     <div className="pm-page flex h-[100dvh] min-h-0 w-full overflow-hidden bg-[#F4F6FB] text-slate-900">
-
-      {/* SAME PROJECT MANAGER SIDEBAR */}
+      {/* SIDEBAR */}
       <Sidebar
         role="employee"
         isProjectManager={true}
@@ -259,8 +313,7 @@ export default function ManagerWorkspaceProjectsPage() {
 
       {/* MAIN CONTENT */}
       <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-
-        {/* SAME HEADER AS DASHBOARD */}
+        {/* HEADER */}
         {profileLoading ? (
           <div className="flex h-16 shrink-0 items-center justify-center border-b border-slate-200 bg-white">
             <RefreshCw className="h-5 w-5 animate-spin text-blue-600" />
@@ -275,10 +328,9 @@ export default function ManagerWorkspaceProjectsPage() {
           />
         ) : null}
 
-        {/* INDEPENDENT MAIN CONTENT SCROLLBAR */}
+        {/* MAIN CONTENT SCROLLBAR */}
         <div className="pm-content-scroll min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
           <div className="mx-auto w-full max-w-[1700px] space-y-6 p-4 sm:p-5 lg:p-6">
-
             {/* PAGE HEADER */}
             <section className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
               <div>
@@ -300,7 +352,7 @@ export default function ManagerWorkspaceProjectsPage() {
 
               <button
                 type="button"
-                onClick={() => void loadProjects()}
+                onClick={loadProjects}
                 disabled={loading}
                 className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-50"
               >
@@ -330,8 +382,15 @@ export default function ManagerWorkspaceProjectsPage() {
 
             {/* STATISTICS */}
             <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-
-              <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+              <a
+                href="#all-projects"
+                onClick={() => setProjectFilter("all")}
+                className={`block rounded-xl border bg-white p-5 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                  projectFilter === "all"
+                    ? "border-blue-300 ring-1 ring-blue-100"
+                    : "border-slate-200"
+                }`}
+              >
                 <div className="flex items-center justify-between">
                   <p className="text-sm text-slate-500">
                     Total Projects
@@ -346,9 +405,17 @@ export default function ManagerWorkspaceProjectsPage() {
                 <p className="mt-1 text-xs text-slate-400">
                   All registered projects
                 </p>
-              </div>
+              </a>
 
-              <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+              <a
+                href="#all-projects"
+                onClick={() => setProjectFilter("active")}
+                className={`block rounded-xl border bg-white p-5 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                  projectFilter === "active"
+                    ? "border-blue-300 ring-1 ring-blue-100"
+                    : "border-slate-200"
+                }`}
+              >
                 <div className="flex items-center justify-between">
                   <p className="text-sm text-slate-500">
                     Active Projects
@@ -363,9 +430,17 @@ export default function ManagerWorkspaceProjectsPage() {
                 <p className="mt-1 text-xs text-slate-400">
                   Currently in progress
                 </p>
-              </div>
+              </a>
 
-              <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+              <a
+                href="#all-projects"
+                onClick={() => setProjectFilter("completed")}
+                className={`block rounded-xl border bg-white p-5 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                  projectFilter === "completed"
+                    ? "border-blue-300 ring-1 ring-blue-100"
+                    : "border-slate-200"
+                }`}
+              >
                 <div className="flex items-center justify-between">
                   <p className="text-sm text-slate-500">
                     Completed Projects
@@ -380,17 +455,22 @@ export default function ManagerWorkspaceProjectsPage() {
                 <p className="mt-1 text-xs text-slate-400">
                   Successfully completed
                 </p>
-              </div>
-
+              </a>
             </section>
 
             {/* PROJECT LIST */}
-            <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-
+            <section
+              id="all-projects"
+              className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
+            >
               <div className="flex flex-col justify-between gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:p-5">
                 <div>
                   <h2 className="text-base font-bold text-slate-900">
-                    All Projects
+                    {projectFilter === "active"
+                      ? "Active Projects"
+                      : projectFilter === "completed"
+                        ? "Completed Projects"
+                        : "All Projects"}
                   </h2>
 
                   <p className="mt-1 text-xs text-slate-500">
@@ -436,29 +516,23 @@ export default function ManagerWorkspaceProjectsPage() {
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[850px] text-left">
-
                     <thead>
                       <tr className="border-b border-slate-100 bg-slate-50 text-xs text-slate-500">
                         <th className="px-5 py-4 font-semibold">
                           Project
                         </th>
-
                         <th className="px-4 py-4 font-semibold">
                           Manager
                         </th>
-
                         <th className="px-4 py-4 font-semibold">
                           Employees
                         </th>
-
                         <th className="px-4 py-4 font-semibold">
                           Progress
                         </th>
-
                         <th className="px-4 py-4 font-semibold">
                           Status
                         </th>
-
                         <th className="px-4 py-4 font-semibold">
                           Due Date
                         </th>
@@ -472,9 +546,13 @@ export default function ManagerWorkspaceProjectsPage() {
                           className="border-b border-slate-100 last:border-0 hover:bg-slate-50"
                         >
                           <td className="px-5 py-4">
-                            <p className="text-sm font-semibold text-slate-800">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedProject(project)}
+                              className="text-left text-sm font-semibold text-blue-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                            >
                               {project.name}
-                            </p>
+                            </button>
 
                             <p className="mt-1 text-[11px] text-slate-400">
                               {project.code || project.id}
@@ -492,9 +570,7 @@ export default function ManagerWorkspaceProjectsPage() {
                           <td className="px-4 py-4">
                             <div className="w-28">
                               <div className="mb-1 flex justify-between text-[10px] font-semibold text-slate-600">
-                                <span>
-                                  {project.progress}%
-                                </span>
+                                <span>{project.progress}%</span>
                               </div>
 
                               <div className="h-2 overflow-hidden rounded-full bg-slate-100">
@@ -527,23 +603,185 @@ export default function ManagerWorkspaceProjectsPage() {
                                 size={14}
                                 className="text-slate-400"
                               />
-
                               {formatDueDate(project.dueDate)}
                             </span>
                           </td>
                         </tr>
                       ))}
                     </tbody>
-
                   </table>
                 </div>
               )}
-
             </section>
-
           </div>
         </div>
       </main>
+
+      {selectedProject && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              setSelectedProject(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="project-details-title"
+            className="flex max-h-[calc(100dvh-2rem)] min-h-0 w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl"
+          >
+            <header className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-100 bg-white px-5 pb-4 pt-5 sm:px-6 sm:pt-6">
+              <div>
+                <h2
+                  id="project-details-title"
+                  className="text-xl font-bold text-slate-900"
+                >
+                  {selectedProject.name}
+                </h2>
+                <p className="mt-1 text-sm text-slate-500">
+                  {selectedProject.code || selectedProject.id}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSelectedProject(null)}
+                aria-label="Close project details"
+                className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X size={20} />
+              </button>
+            </header>
+
+            <div className="grid min-h-0 flex-1 grid-cols-1 gap-5 overflow-y-auto px-5 py-5 sm:px-6 sm:py-6 md:grid-cols-2">
+              <section className="rounded-xl border border-slate-200 p-4">
+                <h3 className="font-semibold text-slate-900">
+                  Project details
+                </h3>
+
+                <dl className="mt-3 grid grid-cols-[120px_1fr] gap-x-3 gap-y-3 text-sm">
+                  <dt className="text-slate-500">Status</dt>
+                  <dd>
+                    <span
+                      className={`rounded-full px-3 py-1 text-xs font-semibold ${getStatusClass(
+                        selectedProject.status
+                      )}`}
+                    >
+                      {selectedProject.status.replaceAll("_", " ")}
+                    </span>
+                  </dd>
+
+                  <dt className="text-slate-500">Progress</dt>
+                  <dd className="font-medium text-slate-800">
+                    {selectedProject.progress}%
+                  </dd>
+
+                  <dt className="text-slate-500">Start date</dt>
+                  <dd className="text-slate-800">
+                    {selectedProject.startDate || "Not Set"}
+                  </dd>
+
+                  <dt className="text-slate-500">Due date</dt>
+                  <dd className="text-slate-800">
+                    {selectedProject.dueDate || "Not Set"}
+                  </dd>
+
+                  <dt className="text-slate-500">Priority</dt>
+                  <dd className="capitalize text-slate-800">
+                    {selectedProject.priority || "Not Set"}
+                  </dd>
+
+                  <dt className="text-slate-500">Description</dt>
+                  <dd className="whitespace-pre-wrap text-slate-800">
+                    {selectedProject.description || "No description provided."}
+                  </dd>
+                </dl>
+              </section>
+
+              <section className="rounded-xl border border-slate-200 p-4">
+                <h3 className="font-semibold text-slate-900">
+                  Reporting Managers ({selectedProject.reportingManagers.length})
+                </h3>
+
+                {selectedProject.reportingManagers.length > 0 ? (
+                  <ul className="mt-3 space-y-3">
+                    {selectedProject.reportingManagers.map((manager) => (
+                      <li
+                        key={manager.id}
+                        className="rounded-lg bg-slate-50 p-3 text-sm"
+                      >
+                        <p className="font-semibold text-slate-900">
+                          {manager.name}
+                        </p>
+                        <p className="mt-1 text-xs text-slate-600">
+                          Employee ID: {manager.employeeId || "Not Set"}
+                        </p>
+                        <p className="mt-1 text-xs text-slate-600">
+                          Designation: {manager.designation || "Not Set"}
+                        </p>
+                        {manager.email && (
+                          <p className="mt-1 break-all text-xs text-slate-600">
+                            Email: {manager.email}
+                          </p>
+                        )}
+                        <p className="mt-1 text-xs text-slate-600">
+                          Status: {manager.status}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-3 text-sm text-slate-500">
+                    No reporting manager assigned.
+                  </p>
+                )}
+              </section>
+
+              <section className="rounded-xl border border-slate-200 p-4 md:col-span-2">
+                <h3 className="font-semibold text-slate-900">
+                  Project Employees ({selectedProject.assignedEmployees.length})
+                </h3>
+
+                {selectedProject.assignedEmployees.length > 0 ? (
+                  <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                    {selectedProject.assignedEmployees.map((employee) => (
+                      <article
+                        key={employee.id}
+                        className="rounded-lg bg-slate-50 p-3 text-sm"
+                      >
+                        <p className="font-semibold text-slate-900">
+                          {employee.name}
+                        </p>
+                        <p className="mt-1 text-xs text-slate-600">
+                          Employee ID: {employee.employeeId || "Not Set"}
+                        </p>
+                        <p className="mt-1 text-xs text-slate-600">
+                          Designation: {employee.designation || "Not Set"}
+                        </p>
+                        {employee.email && (
+                          <p className="mt-1 break-all text-xs text-slate-600">
+                            Email: {employee.email}
+                          </p>
+                        )}
+                        <p className="mt-1 text-xs text-slate-600">
+                          Status: {employee.status}
+                        </p>
+                      </article>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-3 text-sm text-slate-500">
+                    No employees assigned to this project.
+                  </p>
+                )}
+              </section>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

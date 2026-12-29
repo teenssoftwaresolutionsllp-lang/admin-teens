@@ -125,9 +125,12 @@ export default function Sidebar({
     pathname === "/bench-workspace" ||
     pathname.startsWith("/bench-workspace/");
 
+  // PROJECT MANAGER ROUTES
   const isProjectManagerRoute =
     pathname === "/project-manager" ||
-    pathname.startsWith("/project-manager/");
+    pathname.startsWith("/project-manager/") ||
+    pathname === "/manager-workspace" ||
+    pathname.startsWith("/manager-workspace/");
 
   // ==========================================
   // MOBILE SCROLL LOCK
@@ -489,50 +492,60 @@ export default function Sidebar({
   // REPORTING MANAGER MENU
   // ==========================================
 
-  const reportingManagerNavItems: SidebarNavItem[] = [
-    {
-      name: "Home",
-      href: "/manager",
-      icon: LayoutDashboard,
-      roles: ["employee"],
-    },
-    {
-      name: "Projects",
-      href: "/manager/projects",
-      icon: FolderKanban,
-      roles: ["employee"],
-    },
-    {
-      name: "Attendance & Timesheet",
-      href: "/manager/attendance-timesheet",
-      icon: GitCompareArrows,
-      roles: ["employee"],
-    },
-    {
-      name: "Leaves",
-      href: "/manager/leaves",
-      icon: CalendarDays,
-      roles: ["employee"],
-    },
-    {
-      name: "Team Members",
-      href: "/manager/team",
-      icon: Users,
-      roles: ["employee"],
-    },
-    {
-      name: "Account Settings",
-      href: "/manager/settings",
-      icon: Settings,
-      roles: ["employee"],
-    },
-    {
-      name: "Switch Workspace",
-      href: "/workspace",
-      icon: ArrowLeft,
-      roles: ["employee"],
-    },
-  ];
+// ==========================================
+// REPORTING MANAGER MENU
+// ==========================================
+
+const reportingManagerNavItems: SidebarNavItem[] = [
+  {
+    name: "Home",
+    href: "/manager",
+    icon: LayoutDashboard,
+    roles: ["employee"],
+  },
+  {
+    name: "Projects",
+    href: "/manager/projects",
+    icon: FolderKanban,
+    roles: ["employee"],
+  },
+  {
+    name: "Assign Task",
+    href: "/manager/assign-task",
+    icon: ListChecks,
+    roles: ["employee"],
+  },
+  {
+    name: "Attendance & Timesheet",
+    href: "/manager/attendance-timesheet",
+    icon: GitCompareArrows,
+    roles: ["employee"],
+  },
+  {
+    name: "Leaves",
+    href: "/manager/leaves",
+    icon: CalendarDays,
+    roles: ["employee"],
+  },
+  {
+    name: "Team Members",
+    href: "/manager/team",
+    icon: Users,
+    roles: ["employee"],
+  },
+  {
+    name: "Account Settings",
+    href: "/manager/settings",
+    icon: Settings,
+    roles: ["employee"],
+  },
+  {
+    name: "Switch Workspace",
+    href: "/workspace",
+    icon: ArrowLeft,
+    roles: ["employee"],
+  },
+];
 
   // ==========================================
   // BENCH MANAGER MENU
@@ -556,74 +569,87 @@ export default function Sidebar({
   // PROJECT MANAGER MENU
   // ==========================================
 
-const projectManagerNavItems: SidebarNavItem[] = [
-  {
-    name: "Dashboard",
-    href: "/manager-workspace",
-    icon: LayoutDashboard,
+  const projectManagerNavItems: SidebarNavItem[] = [
+    {
+      name: "Dashboard",
+      href: "/manager-workspace",
+      icon: LayoutDashboard,
+      roles: ["employee"],
+    },
+    {
+      name: "Projects",
+      href: "/manager-workspace/projects",
+      icon: FolderKanban,
+      roles: ["employee"],
+    },
+    {
+      name: "Project Assignments",
+      href: "/manager-workspace/assignments",
+      icon: GitCompareArrows,
+      roles: ["employee"],
+    },
+    {
+      name: "Reporting Managers",
+      href: "/manager-workspace/reporting-managers",
+      icon: UserCheck,
+      roles: ["employee"],
+    },
+    {
+      name: "Project Employees",
+      href: "/manager-workspace/employees",
+      icon: Users,
+      roles: ["employee"],
+    },
+    {
+    name: "Reporting Manager Attendance",
+    href: "/manager-workspace/attendance-timesheet",
+    icon: CalendarCheck,
     roles: ["employee"],
   },
   {
-    name: "Projects",
-    href: "/manager-workspace/projects",
-    icon: FolderKanban,
-    roles: ["employee"],
-  },
-  {
-    name: "Project Assignments",
-    href: "/manager-workspace/assignments",
-    icon: GitCompareArrows,
-    roles: ["employee"],
-  },
-  {
-    name: "Reporting Managers",
-    href: "/manager-workspace/reporting-managers",
-    icon: UserCheck,
-    roles: ["employee"],
-  },
-  {
-    name: "Project Employees",
-    href: "/manager-workspace/employees",
-    icon: Users,
-    roles: ["employee"],
-  },
-  {
-    name: "Task Management",
-    href: "/manager-workspace/tasks",
-    icon: ListTodo,
-    roles: ["employee"],
-  },
-  {
-    name: "Kanban Board",
-    href: "/manager-workspace/kanban",
-    icon: LayoutGrid,
-    roles: ["employee"],
-  },
-  {
-    name: "Project Calendar",
-    href: "/manager-workspace/calendar",
-    icon: CalendarDays,
-    roles: ["employee"],
-  },
-  {
-    name: "Project Reports",
-    href: "/manager-workspace/reports",
-    icon: FileText,
-    roles: ["employee"],
-  },
-  {
-    name: "Account Settings",
-    href: "/manager-workspace/settings",
-    icon: Settings,
-    roles: ["employee"],
-  },
-  {
-    name: "Switch Workspace",
-    href: "/workspace",
-    icon: ArrowLeft,
-    roles: ["employee"],
-  },
-];
+      name: "Leave & WFH Approvals",
+      href: "/manager-workspace/leave&wfhapproval",
+      icon: CheckSquare,
+      roles: ["employee"],
+    },
+    // {
+    //   name: "Task Management",
+    //   href: "/manager-workspace/tasks",
+    //   icon: ListTodo,
+    //   roles: ["employee"],
+    // },
+    // {
+    //   name: "Kanban Board",
+    //   href: "/manager-workspace/kanban",
+    //   icon: LayoutGrid,
+    //   roles: ["employee"],
+    // },
+    // {
+    //   name: "Project Calendar",
+    //   href: "/manager-workspace/calendar",
+    //   icon: CalendarDays,
+    //   roles: ["employee"],
+    // },
+    {
+      name: "Project Reports",
+      href: "/manager-workspace/reports",
+      icon: FileText,
+      roles: ["employee"],
+    },
+    {
+      name: "Account Settings",
+      href: "/manager-workspace/settings",
+      icon: Settings,
+      roles: ["employee"],
+    },
+    {
+      name: "Switch Workspace",
+      href: "/workspace",
+      icon: ArrowLeft,
+      roles: ["employee"],
+    },
+  ];
+
   // ==========================================
   // VISIBLE SIDEBAR ITEMS
   // ==========================================
@@ -632,7 +658,7 @@ const projectManagerNavItems: SidebarNavItem[] = [
     role === "employee"
       ? restrictedResignedAccess
         ? employeeNavItems.filter((item) =>
-            ["My Profile", "Compensations"].includes(item.name)
+            ["My Profile", "Compensation"].includes(item.name)
           )
         : isProjectManager || isProjectManagerRoute
           ? projectManagerNavItems

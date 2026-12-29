@@ -1,3 +1,4 @@
+
 "use client";
 
 import {
@@ -23,6 +24,7 @@ import {
   X,
   Check,
   CalendarClock,
+  Eye,
 } from "lucide-react";
 
 import Sidebar from "@/components/Sidebar";
@@ -151,13 +153,37 @@ export default function ProjectAssignmentsPage() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
-  // Assignment form state.
+  // Popup states.
+  const [showAllAssignments, setShowAllAssignments] = useState(false);
+  const [showAssignProject, setShowAssignProject] = useState(false);
+
+  // Assignment form states.
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [selectedManagerIds, setSelectedManagerIds] = useState<string[]>([]);
 
   // Keep the latest selected project ID available to loadAssignments.
-  // This avoids adding selectedProjectId to the callback dependency array.
   const selectedProjectIdRef = useRef("");
+
+  // --------------------------------------------------
+  // CLOSE POPUPS WITH ESCAPE KEY
+  // --------------------------------------------------
+
+  useEffect(() => {
+    if (!showAllAssignments && !showAssignProject) return;
+
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !saving) {
+        setShowAllAssignments(false);
+        setShowAssignProject(false);
+      }
+    };
+
+    window.addEventListener("keydown", handleEscape);
+
+    return () => {
+      window.removeEventListener("keydown", handleEscape);
+    };
+  }, [showAllAssignments, showAssignProject, saving]);
 
   // --------------------------------------------------
   // LOAD PROFILE
@@ -313,11 +339,8 @@ export default function ProjectAssignmentsPage() {
       setProjects(receivedProjects);
       setReportingManagers(receivedManagers);
 
-      // Read the latest selected project ID from the ref.
       const currentSelectedId = selectedProjectIdRef.current;
 
-      // Keep the current project selected if it still exists.
-      // Otherwise, select the first available project.
       const currentProject = receivedProjects.find(
         (project) => project.id === currentSelectedId
       );
@@ -325,11 +348,8 @@ export default function ProjectAssignmentsPage() {
       const nextProject = currentProject || receivedProjects[0] || null;
       const nextProjectId = nextProject?.id || "";
 
-      // Update both ref and React state.
       selectedProjectIdRef.current = nextProjectId;
       setSelectedProjectId(nextProjectId);
-
-      // Load the saved Reporting Managers for the selected project.
       setSelectedManagerIds(nextProject?.managerIds || []);
     } catch (err) {
       console.error("Assignment loading error:", err);
@@ -344,9 +364,7 @@ export default function ProjectAssignmentsPage() {
     }
   }, []);
 
-  // This effect runs on initial page load.
-  // loadAssignments has no changing dependencies, so selecting a project
-  // will not trigger another automatic API request.
+  // Initial page load.
   useEffect(() => {
     void Promise.resolve().then(loadAssignments);
   }, [loadAssignments]);
@@ -356,8 +374,6 @@ export default function ProjectAssignmentsPage() {
   // --------------------------------------------------
 
   const handleProjectChange = (projectId: string) => {
-    // Update the ref immediately so loadAssignments always reads
-    // the latest selected project ID.
     selectedProjectIdRef.current = projectId;
 
     setSelectedProjectId(projectId);
@@ -389,6 +405,21 @@ export default function ProjectAssignmentsPage() {
   const selectedProject = projects.find(
     (project) => project.id === selectedProjectId
   );
+
+  // --------------------------------------------------
+  // OPEN ASSIGN PROJECT POPUP
+  // --------------------------------------------------
+
+  const openAssignProjectPopup = (projectId?: string) => {
+    setError("");
+    setSuccess("");
+
+    if (projectId) {
+      handleProjectChange(projectId);
+    }
+
+    setShowAssignProject(true);
+  };
 
   // --------------------------------------------------
   // SAVE PROJECT ASSIGNMENT
@@ -447,10 +478,11 @@ export default function ProjectAssignmentsPage() {
 
       setSuccess(result.message || "Project assigned successfully.");
 
-      // Reload projects and assignments after saving.
-      // The selected project ID is preserved by selectedProjectIdRef.
       setLoading(true);
       await loadAssignments();
+
+      // Close the popup after successful save and reload.
+      setShowAssignProject(false);
     } catch (err) {
       console.error("Project assignment save error:", err);
 
@@ -541,7 +573,8 @@ export default function ProjectAssignmentsPage() {
         {/* PAGE CONTENT */}
         <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
           <div className="mx-auto w-full max-w-[1700px] space-y-6 p-4 sm:p-5 lg:p-6">
-            {/* PAGE TITLE */}
+
+            {/* PAGE TITLE AND ACTION BUTTONS */}
             <section className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
               <div>
                 <div className="flex items-center gap-2 text-blue-600">
@@ -561,26 +594,52 @@ export default function ProjectAssignmentsPage() {
                 </p>
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setError("");
-                  setLoading(true);
-                  void loadAssignments();
-                }}
-                disabled={loading || saving}
-                className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-50"
-              >
-                <RefreshCw
-                  size={15}
-                  className={loading ? "animate-spin" : ""}
-                />
-                Refresh
-              </button>
+              {/* PAGE ACTION BUTTONS */}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openAssignProjectPopup()}
+                  disabled={loading || projects.length === 0}
+                  className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <UserPlus size={15} />
+                  Assign Project
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowAllAssignments(true)}
+                  disabled={loading}
+                  className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Eye size={15} />
+                  View All Assignments
+                  <span className="rounded-full bg-white/20 px-2 py-0.5 text-[10px]">
+                    {assignments.length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError("");
+                    setLoading(true);
+                    void loadAssignments();
+                  }}
+                  disabled={loading || saving}
+                  className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <RefreshCw
+                    size={15}
+                    className={loading ? "animate-spin" : ""}
+                  />
+                  Refresh
+                </button>
+              </div>
             </section>
 
             {/* ERROR MESSAGE */}
-            {error && (
+            {error && !showAssignProject && (
               <div className="flex items-start gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
                 <AlertCircle size={18} className="mt-0.5 shrink-0" />
                 <span>{error}</span>
@@ -588,7 +647,7 @@ export default function ProjectAssignmentsPage() {
             )}
 
             {/* SUCCESS MESSAGE */}
-            {success && (
+            {success && !showAssignProject && (
               <div className="flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-700">
                 <CheckCircle2 size={18} className="mt-0.5 shrink-0" />
                 <span>{success}</span>
@@ -602,11 +661,9 @@ export default function ProjectAssignmentsPage() {
                   <p className="text-sm text-slate-500">Total Projects</p>
                   <FolderKanban size={22} className="text-blue-600" />
                 </div>
-
                 <h2 className="mt-3 text-3xl font-bold text-slate-900">
                   {projects.length}
                 </h2>
-
                 <p className="mt-1 text-xs text-slate-400">
                   All created projects
                 </p>
@@ -617,11 +674,9 @@ export default function ProjectAssignmentsPage() {
                   <p className="text-sm text-slate-500">Assigned Projects</p>
                   <CheckCircle2 size={22} className="text-emerald-600" />
                 </div>
-
                 <h2 className="mt-3 text-3xl font-bold text-slate-900">
                   {projectCount}
                 </h2>
-
                 <p className="mt-1 text-xs text-slate-400">
                   Projects with a Reporting Manager
                 </p>
@@ -634,11 +689,9 @@ export default function ProjectAssignmentsPage() {
                   </p>
                   <Users size={22} className="text-violet-600" />
                 </div>
-
                 <h2 className="mt-3 text-3xl font-bold text-slate-900">
                   {managerCount}
                 </h2>
-
                 <p className="mt-1 text-xs text-slate-400">
                   Active project-to-manager links
                 </p>
@@ -651,11 +704,9 @@ export default function ProjectAssignmentsPage() {
                   </p>
                   <UserRoundCheck size={22} className="text-orange-600" />
                 </div>
-
                 <h2 className="mt-3 text-3xl font-bold text-slate-900">
                   {unassignedCount}
                 </h2>
-
                 <p className="mt-1 text-xs text-slate-400">
                   Awaiting Reporting Manager
                 </p>
@@ -669,7 +720,6 @@ export default function ProjectAssignmentsPage() {
                   <h2 className="text-lg font-bold text-slate-900">
                     All Projects
                   </h2>
-
                   <p className="mt-1 text-xs text-slate-500">
                     View all projects and their current Reporting Manager
                     allocations.
@@ -689,11 +739,9 @@ export default function ProjectAssignmentsPage() {
               ) : projects.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-slate-300 bg-white py-12 text-center">
                   <FolderKanban className="mx-auto h-9 w-9 text-slate-300" />
-
                   <h3 className="mt-3 text-sm font-semibold text-slate-700">
                     No Projects Found
                   </h3>
-
                   <p className="mt-1 text-xs text-slate-400">
                     Create a project to view it here.
                   </p>
@@ -723,7 +771,6 @@ export default function ProjectAssignmentsPage() {
                                 <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
                                   {project.code || "Project"}
                                 </p>
-
                                 <h3 className="mt-1 break-words text-sm font-bold text-slate-900">
                                   {project.name}
                                 </h3>
@@ -767,7 +814,6 @@ export default function ProjectAssignmentsPage() {
                                             .slice(0, 2)
                                             .toUpperCase()}
                                       </div>
-
                                       <span className="truncate text-[11px] font-semibold text-blue-800">
                                         {manager.name}
                                       </span>
@@ -788,7 +834,6 @@ export default function ProjectAssignmentsPage() {
                                   <CalendarDays size={12} />
                                   Start Date
                                 </div>
-
                                 <p className="mt-1 text-xs font-semibold text-slate-700">
                                   {project.startDate || "Not Set"}
                                 </p>
@@ -799,7 +844,6 @@ export default function ProjectAssignmentsPage() {
                                   <CalendarClock size={12} />
                                   Due Date
                                 </div>
-
                                 <p className="mt-1 text-xs font-semibold text-slate-700">
                                   {project.dueDate || "Not Set"}
                                 </p>
@@ -828,21 +872,13 @@ export default function ProjectAssignmentsPage() {
                         <div className="border-t border-slate-100 bg-slate-50 px-5 py-3">
                           <button
                             type="button"
-                            onClick={() => {
-                              handleProjectChange(project.id);
-
-                              document
-                                .getElementById("assign-project-form")
-                                ?.scrollIntoView({
-                                  behavior: "smooth",
-                                  block: "start",
-                                });
-                            }}
+                            onClick={() =>
+                              openAssignProjectPopup(project.id)
+                            }
                             disabled={saving}
                             className="inline-flex items-center gap-2 text-xs font-semibold text-blue-600 hover:text-blue-800 disabled:opacity-50"
                           >
                             <UserPlus size={14} />
-
                             {isAssigned
                               ? "Update Manager Assignment"
                               : "Assign Reporting Manager"}
@@ -855,31 +891,315 @@ export default function ProjectAssignmentsPage() {
               )}
             </section>
 
-            {/* ASSIGN PROJECT FORM */}
-            <section
-              id="assign-project-form"
-              className="scroll-mt-5 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
-            >
-              <div className="border-b border-slate-100 p-5">
-                <div className="flex items-center gap-3">
-                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
-                    <UserPlus size={21} />
-                  </div>
+            {/* ASSIGNMENT FORM IS NOW IN POPUP */}
+            {/* BOTTOM ALL ASSIGNMENTS TABLE REMOVED */}
+          </div>
+        </div>
+      </main>
 
-                  <div>
-                    <h2 className="text-base font-bold text-slate-900">
-                      Assign Project to Reporting Manager
-                    </h2>
+      {/* --------------------------------------------------
+          VIEW ALL ASSIGNMENTS POPUP
+      -------------------------------------------------- */}
+      {showAllAssignments && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-sm sm:p-6"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              setShowAllAssignments(false);
+            }
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="all-assignments-title"
+            className="flex max-h-[92dvh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+          >
+            {/* POPUP HEADER */}
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 px-4 py-4 sm:px-6">
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
+                  <ClipboardList size={21} />
+                </div>
 
-                    <p className="mt-1 text-xs text-slate-500">
-                      Select one or multiple Reporting Managers for the
-                      selected project.
-                    </p>
-                  </div>
+                <div className="min-w-0">
+                  <h2
+                    id="all-assignments-title"
+                    className="text-base font-bold text-slate-900 sm:text-lg"
+                  >
+                    All Assignments
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    View and search all assignment records.
+                  </p>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-6 p-5 lg:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => setShowAllAssignments(false)}
+                aria-label="Close assignments popup"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
+              >
+                <X size={19} />
+              </button>
+            </div>
+
+            {/* POPUP SUMMARY AND FILTERS */}
+            <div className="shrink-0 space-y-4 border-b border-slate-100 p-4 sm:p-5">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-xl bg-slate-50 p-3">
+                  <p className="text-[11px] text-slate-500">
+                    Total Assignments
+                  </p>
+                  <p className="mt-1 text-xl font-bold text-slate-900">
+                    {assignments.length}
+                  </p>
+                </div>
+
+                <div className="rounded-xl bg-blue-50 p-3">
+                  <p className="text-[11px] text-blue-600">
+                    Project Assignments
+                  </p>
+                  <p className="mt-1 text-xl font-bold text-blue-700">
+                    {
+                      assignments.filter((item) => item.type === "project")
+                        .length
+                    }
+                  </p>
+                </div>
+
+                <div className="rounded-xl bg-violet-50 p-3">
+                  <p className="text-[11px] text-violet-600">
+                    Manager Assignments
+                  </p>
+                  <p className="mt-1 text-xl font-bold text-violet-700">
+                    {
+                      assignments.filter((item) => item.type === "manager")
+                        .length
+                    }
+                  </p>
+                </div>
+
+                <div className="rounded-xl bg-orange-50 p-3">
+                  <p className="text-[11px] text-orange-600">
+                    Employee Pending
+                  </p>
+                  <p className="mt-1 text-xl font-bold text-orange-700">
+                    {
+                      assignments.filter((item) => item.type === "employee")
+                        .length
+                    }
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <div className="relative min-w-0 flex-1">
+                  <Search
+                    size={16}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                  />
+                  <input
+                    type="text"
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                    placeholder="Search assignments..."
+                    className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 text-xs outline-none transition focus:border-blue-400 focus:bg-white"
+                  />
+                </div>
+
+                <select
+                  value={selectedType}
+                  onChange={(event) => setSelectedType(event.target.value)}
+                  className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-700 outline-none focus:border-blue-400 sm:w-48"
+                >
+                  <option value="all">All Types</option>
+                  <option value="project">Project</option>
+                  <option value="manager">Manager Pending</option>
+                  <option value="employee">Employee Pending</option>
+                </select>
+              </div>
+
+              <p className="text-[11px] text-slate-500">
+                Showing {filteredAssignments.length} of {assignments.length}{" "}
+                assignment records.
+              </p>
+            </div>
+
+            {/* POPUP TABLE CONTENT */}
+            <div className="min-h-0 flex-1 overflow-auto">
+              {loading ? (
+                <div className="flex min-h-[220px] items-center justify-center gap-3 text-sm text-slate-500">
+                  <RefreshCw size={18} className="animate-spin" />
+                  Loading assignments...
+                </div>
+              ) : filteredAssignments.length === 0 ? (
+                <div className="flex min-h-[250px] flex-col items-center justify-center px-4 text-center">
+                  <CheckCircle2 size={38} className="text-slate-300" />
+
+                  <h3 className="mt-3 text-sm font-semibold text-slate-700">
+                    No assignments found
+                  </h3>
+
+                  <p className="mt-1 text-xs text-slate-400">
+                    {search || selectedType !== "all"
+                      ? "Try changing your search or filter."
+                      : "There are currently no assignments available."}
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[700px] text-left">
+                    <thead className="sticky top-0 z-10 bg-slate-50">
+                      <tr className="border-b border-slate-100 text-xs text-slate-500">
+                        <th className="px-5 py-4 font-semibold">
+                          Assignment
+                        </th>
+                        <th className="px-4 py-4 font-semibold">
+                          Assignment Type
+                        </th>
+                        <th className="px-4 py-4 font-semibold">
+                          Manager / Assigned To
+                        </th>
+                        <th className="px-4 py-4 font-semibold">Date</th>
+                      </tr>
+                    </thead>
+
+                    <tbody>
+                      {filteredAssignments.map((assignment) => {
+                        const Icon = getAssignmentIcon(assignment.type);
+
+                        return (
+                          <tr
+                            key={assignment.id}
+                            className="border-b border-slate-100 last:border-0 hover:bg-slate-50"
+                          >
+                            <td className="px-5 py-4">
+                              <div className="flex items-center gap-3">
+                                <div
+                                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${getAssignmentStyle(
+                                    assignment.type
+                                  )}`}
+                                >
+                                  <Icon size={19} />
+                                </div>
+
+                                <div className="min-w-0">
+                                  <p className="text-sm font-semibold text-slate-800">
+                                    {assignment.title}
+                                  </p>
+                                  <p className="mt-1 break-all text-[11px] text-slate-400">
+                                    ID: {assignment.id}
+                                  </p>
+                                </div>
+                              </div>
+                            </td>
+
+                            <td className="px-4 py-4">
+                              <span
+                                className={`inline-flex rounded-full px-3 py-1.5 text-[10px] font-semibold ${getAssignmentStyle(
+                                  assignment.type
+                                )}`}
+                              >
+                                {getAssignmentLabel(assignment.type)}
+                              </span>
+                            </td>
+
+                            <td className="px-4 py-4 text-xs text-slate-600">
+                              {assignment.manager}
+                            </td>
+
+                            <td className="px-4 py-4">
+                              <span className="flex items-center gap-2 text-xs text-slate-600">
+                                <CalendarDays
+                                  size={14}
+                                  className="shrink-0 text-slate-400"
+                                />
+                                {assignment.date || "Not Set"}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* POPUP FOOTER */}
+            <div className="flex shrink-0 items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-4 py-3 sm:px-6">
+              <p className="text-[11px] text-slate-500">
+                {filteredAssignments.length} assignments displayed
+              </p>
+
+              <button
+                type="button"
+                onClick={() => setShowAllAssignments(false)}
+                className="inline-flex h-9 items-center justify-center rounded-lg border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
+              >
+                Close
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* --------------------------------------------------
+          ASSIGN PROJECT POPUP
+      -------------------------------------------------- */}
+      {showAssignProject && (
+        <div
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-sm sm:p-6"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !saving) {
+              setShowAssignProject(false);
+            }
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="assign-project-title"
+            className="flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+          >
+            {/* POPUP HEADER */}
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 px-4 py-4 sm:px-6">
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
+                  <UserPlus size={21} />
+                </div>
+
+                <div className="min-w-0">
+                  <h2
+                    id="assign-project-title"
+                    className="text-base font-bold text-slate-900 sm:text-lg"
+                  >
+                    Assign Project to Reporting Manager
+                  </h2>
+
+                  <p className="mt-1 text-xs text-slate-500">
+                    Select a project and assign one or multiple Reporting Managers.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowAssignProject(false)}
+                disabled={saving}
+                aria-label="Close assign project popup"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 disabled:opacity-50"
+              >
+                <X size={19} />
+              </button>
+            </div>
+
+            {/* POPUP CONTENT */}
+            <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+
                 {/* PROJECT SELECTION */}
                 <div className="space-y-3">
                   <label
@@ -949,13 +1269,12 @@ export default function ProjectAssignmentsPage() {
 
                   {!loading && projects.length === 0 && (
                     <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-700">
-                      No projects are available. Create a project before
-                      assigning Reporting Managers.
+                      No projects are available. Create a project before assigning Reporting Managers.
                     </p>
                   )}
                 </div>
 
-                {/* MANAGER SELECTION */}
+                {/* REPORTING MANAGER SELECTION */}
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <label className="text-sm font-semibold text-slate-700">
@@ -967,7 +1286,7 @@ export default function ProjectAssignmentsPage() {
                     </span>
                   </div>
 
-                  <div className="max-h-[260px] space-y-2 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <div className="max-h-[300px] space-y-2 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-3">
                     {loading ? (
                       <div className="flex min-h-[120px] items-center justify-center gap-2 text-xs text-slate-500">
                         <RefreshCw size={16} className="animate-spin" />
@@ -1034,18 +1353,7 @@ export default function ProjectAssignmentsPage() {
                   <p className="text-[11px] text-slate-400">
                     You can select one manager or multiple managers.
                   </p>
-                </div>
-              </div>
 
-              {/* FORM FOOTER */}
-              <div className="flex flex-col justify-between gap-3 border-t border-slate-100 bg-slate-50/70 p-5 sm:flex-row sm:items-center">
-                <div className="text-xs text-slate-500">
-                  {selectedProject
-                    ? `${selectedProject.name} · ${selectedManagerIds.length} manager(s) selected`
-                    : "Choose a project and Reporting Managers."}
-                </div>
-
-                <div className="flex flex-col-reverse gap-2 sm:flex-row">
                   <button
                     type="button"
                     onClick={() => {
@@ -1054,190 +1362,73 @@ export default function ProjectAssignmentsPage() {
                       setSuccess("");
                     }}
                     disabled={saving || selectedManagerIds.length === 0}
-                    className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+                    className="inline-flex h-9 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    <X size={15} />
+                    <X size={14} />
                     Clear Selection
                   </button>
-
-                  <button
-                    type="button"
-                    onClick={() => void handleAssignProject()}
-                    disabled={
-                      saving ||
-                      loading ||
-                      !selectedProjectId ||
-                      selectedManagerIds.length === 0
-                    }
-                    className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {saving ? (
-                      <RefreshCw size={15} className="animate-spin" />
-                    ) : (
-                      <UserPlus size={15} />
-                    )}
-
-                    {saving ? "Saving Assignment..." : "Save Assignment"}
-                  </button>
-                </div>
-              </div>
-            </section>
-
-            {/* ALL ASSIGNMENTS TABLE */}
-            <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-              <div className="flex flex-col justify-between gap-4 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:p-5">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900">
-                    All Assignments
-                  </h2>
-
-                  <p className="mt-1 text-xs text-slate-500">
-                    Showing {filteredAssignments.length} of{" "}
-                    {assignments.length} assignment records.
-                  </p>
-                </div>
-
-                <div className="flex flex-col gap-2 sm:flex-row">
-                  <div className="relative w-full sm:w-64">
-                    <Search
-                      size={16}
-                      className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
-                    />
-
-                    <input
-                      type="text"
-                      value={search}
-                      onChange={(event) => setSearch(event.target.value)}
-                      placeholder="Search assignments..."
-                      className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 text-xs outline-none focus:border-blue-400 focus:bg-white"
-                    />
-                  </div>
-
-                  <select
-                    value={selectedType}
-                    onChange={(event) => setSelectedType(event.target.value)}
-                    className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-700 outline-none focus:border-blue-400"
-                  >
-                    <option value="all">All Types</option>
-                    <option value="project">Project</option>
-                    <option value="manager">Manager Pending</option>
-                    <option value="employee">Employee Pending</option>
-                  </select>
                 </div>
               </div>
 
-              {loading ? (
-                <div className="flex min-h-[220px] items-center justify-center gap-3 text-sm text-slate-500">
-                  <RefreshCw size={18} className="animate-spin" />
-                  Loading assignments...
-                </div>
-              ) : filteredAssignments.length === 0 ? (
-                <div className="flex min-h-[250px] flex-col items-center justify-center px-4 text-center">
-                  <CheckCircle2 size={38} className="text-slate-300" />
-
-                  <h3 className="mt-3 text-sm font-semibold text-slate-700">
-                    No assignments found
-                  </h3>
-
-                  <p className="mt-1 text-xs text-slate-400">
-                    {search || selectedType !== "all"
-                      ? "Try changing your search or filter."
-                      : "There are currently no assignments available."}
-                  </p>
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[750px] text-left">
-                    <thead>
-                      <tr className="border-b border-slate-100 bg-slate-50 text-xs text-slate-500">
-                        <th className="px-5 py-4 font-semibold">
-                          Assignment
-                        </th>
-
-                        <th className="px-4 py-4 font-semibold">
-                          Assignment Type
-                        </th>
-
-                        <th className="px-4 py-4 font-semibold">
-                          Manager / Assigned To
-                        </th>
-
-                        <th className="px-4 py-4 font-semibold">Date</th>
-                      </tr>
-                    </thead>
-
-                    <tbody>
-                      {filteredAssignments.map((assignment) => {
-                        const Icon = getAssignmentIcon(assignment.type);
-
-                        return (
-                          <tr
-                            key={assignment.id}
-                            className="border-b border-slate-100 last:border-0 hover:bg-slate-50"
-                          >
-                            <td className="px-5 py-4">
-                              <div className="flex items-center gap-3">
-                                <div
-                                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${getAssignmentStyle(
-                                    assignment.type
-                                  )}`}
-                                >
-                                  <Icon size={19} />
-                                </div>
-
-                                <div className="min-w-0">
-                                  <p className="text-sm font-semibold text-slate-800">
-                                    {assignment.title}
-                                  </p>
-
-                                  <p className="mt-1 text-[11px] text-slate-400">
-                                    ID: {assignment.id}
-                                  </p>
-                                </div>
-                              </div>
-                            </td>
-
-                            <td className="px-4 py-4">
-                              <span
-                                className={`rounded-full px-3 py-1.5 text-[10px] font-semibold ${getAssignmentStyle(
-                                  assignment.type
-                                )}`}
-                              >
-                                {getAssignmentLabel(assignment.type)}
-                              </span>
-                            </td>
-
-                            <td className="px-4 py-4 text-xs text-slate-600">
-                              {assignment.manager}
-                            </td>
-
-                            <td className="px-4 py-4">
-                              <span className="flex items-center gap-2 text-xs text-slate-600">
-                                <CalendarDays
-                                  size={14}
-                                  className="text-slate-400"
-                                />
-
-                                {assignment.date || "Not Set"}
-                              </span>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+              {/* POPUP ERROR */}
+              {error && (
+                <div className="mt-5 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
+                  <AlertCircle size={16} className="mt-0.5 shrink-0" />
+                  {error}
                 </div>
               )}
 
-              <div className="border-t border-slate-100 px-5 py-3">
-                <p className="text-[11px] text-slate-500">
-                  {filteredAssignments.length} assignments displayed
-                </p>
+              {/* POPUP SUCCESS */}
+              {success && (
+                <div className="mt-5 flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">
+                  <CheckCircle2 size={16} className="mt-0.5 shrink-0" />
+                  {success}
+                </div>
+              )}
+            </div>
+
+            {/* POPUP FOOTER */}
+            <div className="flex shrink-0 flex-col justify-between gap-3 border-t border-slate-200 bg-slate-50 p-4 sm:flex-row sm:items-center sm:px-6">
+              <div className="text-xs text-slate-500">
+                {selectedProject
+                  ? `${selectedProject.name} · ${selectedManagerIds.length} manager(s) selected`
+                  : "Choose a project and Reporting Managers."}
               </div>
-            </section>
-          </div>
+
+              <div className="flex flex-col-reverse gap-2 sm:flex-row">
+                <button
+                  type="button"
+                  onClick={() => setShowAssignProject(false)}
+                  disabled={saving}
+                  className="inline-flex h-10 items-center justify-center rounded-xl border border-slate-200 bg-white px-5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleAssignProject()}
+                  disabled={
+                    saving ||
+                    loading ||
+                    !selectedProjectId ||
+                    selectedManagerIds.length === 0
+                  }
+                  className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {saving ? (
+                    <RefreshCw size={15} className="animate-spin" />
+                  ) : (
+                    <UserPlus size={15} />
+                  )}
+
+                  {saving ? "Saving Assignment..." : "Save Assignment"}
+                </button>
+              </div>
+            </div>
+          </section>
         </div>
-      </main>
+      )}
     </div>
   );
 }
