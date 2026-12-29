@@ -1,7 +1,11 @@
 {
   "compilerOptions": {
     "target": "ES2017",
-    "lib": ["dom", "dom.iterable", "esnext"],
+    "lib": [
+      "dom",
+      "dom.iterable",
+      "esnext"
+    ],
     "allowJs": true,
     "skipLibCheck": true,
     "strict": true,
@@ -19,7 +23,9 @@
       }
     ],
     "paths": {
-      "@/*": ["./*"]
+      "@/*": [
+        "./*"
+      ]
     }
   },
   "include": [
@@ -30,5 +36,15 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts"
   ],
-  "exclude": ["node_modules"]
+  "exclude": [
+    "node_modules",
+    "migration/drafts/promotions-20261224/source",
+    "migration/drafts/bench-manager-20261229/source",
+    "migration/drafts/bench-ui-20261229/source",
+    "migration/drafts/ui-batch-20261229/source",
+    "migration/drafts/hr-ui-20261229/source",
+    "migration/drafts/reporting-managers-20261229/source",
+    "migration/drafts/manager-workspace-20261229/source",
+    "migration/backups"
+  ]
 }

@@ -4,7 +4,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import type { ElementType } from "react";
 
 import {
@@ -58,7 +58,7 @@ interface SidebarProps {
   onMobileClose?: () => void;
 }
 
-export default function Sidebar({
+function SidebarContent({
   role,
   designation,
   isReportingManager = false,
@@ -743,5 +743,13 @@ export default function Sidebar({
       </div>
       </aside>
     </>
+  );
+}
+
+export default function Sidebar(props: SidebarProps) {
+  return (
+    <Suspense fallback={null}>
+      <SidebarContent {...props} />
+    </Suspense>
   );
 }

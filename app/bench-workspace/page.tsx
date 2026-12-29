@@ -5,6 +5,7 @@ import { withCognitoTransaction } from "@/lib/cognito-identity";
 import Link from "next/link";
 import BenchManagerWFHRequests from "@/components/manager/BenchManagerWFHRequests";
 import BenchManagerLeaveActions from "@/components/manager/BenchManagerLeaveActions";
+import BenchDashboardCards from "@/components/manager/BenchDashboardCards";
 import {
   Users,
   BriefcaseBusiness,
@@ -44,7 +45,7 @@ export default async function BenchWorkspacePage() {
       }
 
       const managerResult = await client.query(
-        `SELECT id, user_id, is_bench_manager
+        `SELECT id, user_id, first_name, last_name, is_bench_manager
          FROM public.employees
          WHERE user_id = $1
          LIMIT 1`,
@@ -100,6 +101,7 @@ export default async function BenchWorkspacePage() {
       return {
         accessDenied: false as const,
         employees,
+        manager: managerResult.rows[0],
         leaveRequests: leaveResult.rows,
         wfhRequests: wfhResult.rows,
       };
@@ -142,6 +144,13 @@ export default async function BenchWorkspacePage() {
 
   return (
     <main className="min-h-screen bg-[#f5f6f8] p-5 sm:p-7">
+      <div className="mx-auto mb-6 max-w-7xl">
+        <BenchDashboardCards
+          managerName={`${dashboardData.manager.first_name ?? ""} ${dashboardData.manager.last_name ?? ""}`.trim() || "Bench Manager"}
+          pendingLeavesCount={leaveRequests.length}
+          pendingWfhCount={pendingWFHRequests.length}
+        />
+      </div>
       <div className="mx-auto max-w-7xl">
         <header className="mb-8 flex flex-wrap items-center justify-between gap-4">
           <div>

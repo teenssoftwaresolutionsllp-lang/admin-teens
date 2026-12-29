@@ -2,7 +2,6 @@
 
 import { Employee, EmployeeDocument, UserRole } from "@/lib/types";
 import { useRouter } from "next/navigation";
-import { createClient } from "@/lib/supabase-browser";
 import Image from "next/image";
 import { toast } from "react-hot-toast";
 import { User, MapPin, Briefcase, CreditCard, FileText, Gift, Edit, DeleteIcon, LaptopMinimal, Phone, Eye, EyeOff, Copy, File } from "lucide-react";

@@ -1,0 +1,87 @@
+.hrm-loader-orb {
+  width: 96px;
+  height: 96px;
+  padding: 5px;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 0deg,
+    #d8e9ff,
+    #1683ff,
+    #005bea,
+    #55aaff,
+    #d8e9ff
+  );
+  animation: hrm-orb-rotate 2.5s linear infinite;
+  box-shadow:
+    0 0 12px #258bff80,
+    0 0 30px #258bff45,
+    inset 0 0 12px #ffffff;
+}
+
+.hrm-loader-inner {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 40% 40%,
+    #ffffff 0%,
+    #f0f4fa 55%,
+    #d7e1f0 100%
+  );
+  box-shadow:
+    inset 0 0 20px #ffffff,
+    inset -8px -8px 20px #cbd8ec;
+  animation: hrm-orb-counter-rotate 2.5s linear infinite;
+}
+
+.hrm-loader-inner span {
+  max-width: 90%;
+  overflow-wrap: anywhere;
+  padding: 0 8px;
+  color: #737b87;
+  font-family: Arial, sans-serif;
+  font-size: clamp(8px, 1vw, 10px);
+  font-weight: 400;
+  line-height: 1.2;
+  text-align: center;
+  animation: hrm-text-pulse 2s ease-in-out infinite;
+}
+
+@keyframes hrm-orb-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes hrm-orb-counter-rotate {
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
+@keyframes hrm-text-pulse {
+  0%, 100% {
+    opacity: 0.65;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (max-width: 600px) {
+  .hrm-loader-orb {
+    width: 78px;
+    height: 78px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hrm-loader-orb,
+  .hrm-loader-inner,
+  .hrm-loader-inner span {
+    animation: none;
+  }
+}

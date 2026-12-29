@@ -59,7 +59,33 @@ export default async function HrWorkspaceLayout({
 
   const role = String(account.profile.role ?? "employee").toLowerCase();
 
-  if (role === "ceo" || role === "hr") redirect("/dashboard");
+  if (role === "ceo") redirect("/dashboard");
+
+  if (role === "hr") {
+    const profile: Profile = {
+      id: account.profile.id,
+      email: account.profile.email ?? "",
+      full_name: account.profile.full_name ?? "HR Administrator",
+      role: "hr" as UserRole,
+      avatar_url: account.profile.avatar_url ?? null,
+      created_at: account.profile.created_at,
+      updated_at: account.profile.updated_at,
+    };
+    const grantedPermissions = HR_PERMISSION_CATALOG.flatMap((moduleDefinition) =>
+      moduleDefinition.actions.map((action) => `${moduleDefinition.module}:${action}`)
+    );
+
+    return (
+      <HrWorkspaceShell
+        profile={profile}
+        grantedPermissions={grantedPermissions}
+        scopeSummary="Company-wide HR access"
+      >
+        {children}
+      </HrWorkspaceShell>
+    );
+  }
+
   if (role !== "employee" || !account.employee) redirect("/portal");
 
   const employee = account.employee;

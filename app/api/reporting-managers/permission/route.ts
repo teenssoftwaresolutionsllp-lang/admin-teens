@@ -70,18 +70,36 @@ export async function POST(request: NextRequest) {
 
         const role = String(profile.role || "").toLowerCase();
 
-        if (!["hr", "ceo"].includes(role)) {
+        const adminRole = ["hr", "ceo"].includes(role);
+        const delegated = await client.query(
+          `SELECT
+             COALESCE(bool_or(a.scope_type = 'company_wide'), FALSE) AS company_wide,
+             COALESCE(array_agg(DISTINCT ad.department_id)
+               FILTER (WHERE ad.department_id IS NOT NULL), ARRAY[]::uuid[]) AS department_ids,
+             COUNT(*) > 0 AS can_edit
+           FROM public.employees me
+           JOIN public.hr_role_assignments a ON a.employee_id = me.id
+           JOIN public.hr_assignment_permissions ap ON ap.assignment_id = a.id
+           LEFT JOIN public.hr_assignment_departments ad ON ad.assignment_id = a.id
+           WHERE me.user_id = $1
+             AND a.status = 'active'
+             AND a.effective_from <= CURRENT_DATE
+             AND (a.expires_at IS NULL OR a.expires_at >= CURRENT_DATE)
+             AND ap.module IN ('employees.profiles', 'employees.lifecycle')
+             AND ap.action = 'edit'`,
+          [actorId]
+        );
+        const scope = delegated.rows[0];
+        if (!adminRole && scope?.can_edit !== true) {
           return {
             status: 403,
-            body: {
-              error: "Only HR or CEO can provision reporting managers.",
-            },
+            body: { error: "You do not have permission to provision reporting managers." },
           };
         }
 
         const employeeResult = await client.query(
           `
-            SELECT id, is_reporting_manager
+            SELECT id, is_reporting_manager, department_id
             FROM public.employees
             WHERE id = $1
             FOR UPDATE
@@ -95,6 +113,17 @@ export async function POST(request: NextRequest) {
           return {
             status: 404,
             body: { error: "Employee not found." },
+          };
+        }
+
+        if (
+          !adminRole &&
+          scope?.company_wide !== true &&
+          !(scope?.department_ids ?? []).includes(employee.department_id)
+        ) {
+          return {
+            status: 403,
+            body: { error: "You do not have permission to manage an employee outside your assigned department scope." },
           };
         }
 
