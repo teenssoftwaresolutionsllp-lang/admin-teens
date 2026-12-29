@@ -41,7 +41,7 @@ export default async function ReportingManagersPage() {
     adminClient
       .from("employees")
       .select(
-        "id, user_id, employee_id, first_name, last_name, email, designation, status, department_id, project_id, reporting_manager_id, reporting_manager, is_reporting_manager, profile_photo_url"
+        "id, user_id, employee_id, first_name, last_name, email, designation, status, department_id, project_id, reporting_manager_id, reporting_manager, is_reporting_manager, is_bench_manager, is_manager, profile_photo_url"
       )
       .order("first_name", { ascending: true }),
     adminClient
