@@ -139,11 +139,11 @@ export default function HrWorkspaceSidebar({
       ["onboarding.candidates", "view"],
     ])
   ) {
-    onboardingChildren.push({
-      name: "Joining",
-      href: "/hr-workspace/onboarding/joining",
-      icon: UserPlus,
-    });
+    // onboardingChildren.push({
+    //   name: "Joining",
+    //   href: "/hr-workspace/onboarding/joining",
+    //   icon: UserPlus,
+    // });
   }
   if (onboardingChildren.length > 0) {
     navItems.push({
