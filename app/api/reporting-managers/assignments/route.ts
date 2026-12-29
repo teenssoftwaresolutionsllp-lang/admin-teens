@@ -372,11 +372,8 @@ export async function GET(request: Request) {
         admin
           .from("employees")
           .select(
-            "id, user_id, employee_id, first_name, last_name, email, designation, status, department_id, project_id, reporting_manager_id, reporting_manager, is_reporting_manager, profile_photo_url"
+            "id, user_id, employee_id, first_name, last_name, email, designation, status, department_id, project_id, reporting_manager_id, reporting_manager, is_reporting_manager, is_bench_manager, is_manager, profile_photo_url"
           )
-          // Only employees without a project are returned.
-          // Existing reporting_manager_id does not exclude them.
-          .is("project_id", null)
           .order("first_name", { ascending: true }),
 
         admin

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   APPROVAL_OR_SENSITIVE_ACTIONS,
@@ -1222,10 +1223,13 @@ export default function PromotionsManager({ role, employees }: Props) {
                   return (
                     <tr key={promotion.id} className="hover:bg-slate-50">
                       <td className="px-5 py-4">
-                        <p className="font-medium text-slate-900">
+                        <Link
+                          href={`/dashboard/employees/${promotion.employee_id}`}
+                          className="font-medium text-slate-900 hover:text-indigo-600 hover:underline"
+                        >
                           {promotion.employee?.first_name}{" "}
                           {promotion.employee?.last_name}
-                        </p>
+                        </Link>
 
                         <p className="text-xs text-slate-500">
                           {promotion.employee?.employee_id ?? ""}

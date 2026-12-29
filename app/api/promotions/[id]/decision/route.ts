@@ -287,8 +287,17 @@ export async function PATCH(
   } catch (error) {
     console.error("Promotion decision error:", error);
 
+    const message =
+      error &&
+      typeof error === "object" &&
+      "message" in error &&
+      typeof error.message === "string" &&
+      error.message.trim()
+        ? error.message
+        : "Failed to process promotion decision.";
+
     return NextResponse.json(
-      { error: "Failed to process promotion decision." },
+      { error: message },
       { status: 500 }
     );
   }

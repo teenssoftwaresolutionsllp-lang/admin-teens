@@ -40,6 +40,8 @@ export interface AssignmentEmployee {
   reporting_manager_id: string | null;
   reporting_manager: string | null;
   is_reporting_manager: boolean | null;
+  is_bench_manager?: boolean | null;
+  is_manager?: boolean | null;
   profile_photo_url: string | null;
 }
 
@@ -444,23 +446,26 @@ export default function ReportingManagerAssignments({
   const [reassignTargetId, setReassignTargetId] = useState("");
   const [isReassigning, setIsReassigning] = useState(false);
 
-  // Load history + transfer requests on mount and whenever the tab changes
+  // Load fresh assignment data on mount and whenever the tab changes
   useEffect(() => {
     let cancelled = false;
 
     (async () => {
       try {
-        const response = await fetch(
-          "/api/reporting-managers/assignments?extras=1",
-          { method: "GET", cache: "no-store" }
-        );
+        const response = await fetch("/api/reporting-managers/assignments", {
+          method: "GET",
+          cache: "no-store",
+        });
         const data = await response.json();
         if (!cancelled && response.ok && data.success) {
+          setEmployees(data.employees ?? []);
+          setDepartments(data.departments ?? []);
+          setProjects(data.projects ?? []);
           setHistory(data.history ?? []);
           setTransferRequests(data.transferRequests ?? []);
         }
       } catch {
-        // Non-critical: history and requests simply stay as they were.
+        // Non-critical: existing state stays as is.
       }
     })();
 
@@ -528,7 +533,13 @@ export default function ReportingManagerAssignments({
       isOperationalEmployee(emp.status)
     );
     const assigned = operational.filter((emp) => Boolean(emp.reporting_manager_id));
-    const unassigned = operational.filter((emp) => !emp.reporting_manager_id);
+    const unassigned = operational.filter(
+      (emp) =>
+        !emp.reporting_manager_id &&
+        emp.is_reporting_manager !== true &&
+        emp.is_bench_manager !== true &&
+        emp.is_manager !== true
+    );
 
     return {
       totalOperational: operational.length,
@@ -543,12 +554,21 @@ const filteredEmployees = useMemo(() => {
   const query = searchQuery.trim().toLowerCase();
 
   return employees.filter((emp) => {
-    // Only show employees who are not assigned to any project.
-    if (emp.project_id) {
+    if (statusScope === "active_only" && !isOperationalEmployee(emp.status)) {
       return false;
     }
 
-    if (statusScope === "active_only" && !isOperationalEmployee(emp.status)) {
+    if (
+      assignmentFilter === "unassigned" &&
+      (emp.reporting_manager_id ||
+        emp.is_reporting_manager === true ||
+        emp.is_bench_manager === true ||
+        emp.is_manager === true)
+    ) {
+      return false;
+    }
+
+    if (assignmentFilter === "assigned" && !emp.reporting_manager_id) {
       return false;
     }
 
@@ -566,6 +586,18 @@ const filteredEmployees = useMemo(() => {
       return false;
     }
 
+    if (projectFilter === "bench" && emp.project_id) {
+      return false;
+    }
+
+    if (
+      projectFilter !== "all" &&
+      projectFilter !== "bench" &&
+      emp.project_id !== projectFilter
+    ) {
+      return false;
+    }
+
     if (query) {
       const fullName = getFullName(emp).toLowerCase();
       const empCode = (emp.employee_id ?? "").toLowerCase();
@@ -574,13 +606,17 @@ const filteredEmployees = useMemo(() => {
       const deptName = emp.department_id
         ? (departmentMap.get(emp.department_id) ?? "").toLowerCase()
         : "";
+      const projName = emp.project_id
+        ? (projectMap.get(emp.project_id) ?? "").toLowerCase()
+        : "";
 
       if (
         !fullName.includes(query) &&
         !empCode.includes(query) &&
         !email.includes(query) &&
         !designation.includes(query) &&
-        !deptName.includes(query)
+        !deptName.includes(query) &&
+        !projName.includes(query)
       ) {
         return false;
       }
@@ -591,10 +627,13 @@ const filteredEmployees = useMemo(() => {
 }, [
   employees,
   statusScope,
+  assignmentFilter,
   managerFilter,
   departmentFilter,
+  projectFilter,
   searchQuery,
   departmentMap,
+  projectMap,
 ]);
 
   const eligibleVisibleEmployees = filteredEmployees.filter((emp) =>
@@ -2571,7 +2610,7 @@ const filteredEmployees = useMemo(() => {
       {activeTab === "managers" && (
         <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
           {/* Reporting Managers & Teams */}
-          <div className="space-y-4 xl:col-span-7">
+          <div className="space-y-4 xl:col-span-12">
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
               <div className="mb-4 flex items-center justify-between">
                 <div>
@@ -2808,106 +2847,7 @@ const filteredEmployees = useMemo(() => {
             </div>
           </div>
 
-          {/* Provision / Revoke Reporting Manager Access */}
-          <div className="xl:col-span-5">
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="mb-4">
-                <h2 className="text-lg font-bold text-slate-900">
-                  Provision Manager Access
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Grant or revoke Reporting Manager access so an employee appears
-                  in the manager selection list.
-                </p>
-              </div>
 
-              <div className="relative mb-4">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  value={managerSearch}
-                  onChange={(e) => setManagerSearch(e.target.value)}
-                  placeholder="Search employees to grant or revoke..."
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2 pl-9 pr-3 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-100"
-                />
-              </div>
-
-              <div className="max-h-[540px] divide-y divide-slate-100 overflow-y-auto pr-1">
-                {filteredForPermission.length === 0 ? (
-                  <p className="py-8 text-center text-sm text-slate-500">
-                    No matching active employees found.
-                  </p>
-                ) : (
-                  filteredForPermission.map((emp) => {
-                    const isMgr = emp.is_reporting_manager === true;
-                    const reportsCount =
-                      activeReportsByManager.get(emp.id)?.length ?? 0;
-                    const isBusy = busyPermissionId === emp.id;
-                    const hasAccount = Boolean(emp.user_id);
-
-                    return (
-                      <div
-                        key={emp.id}
-                        className="flex items-center justify-between gap-3 py-3"
-                      >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <EmployeeAvatar employee={emp} size="sm" />
-                          <div className="min-w-0">
-                            <p className="truncate text-sm font-semibold text-slate-900">
-                              {getFullName(emp)}
-                            </p>
-                            <p className="truncate text-xs text-slate-500">
-                              {emp.employee_id}
-                              {emp.designation ? ` · ${emp.designation}` : ""}
-                            </p>
-                            {!hasAccount && (
-                              <span className="mt-0.5 inline-block text-[11px] font-medium text-amber-600">
-                                No login account
-                              </span>
-                            )}
-                            {isMgr && reportsCount > 0 && (
-                              <span className="mt-0.5 inline-block text-[11px] font-medium text-indigo-600">
-                                {reportsCount} active direct{" "}
-                                {reportsCount === 1 ? "report" : "reports"}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleManagerPermission(emp)}
-                          disabled={
-                            isBusy ||
-                            (!isMgr && !hasAccount) ||
-                            (isMgr && reportsCount > 0)
-                          }
-                          title={
-                            !isMgr && !hasAccount
-                              ? "Employee must have an active portal account"
-                              : isMgr && reportsCount > 0
-                                ? "Unassign active direct reports before revoking"
-                                : undefined
-                          }
-                          className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                            isMgr
-                              ? "border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100"
-                              : "bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
-                          }`}
-                        >
-                          {isBusy
-                            ? "Updating..."
-                            : isMgr
-                              ? "Revoke"
-                              : "Make Manager"}
-                        </button>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            </div>
-          </div>
         </div>
       )}
 
