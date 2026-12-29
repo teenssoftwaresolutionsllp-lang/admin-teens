@@ -279,12 +279,12 @@ export default function Sidebar({
           icon: Award,
           roles: ["hr", "ceo"],
         },
-        {
-          name: "Joining",
-          href: "/dashboard/employees?status=joining",
-          icon: UserPlus,
-          roles: ["hr"],
-        },
+        // {
+        //   name: "Joining",
+        //   href: "/dashboard/employees?status=joining",
+        //   icon: UserPlus,
+        //   roles: ["hr"],
+        // },
       ],
     },
 

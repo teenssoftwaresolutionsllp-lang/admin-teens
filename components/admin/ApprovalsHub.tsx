@@ -24,7 +24,7 @@ import {
   ArrowRight,
   CheckCircle2,
   RotateCcw,
-  House,
+  // House,
 } from "lucide-react";
 
 type AttendanceTicket = {
@@ -1690,7 +1690,7 @@ export default function ApprovalsHub({
             )}
           </button>
 
-          <button
+          {/* <button
             type="button"
             onClick={() => setActiveTab("wfh")}
             className={`flex items-center gap-2.5 whitespace-nowrap border-b-2 px-6 py-4 text-xs font-bold transition-all ${
@@ -1707,7 +1707,7 @@ export default function ApprovalsHub({
                 {pendingWfhCount}
               </span>
             )}
-          </button>
+          </button> */}
 
           
           <button

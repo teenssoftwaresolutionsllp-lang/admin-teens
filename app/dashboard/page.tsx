@@ -294,9 +294,24 @@ export default async function DashboardPage({
     (request) => request.status === 'pending'
   ).length;
 
-  const pendingLeaveCount = leaveRequests.filter(
-    (request) => request.status === 'pending'
-  ).length;
+  const todayIst = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+  }).format(new Date());
+
+  const isPendingHrLeave = (request: (typeof leaveRequests)[number]) => {
+    const startDate = String(request.start_date ?? '').slice(0, 10);
+    const isExpired = Boolean(startDate && startDate < todayIst);
+    const mgrStatus = (
+      request as typeof request & { manager_status?: string | null }
+    ).manager_status;
+    return (
+      request.status === 'pending' &&
+      !isExpired &&
+      mgrStatus !== 'pending'
+    );
+  };
+
+  const pendingLeaveCount = leaveRequests.filter(isPendingHrLeave).length;
 
 
   // Pending leave requests grouped by leave category.
@@ -308,7 +323,9 @@ export default async function DashboardPage({
   };
 
   for (const request of leaveRequests) {
-    if (request.status !== 'pending') continue;
+    if (!isPendingHrLeave(request)) {
+      continue;
+    }
 
       const leaveCode = (
       request.leave_type?.code ??
