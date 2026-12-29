@@ -370,9 +370,12 @@ export default async function ApprovalsPage({
     }
   }
 
-  const enrichedLeaveRequests = leaveRequests.map((r: any) => {
-    const reviewer = r.manager_reviewed_by
-      ? empByUserId.get(r.manager_reviewed_by) || empById.get(r.manager_reviewed_by)
+  const enrichedLeaveRequests = leaveRequests.map((r) => {
+    const reviewerId = (
+      r as typeof r & { manager_reviewed_by?: string | null }
+    ).manager_reviewed_by;
+    const reviewer = reviewerId
+      ? empByUserId.get(reviewerId) || empById.get(reviewerId)
       : null;
     const emp = empById.get(r.employee_id);
     const fallbackMgr = emp?.reporting_manager_id

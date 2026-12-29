@@ -52,7 +52,22 @@ export default function BenchTasksPage() {
   }
 
   useEffect(() => {
-    load();
+    let active = true;
+    fetch(`/api/bench-manager/tasks?status=${statusFilter}`)
+      .then((res) => res.json())
+      .then((json) => {
+        if (!active) return;
+        if (json.success) {
+          setTasks(json.tasks || []);
+          setEmployees(json.employees || []);
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [statusFilter]);
 
   async function handleCreate(e: React.FormEvent) {

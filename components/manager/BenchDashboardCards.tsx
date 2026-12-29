@@ -227,8 +227,36 @@ export default function BenchDashboardCards({
   }, [range, fromDate, toDate]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    let active = true;
+    const params = new URLSearchParams({ range });
+    if (range === "custom") {
+      params.set("from", fromDate);
+      params.set("to", toDate);
+    }
+    fetch(`/api/bench-manager/dashboard?${params.toString()}`)
+      .then((res) => res.json())
+      .then((json) => {
+        if (!active) return;
+        if (!json.success) {
+          throw new Error(json.message || "Failed to load dashboard");
+        }
+        setData(json);
+        setError(null);
+      })
+      .catch((err) => {
+        if (active) {
+          setError(
+            err instanceof Error ? err.message : "Failed to load dashboard"
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [range, fromDate, toDate]);
 
   const istDateLabel = new Intl.DateTimeFormat("en-IN", {
     timeZone: "Asia/Kolkata",

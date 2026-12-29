@@ -51,7 +51,35 @@ export default function EmployeeBenchTasksPage() {
   }
 
   useEffect(() => {
-    load();
+    let active = true;
+    fetch("/api/employees/bench-tasks")
+      .then((res) => res.json())
+      .then((json) => {
+        if (!active) return;
+        if (json.success) {
+          const list: TaskRow[] = json.tasks || [];
+          setTasks(list);
+          const init: typeof editing = {};
+          for (const t of list) {
+            init[t.id] = {
+              status: t.status,
+              progressPct: t.progress_pct,
+              evidenceUrl: t.evidence_url || "",
+              notes:
+                t.status === "Blocked"
+                  ? t.blocker_notes || ""
+                  : t.evidence_notes || "",
+            };
+          }
+          setEditing(init);
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   async function handleSave(taskId: string) {

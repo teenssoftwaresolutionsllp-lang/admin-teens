@@ -207,7 +207,7 @@ export async function GET(req: NextRequest) {
     let present = 0;
     let absent = 0;
     let late = 0;
-    let wfh = wfhApprovedToday.size;
+    const wfh = wfhApprovedToday.size;
     let attPending = 0;
 
     for (const emp of employees) {
