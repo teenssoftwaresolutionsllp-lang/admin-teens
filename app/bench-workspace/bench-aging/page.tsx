@@ -26,6 +26,18 @@ type Summary = {
   buckets: Record<string, number>;
 };
 
+function formatAgingDuration(days: number): string {
+  if (days < 30) return `${days}d`;
+  if (days < 365) {
+    const months = Math.floor(days / 30);
+    const remDays = days % 30;
+    return remDays > 0 ? `${months}m ${remDays}d` : `${months}m`;
+  }
+  const years = Math.floor(days / 365);
+  const remMonths = Math.floor((days % 365) / 30);
+  return remMonths > 0 ? `${years}y ${remMonths}m` : `${years}y`;
+}
+
 export default function BenchAgingPage() {
   const [rows, setRows] = useState<AgingRow[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
@@ -104,19 +116,36 @@ export default function BenchAgingPage() {
 
       {summary && (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-7">
-          <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <button
+            type="button"
+            onClick={() => setBucket("all")}
+            className={`rounded-xl border bg-white p-4 text-left transition hover:border-indigo-300 ${
+              bucket === "all"
+                ? "border-indigo-500 ring-2 ring-indigo-100"
+                : "border-slate-200"
+            }`}
+          >
             <div className="text-xs text-slate-500">Available Bench</div>
             <div className="mt-1 text-2xl font-bold text-slate-900">{summary.totalBench}</div>
-          </div>
+          </button>
           <div className="rounded-xl border border-slate-200 bg-white p-4">
             <div className="text-xs text-slate-500">Avg Duration</div>
-            <div className="mt-1 text-2xl font-bold text-indigo-600">{summary.avgDuration}d</div>
+            <div className="mt-1 text-2xl font-bold text-indigo-600">{formatAgingDuration(summary.avgDuration)}</div>
           </div>
           {Object.entries(summary.buckets).map(([label, count]) => (
-            <div key={label} className="rounded-xl border border-slate-200 bg-white p-4">
+            <button
+              key={label}
+              type="button"
+              onClick={() => setBucket((prev) => (prev === label ? "all" : label))}
+              className={`rounded-xl border bg-white p-4 text-left transition hover:border-indigo-300 ${
+                bucket === label
+                  ? "border-indigo-500 ring-2 ring-indigo-100"
+                  : "border-slate-200"
+              }`}
+            >
               <div className="text-xs text-slate-500">{label}</div>
               <div className="mt-1 text-2xl font-bold text-slate-900">{count}</div>
-            </div>
+            </button>
           ))}
         </div>
       )}
@@ -181,53 +210,12 @@ export default function BenchAgingPage() {
                   <td className="px-4 py-3 text-xs text-slate-600">{r.department}</td>
                   <td className="px-4 py-3 text-xs">{r.bench_start_date}</td>
                   <td className="px-4 py-3 font-semibold">
-                    {r.aging_days}d <span className="text-xs font-normal text-slate-400">({r.aging_bucket})</span>
+                    {formatAgingDuration(r.aging_days)} <span className="text-xs font-normal text-slate-400">({r.aging_bucket})</span>
                   </td>
                   <td className="px-4 py-3 text-xs">
-                    <select
-                      disabled={updatingStatusId === r.id}
-                      value={r.bench_status}
-                      onChange={async (e) => {
-                        const nextStatus = e.target.value;
-                        const prevStatus = r.bench_status;
-                        setUpdatingStatusId(r.id);
-                        setRows((prev) =>
-                          prev.map((row) =>
-                            row.id === r.id ? { ...row, bench_status: nextStatus } : row
-                          )
-                        );
-                        try {
-                          const res = await fetch("/api/bench-manager/employees", {
-                            method: "PATCH",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({
-                              employeeId: r.id,
-                              benchStatus: nextStatus,
-                            }),
-                          });
-                          const json = await res.json();
-                          if (!json.success) {
-                            setRows((prev) =>
-                              prev.map((row) =>
-                                row.id === r.id ? { ...row, bench_status: prevStatus } : row
-                              )
-                            );
-                          }
-                        } finally {
-                          setUpdatingStatusId(null);
-                        }
-                      }}
-                      className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 outline-none focus:border-indigo-400 disabled:opacity-50"
-                    >
-                      <option value="Available">Available</option>
-                      <option value="Training">Training</option>
-                      <option value="Under Evaluation">Under Evaluation</option>
-                      <option value="Proposed">Proposed</option>
-                      <option value="On Leave">On Leave</option>
-                      {r.bench_status === "Allocated" && (
-                        <option value="Allocated">Allocated</option>
-                      )}
-                    </select>
+                    <span className="inline-flex rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700">
+                      {r.bench_status}
+                    </span>
                   </td>
                   <td className="px-4 py-3 text-xs">{r.readiness_status}</td>
                 </tr>

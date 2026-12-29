@@ -18,7 +18,7 @@ export async function GET() {
     const employees = await getAuthorizedBenchEmployees(admin);
     const empIds = employees.map((e) => e.id);
 
-    const [skillsRes, assignmentsRes, readinessRes] =
+    const [skillsRes, assignmentsRes, readinessRes, reviewsRes] =
       empIds.length > 0
         ? await Promise.all([
             admin
@@ -37,8 +37,13 @@ export async function GET() {
               .in("employee_id", empIds)
               .order("created_at", { ascending: false })
               .limit(50),
+            admin
+              .from("bench_reviews")
+              .select("employee_id, readiness_decision, created_at")
+              .in("employee_id", empIds)
+              .order("created_at", { ascending: false }),
           ])
-        : [{ data: [] }, { data: [] }, { data: [] }];
+        : [{ data: [] }, { data: [] }, { data: [] }, { data: [] }];
 
     const empMap = new Map(
       employees.map((e) => [
@@ -50,6 +55,12 @@ export async function GET() {
     const assignMap = new Map(
       (assignmentsRes.data || []).map((a) => [a.employee_id, a])
     );
+    const reviewMap = new Map<string, string>();
+    for (const r of reviewsRes.data || []) {
+      if (!reviewMap.has(r.employee_id)) {
+        reviewMap.set(r.employee_id, r.readiness_decision);
+      }
+    }
     const skillsByEmp = new Map<string, string[]>();
     for (const s of skillsRes.data || []) {
       const list = skillsByEmp.get(s.employee_id) || [];
@@ -63,13 +74,13 @@ export async function GET() {
         id: e.id,
         name: empMap.get(e.id) || "Employee",
         employee_id: e.employee_id,
-        readiness_status: assignMap.get(e.id)?.readiness_status || "Under Evaluation",
+        readiness_status: reviewMap.get(e.id) || "Under Evaluation",
         skills: skillsByEmp.get(e.id) || [],
       })),
       skills: (skillsRes.data || []).map((s) => ({
         ...s,
         employee_name: empMap.get(s.employee_id) || "Employee",
-        readiness_status: assignMap.get(s.employee_id)?.readiness_status || "Under Evaluation",
+        readiness_status: reviewMap.get(s.employee_id) || "Under Evaluation",
       })),
       assignments: assignmentsRes.data || [],
       readinessHistory: (readinessRes.data || []).map((r) => ({
