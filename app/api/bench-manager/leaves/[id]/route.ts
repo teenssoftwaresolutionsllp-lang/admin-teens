@@ -285,7 +285,7 @@ export async function PATCH(
     // 9. CHECK CURRENT LEAVE STATUS
     // =========================================
 
-    if (leaveRequest.status !== "pending_manager") {
+    if (!["pending", "pending_manager"].includes(String(leaveRequest.status || "").toLowerCase())) {
       return NextResponse.json(
         {
           success: false,
@@ -319,7 +319,7 @@ export async function PATCH(
               : null,
         })
         .eq("id", id)
-        .eq("status", "pending_manager")
+        .in("status", ["pending", "pending_manager"])
         .select("id, status")
         .maybeSingle();
 

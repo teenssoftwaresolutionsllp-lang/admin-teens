@@ -211,6 +211,27 @@ export async function POST(request: Request) {
     // Record clock-out
     const log = await DataStore.clockOut(employee.id);
 
+    // If employee had an approved leave and manager already marked Present,
+    // idempotently restore leave credit for today.
+    const punchDate =
+      (log as { attendance_date?: string } | null)?.attendance_date ??
+      new Date().toISOString().split("T")[0];
+    if (punchDate) {
+      const { error: restoreError } = await supabase.rpc(
+        "restore_leave_for_verified_attendance",
+        {
+          p_employee_id: employee.id,
+          p_attendance_date: punchDate,
+        }
+      );
+      if (restoreError) {
+        console.error(
+          "Failed to run leave restoration on clock-out:",
+          restoreError
+        );
+      }
+    }
+
     return NextResponse.json({
       success: true,
       message: "Clock-out successful.",

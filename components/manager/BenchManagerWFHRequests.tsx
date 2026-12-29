@@ -15,8 +15,10 @@ type WFHRequest = {
 
 export default function TeamWFHRequests({
   requests,
+  showToggle = true,
 }: {
   requests: WFHRequest[];
+  showToggle?: boolean;
 }) {
   const router = useRouter();
 
@@ -25,6 +27,38 @@ export default function TeamWFHRequests({
     useState<WFHRequest | null>(null);
   const [rejectionReason, setRejectionReason] = useState("");
   const [error, setError] = useState("");
+  const [tab, setTab] = useState<"pending" | "history">("pending");
+
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+
+  const normalizedRequests = requests.map((r) => {
+    const isPending = ["pending", "pending_manager"].includes(
+      String(r.status || "").trim().toLowerCase()
+    );
+    const isExpired = isPending && Boolean(r.request_date && r.request_date < today);
+    return {
+      ...r,
+      status: isExpired ? "expired" : r.status,
+    };
+  });
+
+  const pendingRequests = normalizedRequests.filter((r) =>
+    ["pending", "pending_manager"].includes(
+      String(r.status || "").trim().toLowerCase()
+    )
+  );
+  const historyRequests = normalizedRequests.filter(
+    (r) =>
+      !["pending", "pending_manager"].includes(
+        String(r.status || "").trim().toLowerCase()
+      )
+  );
+  const visibleRequests = tab === "pending" ? pendingRequests : historyRequests;
   const [success, setSuccess] = useState("");
 
   async function reviewRequest(
@@ -103,7 +137,34 @@ export default function TeamWFHRequests({
         </div>
       )}
 
-      {requests.length === 0 ? (
+      {showToggle && (
+        <div className="flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => setTab("pending")}
+            className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+              tab === "pending"
+                ? "bg-indigo-600 text-white"
+                : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+            }`}
+          >
+            Pending ({pendingRequests.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab("history")}
+            className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+              tab === "history"
+                ? "bg-indigo-600 text-white"
+                : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+            }`}
+          >
+            History ({historyRequests.length})
+          </button>
+        </div>
+      )}
+
+      {visibleRequests.length === 0 ? (
         <div className="rounded-xl border border-dashed border-gray-300 p-8 text-center">
           <p className="font-medium text-gray-700">
             No pending WFH requests
@@ -114,7 +175,7 @@ export default function TeamWFHRequests({
         </div>
       ) : (
         <div className="space-y-3">
-          {requests.map((item) => (
+          {visibleRequests.map((item) => (
             <div
               key={item.id}
               className="rounded-xl border border-gray-200 bg-white p-4"
@@ -145,30 +206,46 @@ export default function TeamWFHRequests({
                 </div>
 
                 <div className="flex h-fit items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={loadingId === item.id}
-                    onClick={() =>
-                      reviewRequest(item.id, "approved")
-                    }
-                    className="rounded-lg bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {loadingId === item.id
-                      ? "Processing..."
-                      : "Approve"}
-                  </button>
+                  {["pending", "pending_manager"].includes(
+                    String(item.status || "").trim().toLowerCase()
+                  ) ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={loadingId === item.id}
+                        onClick={() =>
+                          reviewRequest(item.id, "approved")
+                        }
+                        className="rounded-lg bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {loadingId === item.id
+                          ? "Processing..."
+                          : "Approve"}
+                      </button>
 
-                  <button
-                    type="button"
-                    disabled={loadingId === item.id}
-                    onClick={() => {
-                      setError("");
-                      setSelectedRequest(item);
-                    }}
-                    className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    Reject
-                  </button>
+                      <button
+                        type="button"
+                        disabled={loadingId === item.id}
+                        onClick={() => {
+                          setError("");
+                          setSelectedRequest(item);
+                        }}
+                        className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        Reject
+                      </button>
+                    </>
+                  ) : (
+                    <span
+                      className={`rounded-full px-3 py-1 text-xs font-semibold capitalize ${
+                        String(item.status || "").toLowerCase() === "approved"
+                          ? "bg-emerald-50 text-emerald-700"
+                          : "bg-rose-50 text-rose-700"
+                      }`}
+                    >
+                      {item.status}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>

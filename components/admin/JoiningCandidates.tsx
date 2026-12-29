@@ -1,5 +1,6 @@
 "use client";
 
+import { showAppConfirm } from "@/lib/app-dialog";
 import {
   useCallback,
   useEffect,
@@ -1667,8 +1668,12 @@ export default function JoiningCandidates({
       return;
     }
 
-    const confirmed = window.confirm(
-      `Send the generated offer letter to ${recipient}?`
+    const confirmed = await showAppConfirm(
+      `Send the generated offer letter to ${recipient}?`,
+      {
+        title: "Send offer letter",
+        confirmLabel: "Send",
+      }
     );
 
     if (!confirmed) return;

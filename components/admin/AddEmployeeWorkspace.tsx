@@ -1,5 +1,6 @@
 "use client";
 
+import { showAppConfirm } from "@/lib/app-dialog";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import OnboardingLinkAction from "@/components/admin/OnboardingLinkAction";
@@ -2238,8 +2239,12 @@ export default function AddEmployeeWorkspace({
       return;
     }
 
-    const confirmed = window.confirm(
-      "Reopen HR verification? This will unlock onboarding review and allow a fresh onboarding submission. The accepted offer, joining letter, and previous submission history will be preserved."
+    const confirmed = await showAppConfirm(
+      "Reopen HR verification? This will unlock onboarding review and allow a fresh onboarding submission. The accepted offer, joining letter, and previous submission history will be preserved.",
+      {
+        title: "Reopen HR verification",
+        confirmLabel: "Reopen verification",
+      }
     );
 
     if (!confirmed) {

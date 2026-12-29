@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Mail, RefreshCw } from "lucide-react";
+import { showAppAlert, showAppConfirm } from "@/lib/app-dialog";
 
 interface Props {
   candidateId: string;
@@ -19,8 +20,12 @@ export default function ResendOnboardingCorrectionLinkAction({
   async function handleResend() {
     if (loading || verificationCompleted) return;
 
-    const confirmed = window.confirm(
-      "Send a new secure correction link to the candidate's registered personal email? The previous unused onboarding links will be revoked."
+    const confirmed = await showAppConfirm(
+      "Send a new secure correction link to the candidate's registered personal email? The previous unused onboarding links will be revoked.",
+      {
+        title: "Send correction link",
+        confirmLabel: "Send link",
+      }
     );
 
     if (!confirmed) return;
@@ -50,8 +55,9 @@ export default function ResendOnboardingCorrectionLinkAction({
         );
       }
 
-      window.alert(
-        result.message || "Correction link sent successfully."
+      await showAppAlert(
+        result.message || "Correction link sent successfully.",
+        "Correction link sent"
       );
 
       router.refresh();
@@ -61,10 +67,11 @@ export default function ResendOnboardingCorrectionLinkAction({
         error
       );
 
-      window.alert(
+      await showAppAlert(
         error instanceof Error
           ? error.message
-          : "Something went wrong. Please try again."
+          : "Something went wrong. Please try again.",
+        "Unable to send link"
       );
     } finally {
       setLoading(false);

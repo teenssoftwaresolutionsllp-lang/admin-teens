@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { Toaster } from "react-hot-toast"; 
 import { NavigationLoadingProvider } from "@/components/NavigationLoadingProvider";
+import AppDialogHost from "@/components/AppDialogHost";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -33,6 +34,7 @@ export default async function RootLayout(props: {
         className={`${geistSans.variable} ${geistMono.variable} antialiased min-h-screen bg-slate-50`}
       >
         <Toaster position="top-center" />
+        <AppDialogHost />
 
         <NavigationLoadingProvider>{props.children}</NavigationLoadingProvider>
       </body>

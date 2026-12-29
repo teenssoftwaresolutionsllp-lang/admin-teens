@@ -1,7 +1,9 @@
 "use client"
 
+import { showAppAlert } from "@/lib/app-dialog";
 import { useEffect, useMemo, useRef, useState } from "react"
 import { usePathname, useSearchParams } from "next/navigation"
+import { createPortal } from "react-dom"
 import { useAppRouter } from "@/components/NavigationLoadingProvider"
 import { exportToExcel } from "@/lib/excel/exportToExcel";
 import companiesData from "@/data/companies.json"
@@ -452,6 +454,14 @@ export default function EmployeeTable({
   const [isDownloading, setIsDownloading] = useState(false)
   const [currentPage, setCurrentPage] = useState(1);
   const ITEMS_PER_PAGE = 10;
+  const [floatingDirectoryScrollbar, setFloatingDirectoryScrollbar] = useState<{
+    left: number
+    top: number
+    width: number
+    contentWidth: number
+  } | null>(null)
+  const employeeDirectoryScrollRef = useRef<HTMLDivElement>(null)
+  const floatingDirectoryScrollRef = useRef<HTMLDivElement>(null)
 
   const showExitDetails = [
     "terminated",
@@ -1744,6 +1754,92 @@ export default function EmployeeTable({
     currentPage * ITEMS_PER_PAGE
   );
 
+  useEffect(() => {
+    const scrollContainer = employeeDirectoryScrollRef.current
+    const table = scrollContainer?.querySelector("table")
+    if (!scrollContainer || !table) {
+      setFloatingDirectoryScrollbar(null)
+      return
+    }
+
+    const updateScrollbar = () => {
+      const bounds = scrollContainer.getBoundingClientRect()
+      const contentWidth = Math.ceil(scrollContainer.scrollWidth)
+      const visibleTop = Math.max(bounds.top, 0)
+      const visibleBottom = Math.min(bounds.bottom, window.innerHeight)
+      const visibleLeft = Math.max(bounds.left, 0)
+      const visibleRight = Math.min(bounds.right, window.innerWidth)
+
+      if (
+        contentWidth <= scrollContainer.clientWidth + 1 ||
+        visibleBottom - visibleTop < 16 ||
+        visibleRight <= visibleLeft
+      ) {
+        setFloatingDirectoryScrollbar(null)
+        return
+      }
+
+      const nextScrollbar = {
+        left: visibleLeft,
+        top: visibleBottom - 16,
+        width: visibleRight - visibleLeft,
+        contentWidth,
+      }
+
+      setFloatingDirectoryScrollbar((current) => {
+        if (
+          current &&
+          Math.abs(current.left - nextScrollbar.left) < 1 &&
+          Math.abs(current.top - nextScrollbar.top) < 1 &&
+          Math.abs(current.width - nextScrollbar.width) < 1 &&
+          current.contentWidth === nextScrollbar.contentWidth
+        ) {
+          return current
+        }
+        return nextScrollbar
+      })
+    }
+
+    const syncFloatingScroll = () => {
+      const floatingScrollbar = floatingDirectoryScrollRef.current
+      if (
+        floatingScrollbar &&
+        floatingScrollbar.scrollLeft !== scrollContainer.scrollLeft
+      ) {
+        floatingScrollbar.scrollLeft = scrollContainer.scrollLeft
+      }
+      updateScrollbar()
+    }
+
+    scrollContainer.addEventListener("scroll", syncFloatingScroll)
+    window.addEventListener("scroll", updateScrollbar, true)
+    window.addEventListener("resize", updateScrollbar)
+
+    const resizeObserver = new ResizeObserver(updateScrollbar)
+    resizeObserver.observe(scrollContainer)
+    resizeObserver.observe(table)
+    updateScrollbar()
+
+    return () => {
+      scrollContainer.removeEventListener("scroll", syncFloatingScroll)
+      window.removeEventListener("scroll", updateScrollbar, true)
+      window.removeEventListener("resize", updateScrollbar)
+      resizeObserver.disconnect()
+    }
+  }, [filteredEmployees.length, isAllSubmenu, isFilterActive, role, showExitDetails])
+
+  useEffect(() => {
+    const scrollContainer = employeeDirectoryScrollRef.current
+    const floatingScrollbar = floatingDirectoryScrollRef.current
+    if (
+      scrollContainer &&
+      floatingScrollbar &&
+      floatingScrollbar.scrollLeft !== scrollContainer.scrollLeft
+    ) {
+      floatingScrollbar.scrollLeft = scrollContainer.scrollLeft
+    }
+  }, [floatingDirectoryScrollbar])
+
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -1816,7 +1912,10 @@ export default function EmployeeTable({
     );
 
     if (employeesToDownload.length === 0) {
-      alert("Please select at least one employee.");
+      void showAppAlert(
+        "Please select at least one employee.",
+        "No employees selected"
+      );
       return;
     }
 
@@ -1982,7 +2081,10 @@ export default function EmployeeTable({
       });
     } catch (error) {
       console.error("Failed to generate employee Excel:", error);
-      alert("Failed to generate employee Excel.");
+      void showAppAlert(
+        "Failed to generate employee Excel.",
+        "Export failed"
+      );
     } finally {
       setIsDownloading(false);
     }
@@ -2918,7 +3020,10 @@ export default function EmployeeTable({
           </div>
         </div>
 
-        <div className="employee-directory-scroll relative overflow-auto overscroll-contain">
+        <div
+          ref={employeeDirectoryScrollRef}
+          className="employee-directory-scroll relative overflow-auto overscroll-contain"
+        >
           <table className={`w-full ${isAllSubmenu ? "min-w-[3000px]" : "min-w-[980px]"} border-collapse text-left text-xs`}>
             <thead className="sticky top-0 z-30 bg-slate-100 text-[11px] font-bold uppercase tracking-wider text-slate-800 shadow-sm border-b border-slate-300">
               <tr>
@@ -3277,6 +3382,37 @@ export default function EmployeeTable({
           </div>
         </div>
       </section>
+      {floatingDirectoryScrollbar &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={floatingDirectoryScrollRef}
+            aria-label="Scroll employee directory horizontally"
+            tabIndex={0}
+            onScroll={(event) => {
+              const scrollContainer = employeeDirectoryScrollRef.current
+              if (
+                scrollContainer &&
+                scrollContainer.scrollLeft !== event.currentTarget.scrollLeft
+              ) {
+                scrollContainer.scrollLeft = event.currentTarget.scrollLeft
+              }
+            }}
+            className="fixed z-50 h-4 overflow-x-auto overflow-y-hidden border border-slate-400 bg-slate-200 shadow-lg"
+            style={{
+              left: floatingDirectoryScrollbar.left,
+              top: floatingDirectoryScrollbar.top,
+              width: floatingDirectoryScrollbar.width,
+            }}
+          >
+            <div
+              aria-hidden="true"
+              className="h-px"
+              style={{ width: floatingDirectoryScrollbar.contentWidth }}
+            />
+          </div>,
+          document.body
+        )}
     </div>
   )
 }

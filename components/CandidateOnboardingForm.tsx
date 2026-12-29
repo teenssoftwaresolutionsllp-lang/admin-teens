@@ -1,5 +1,6 @@
 "use client";
 
+import { showAppConfirm } from "@/lib/app-dialog";
 import {
   createContext,
   useCallback,
@@ -2643,8 +2644,12 @@ export default function CandidateOnboardingForm({ token }: { token: string }) {
       return;
     }
 
-    const confirmed = window.confirm(
-      "Are you sure you want to submit your onboarding details to HR? You will not be able to edit your submission after submitting."
+    const confirmed = await showAppConfirm(
+      "Are you sure you want to submit your onboarding details to HR? You will not be able to edit your submission after submitting.",
+      {
+        title: "Submit onboarding details",
+        confirmLabel: "Submit",
+      }
     );
 
     if (!confirmed) return;

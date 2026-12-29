@@ -526,8 +526,16 @@ export async function GET(request: Request) {
       );
     }
 
+    const { data: benchTasks } = await admin
+      .from("bench_tasks")
+      .select("id, title, task_type, status")
+      .eq("employee_id", employee.id)
+      .not("status", "in", '("Completed","Cancelled")')
+      .order("created_at", { ascending: false });
+
     return jsonResponse({
       success: true,
+      benchTasks: benchTasks || [],
       timesheet: data
         ? {
             ...data,
@@ -940,8 +948,16 @@ export async function POST(request: Request) {
         notificationResult.warning;
     }
 
+    const { data: benchTasks } = await admin
+      .from("bench_tasks")
+      .select("id, title, task_type, status")
+      .eq("employee_id", employee.id)
+      .not("status", "in", '("Completed","Cancelled")')
+      .order("created_at", { ascending: false });
+
     return jsonResponse({
       success: true,
+      benchTasks: benchTasks || [],
 
       message:
         action === "submit"

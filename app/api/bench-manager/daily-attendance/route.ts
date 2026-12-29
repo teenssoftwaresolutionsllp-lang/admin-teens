@@ -3,6 +3,7 @@ import {
   createClient,
   createAdminClient,
 } from "@/lib/supabase-server";
+import { getBenchEffectiveDates } from "@/lib/bench-manager";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -424,15 +425,35 @@ export async function POST(request: NextRequest) {
     // GET MANAGER TEAM
     // --------------------------------------------------
 
-    const { data: team, error: teamError } = await admin
+    const { data: rawTeam, error: teamError } = await admin
       .from("employees")
       .select(
-        "id, employee_id, first_name, last_name, status, early_release_date"
+        "id, employee_id, first_name, last_name, status, early_release_date, joining_date, created_at"
       )
       .is("reporting_manager_id", null)
       .or("is_reporting_manager.is.null,is_reporting_manager.eq.false")
       .or("is_manager.is.null,is_manager.eq.false")
       .or("is_bench_manager.is.null,is_bench_manager.eq.false");
+
+    const benchStartMap = await getBenchEffectiveDates(
+      admin,
+      (rawTeam || []).map((e) => e.id)
+    );
+
+    const team = (rawTeam || []).filter((emp) => {
+      const benchStart = benchStartMap.get(emp.id);
+      if (benchStart) {
+        return attendanceDate >= benchStart;
+      }
+      const joinedOn =
+        emp.joining_date ||
+        (emp.created_at
+          ? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(
+              new Date(emp.created_at)
+            )
+          : null);
+      return Boolean(joinedOn && attendanceDate >= joinedOn);
+    });
 
     if (teamError) {
       console.error(
@@ -819,6 +840,26 @@ export async function POST(request: NextRequest) {
             : undefined,
         },
         500
+      );
+    }
+
+    // Idempotently restore leave credits for employees marked Present who have
+    // complete clock-in/clock-out logs on this report date.
+    const presentEmployees = Array.isArray(savedReport.employee_details)
+      ? savedReport.employee_details.filter(
+          (d: { employee_id?: string; status?: string }) =>
+            d.employee_id && d.status?.trim().toLowerCase() === "present"
+        )
+      : [];
+
+    if (presentEmployees.length > 0 && savedReport.report_date) {
+      await Promise.all(
+        presentEmployees.map((d: { employee_id: string }) =>
+          admin.rpc("restore_leave_for_verified_attendance", {
+            p_employee_id: d.employee_id,
+            p_attendance_date: savedReport.report_date,
+          })
+        )
       );
     }
 

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import type { ElementType } from "react";
+import { showAppAlert } from "@/lib/app-dialog";
 import {
   ArrowLeft,
   Banknote,
@@ -352,7 +353,7 @@ export default function HrWorkspaceSidebar({
       });
       window.location.replace("/login");
     } catch {
-      alert("Logout failed. Please try again.");
+      void showAppAlert("Logout failed. Please try again.", "Logout failed");
     }
   };
 

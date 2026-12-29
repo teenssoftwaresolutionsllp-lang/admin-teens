@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import {
   Bell,
@@ -36,7 +37,6 @@ export default function ManagerNotificationBell({
     useState<NotificationItem[]>(initialNotifications || []);
 
   const [loading, setLoading] = useState(false);
-  const [updatingId, setUpdatingId] = useState<string | null>(null);
 
   // UNREAD COUNT
   const unreadCount = notifications.filter((item) => {
@@ -81,8 +81,6 @@ export default function ManagerNotificationBell({
   // MARK SINGLE NOTIFICATION AS READ
   async function markAsRead(id: string) {
     try {
-      setUpdatingId(id);
-
       const response = await fetch("/api/notifications", {
         method: "PATCH",
         credentials: "same-origin",
@@ -115,8 +113,6 @@ export default function ManagerNotificationBell({
       );
     } catch (error) {
       console.error("Mark notification read error:", error);
-    } finally {
-      setUpdatingId(null);
     }
   }
 
@@ -166,31 +162,19 @@ export default function ManagerNotificationBell({
   }
 
   // NOTIFICATION CLICK
-  async function handleNotificationClick(
-    item: NotificationItem
-  ) {
-    const isUnread = !(
-      item.is_read === true || item.read === true
-    );
+  function getNotificationHref(item: NotificationItem) {
+    const type = item.type?.toLowerCase() || "";
 
-    if (isUnread) {
-      await markAsRead(item.id);
+    if (type.includes("assignment")) return "/manager/team";
+    if (
+      type.includes("timesheet") ||
+      type.includes("attendance") ||
+      type.includes("wfh")
+    ) {
+      return "/manager/attendance-timesheet";
     }
 
-    setOpen(false);
-
-    const targetId =
-      item.type === "manager_assignment" ||
-      item.type === "manager_unassignment"
-        ? "team-members"
-        : "team-leave-requests";
-
-    document
-      .getElementById(targetId)
-      ?.scrollIntoView({
-        behavior: "smooth",
-        block: "start",
-      });
+    return "/manager/leaves";
   }
 
   // FORMAT DATE
@@ -333,13 +317,14 @@ export default function ManagerNotificationBell({
                   );
 
                   return (
-                    <button
-                      type="button"
+                    <Link
+                      href={getNotificationHref(item)}
                       key={item.id}
-                      onClick={() =>
-                        handleNotificationClick(item)
-                      }
-                      disabled={updatingId === item.id}
+                      aria-label={`Open notification: ${item.title || "Notification"}`}
+                      onClick={() => {
+                        setOpen(false);
+                        if (isUnread) void markAsRead(item.id);
+                      }}
                       className={`flex w-full items-start gap-3 border-b border-slate-100 px-4 py-3 text-left transition hover:bg-slate-50 ${
                         isUnread
                           ? "bg-purple-50/50"
@@ -397,7 +382,7 @@ export default function ManagerNotificationBell({
                         )}
 
                       </div>
-                    </button>
+                    </Link>
                   );
                 })
               )}

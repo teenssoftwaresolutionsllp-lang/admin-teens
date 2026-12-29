@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect,useRef, useState } from "react";
+import { showAppConfirm } from "@/lib/app-dialog";
 import CompanyEventsManager from "@/components/admin/CompanyEventsManager";
 import type { FormEvent } from "react";
 import type { EmergencyHoliday } from "@/lib/types";
@@ -381,8 +382,12 @@ export default function ProjectsManager({
       dates.add(holiday.holiday_date);
     }
 
-    const confirmed = window.confirm(
-      `Import ${draftHolidays.length} holiday entries into ${activeCalendar.name}? Existing calendar entries will not be overwritten.`
+    const confirmed = await showAppConfirm(
+      `Import ${draftHolidays.length} holiday entries into ${activeCalendar.name}? Existing calendar entries will not be overwritten.`,
+      {
+        title: "Import holiday entries",
+        confirmLabel: "Import",
+      }
     );
 
     if (!confirmed) return;
@@ -533,8 +538,13 @@ export default function ProjectsManager({
   };
 
   const handleCancelEmergencyHoliday = async (holidayId: string) => {
-    const confirmed = window.confirm(
-      "Are you sure you want to cancel this emergency holiday? Affected employees will be notified."
+    const confirmed = await showAppConfirm(
+      "Are you sure you want to cancel this emergency holiday? Affected employees will be notified.",
+      {
+        title: "Cancel emergency holiday",
+        confirmLabel: "Cancel holiday",
+        destructive: true,
+      }
     );
 
     if (!confirmed) return;

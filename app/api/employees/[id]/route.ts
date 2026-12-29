@@ -392,23 +392,25 @@ export async function PUT(
           !project.shift_start_time ||
           !project.shift_end_time
         ) {
-          return NextResponse.json(
-            {
-              error:
-                'The project must have a holiday calendar and shift timings configured.',
-            },
-            { status: 400 }
-          );
+          if (updateData.project_id) {
+            return NextResponse.json(
+              {
+                error:
+                  'The project must have a holiday calendar and shift timings configured.',
+              },
+              { status: 400 }
+            );
+          }
+        } else {
+          updateData.retained_project_id = project.id;
+          updateData.retained_calendar_id = project.calendar_id;
+          updateData.retained_shift_start_time = project.shift_start_time;
+          updateData.retained_shift_end_time = project.shift_end_time;
+          updateData.retained_grace_period_minutes =
+            project.grace_period_minutes;
+          updateData.retained_half_day_cutoff_minutes =
+            project.half_day_cutoff_minutes;
         }
-
-        updateData.retained_project_id = project.id;
-        updateData.retained_calendar_id = project.calendar_id;
-        updateData.retained_shift_start_time = project.shift_start_time;
-        updateData.retained_shift_end_time = project.shift_end_time;
-        updateData.retained_grace_period_minutes =
-          project.grace_period_minutes;
-        updateData.retained_half_day_cutoff_minutes =
-          project.half_day_cutoff_minutes;
       }
     }
 

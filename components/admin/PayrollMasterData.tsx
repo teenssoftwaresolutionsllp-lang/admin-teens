@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { showAppConfirm } from "@/lib/app-dialog";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { exportToExcel } from "@/lib/excel/exportToExcel";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -133,6 +134,15 @@ export default function PayrollMasterData() {
 
   const [rows, setRows] = useState<MasterPayrollRow[]>([]);
   const [totals, setTotals] = useState<MasterRegisterTotals | null>(null);
+  const [statutoryPreviewOnly, setStatutoryPreviewOnly] = useState(false);
+  const [statutoryPreviewNotice, setStatutoryPreviewNotice] = useState("");
+  const payrollTableScrollRef = useRef<HTMLDivElement>(null);
+  const floatingPayrollScrollRef = useRef<HTMLDivElement>(null);
+  const [floatingScrollbar, setFloatingScrollbar] = useState<{
+    left: number;
+    width: number;
+    contentWidth: number;
+  } | null>(null);
   const [hasSavedRun, setHasSavedRun] = useState(false);
   const [loading, setLoading] = useState(false);
   const [runningAll, setRunningAll] = useState(false);
@@ -191,6 +201,12 @@ export default function PayrollMasterData() {
       setRows(data.rows || []);
       setTotals(data.totals || null);
       setHasSavedRun(Boolean(data.hasSavedRun));
+      setStatutoryPreviewOnly(data.statutoryPreviewOnly === true);
+      setStatutoryPreviewNotice(
+        typeof data.statutoryPreviewNotice === "string"
+          ? data.statutoryPreviewNotice
+          : ""
+      );
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "An unexpected error occurred";
       console.error("Master register load error:", err);
@@ -315,15 +331,106 @@ export default function PayrollMasterData() {
     return result;
   }, [rows, search, selectedDepartment]);
 
+  useEffect(() => {
+    const scrollContainer = payrollTableScrollRef.current;
+    const table = scrollContainer?.querySelector("table");
+    if (activeTab !== "register" || !scrollContainer || !table) {
+      setFloatingScrollbar(null);
+      return;
+    }
+
+    const updateScrollbar = () => {
+      const bounds = scrollContainer.getBoundingClientRect();
+      const isOnScreen =
+        bounds.top < window.innerHeight &&
+        bounds.bottom > 0 &&
+        bounds.bottom > window.innerHeight;
+      const contentWidth = Math.ceil(scrollContainer.scrollWidth);
+
+      if (
+        !isOnScreen ||
+        contentWidth <= scrollContainer.clientWidth + 1
+      ) {
+        setFloatingScrollbar(null);
+        return;
+      }
+
+      setFloatingScrollbar((current) => {
+        if (
+          current &&
+          Math.abs(current.left - bounds.left) < 1 &&
+          Math.abs(current.width - bounds.width) < 1 &&
+          current.contentWidth === contentWidth
+        ) {
+          return current;
+        }
+        return {
+          left: bounds.left,
+          width: bounds.width,
+          contentWidth,
+        };
+      });
+    };
+
+    const syncFloatingScroll = () => {
+      const floatingScrollbar = floatingPayrollScrollRef.current;
+      if (
+        floatingScrollbar &&
+        floatingScrollbar.scrollLeft !== scrollContainer.scrollLeft
+      ) {
+        floatingScrollbar.scrollLeft = scrollContainer.scrollLeft;
+      }
+    };
+
+    scrollContainer.addEventListener("scroll", syncFloatingScroll);
+    window.addEventListener("scroll", updateScrollbar, true);
+    window.addEventListener("resize", updateScrollbar);
+
+    const resizeObserver = new ResizeObserver(updateScrollbar);
+    resizeObserver.observe(scrollContainer);
+    resizeObserver.observe(table);
+    updateScrollbar();
+
+    return () => {
+      scrollContainer.removeEventListener("scroll", syncFloatingScroll);
+      window.removeEventListener("scroll", updateScrollbar, true);
+      window.removeEventListener("resize", updateScrollbar);
+      resizeObserver.disconnect();
+    };
+  }, [activeTab, filteredRows.length]);
+
+  useEffect(() => {
+    const scrollContainer = payrollTableScrollRef.current;
+    const floatingScrollbar = floatingPayrollScrollRef.current;
+    if (
+      scrollContainer &&
+      floatingScrollbar &&
+      floatingScrollbar.scrollLeft !== scrollContainer.scrollLeft
+    ) {
+      floatingScrollbar.scrollLeft = scrollContainer.scrollLeft;
+    }
+  }, [floatingScrollbar]);
+
   // Run all payroll in 1-click
   const handleRunAllPayroll = async () => {
+    if (statutoryPreviewOnly) {
+      setError(
+        "Payslip finalization is blocked until HR verifies and approves the statutory rules."
+      );
+      return;
+    }
+
     if (isCurrentOrFuture) {
       setError("Payroll can only be run for completed past months.");
       return;
     }
 
-    const confirmed = window.confirm(
-      `Are you sure you want to run payroll for all ${rows.length} active employee(s) for ${MONTHS[selectedMonth - 1]} ${selectedYear}?\n\nThis will calculate exact earnings, LOP deductions, statutory EPF/ESI contributions, and deliver individual payslips to each employee's self-service portal.`
+    const confirmed = await showAppConfirm(
+      `Are you sure you want to generate payslips for all ${rows.length} active employee(s) for ${MONTHS[selectedMonth - 1]} ${selectedYear}?\n\nThis will calculate exact earnings, LOP deductions, statutory EPF/ESI contributions, and deliver individual payslips to each employee's self-service portal.`,
+      {
+        title: "Generate payslips",
+        confirmLabel: "Generate",
+      }
     );
     if (!confirmed) return;
 
@@ -344,7 +451,7 @@ export default function PayrollMasterData() {
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.error || "Failed to run all payroll.");
+        throw new Error(data.error || "Failed to generate payslips.");
       }
 
       setSuccessMessage(
@@ -360,8 +467,8 @@ export default function PayrollMasterData() {
       setHasSavedRun(true);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "An unexpected error occurred";
-      console.error("Run all payroll error:", err);
-      setError(message || "Failed to run payroll for all employees.");
+      console.error("Generate payslips error:", err);
+      setError(message || "Failed to generate payslips for all employees.");
     } finally {
       setRunningAll(false);
     }
@@ -382,9 +489,17 @@ export default function PayrollMasterData() {
         ...(column.currency ? { numFmt: '"₹"#,##0.00' } : {}),
       }));
 
-      const totalNetPayout = rows.reduce(
-        (sum, row) => sum + Number(row.net_payout || 0),
-        0
+      const currencyTotals = REGISTER_COLUMNS.reduce<Record<string, number>>(
+        (sums, column) => {
+          if (!column.currency) return sums;
+
+          sums[column.key] = rows.reduce((sum, row) => {
+            const amount = Number(row[column.key]);
+            return sum + (Number.isFinite(amount) ? amount : 0);
+          }, 0);
+          return sums;
+        },
+        {}
       );
 
       await exportToExcel({
@@ -395,10 +510,8 @@ export default function PayrollMasterData() {
         columns,
         rows: rows.map((row) => ({ ...row })),
         totalRow: {
-          label: "TOTAL AMOUNT TO BE PAID",
-          sums: {
-            net_payout: totalNetPayout,
-          },
+          label: "TOTAL CTC / PAYROLL",
+          sums: currencyTotals,
         },
       });
     } catch (error) {
@@ -875,23 +988,30 @@ export default function PayrollMasterData() {
               <button
                 type="button"
                 onClick={handleRunAllPayroll}
-                disabled={runningAll || loading || isCurrentOrFuture}
+                disabled={
+                  runningAll ||
+                  loading ||
+                  isCurrentOrFuture ||
+                  statutoryPreviewOnly
+                }
                 title={
-                  isCurrentOrFuture
-                    ? "Payroll can only be generated after the payroll month is completed."
-                    : "Run payroll for all active employees"
+                  statutoryPreviewOnly
+                    ? "Finalization is disabled until statutory rules are verified and approved."
+                    : isCurrentOrFuture
+                      ? "Payroll can only be generated after the payroll month is completed."
+                      : "Generate payslips for all active employees"
                 }
                 className="inline-flex items-center gap-2 rounded bg-indigo-700 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-indigo-800 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {runningAll ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    Running All Payroll...
+                    Generating Payslips...
                   </>
                 ) : (
                   <>
                     <Play className="h-4 w-4 fill-white" />
-                    Run All Payroll
+                    Generate Payslip
                   </>
                 )}
               </button>
@@ -906,26 +1026,26 @@ export default function PayrollMasterData() {
                 Export to Excel 
               </button>
 
-              {/* Import Bank Button */}
+              {/* Bank payment download */}
               <button
                 type="button"
                 onClick={handleImportBank}
-                disabled={loading || rows.length === 0}
+                disabled={loading || rows.length === 0 || statutoryPreviewOnly}
                 className="inline-flex items-center gap-2 rounded bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Download className="h-4 w-4" />
-                Import Bank
+                Download Bank
               </button>
 
-              {/* Import PF Button */}
+              {/* PF contribution download */}
               <button
                 type="button"
                 onClick={handleImportPF}
-                disabled={loading || rows.length === 0}
+                disabled={loading || rows.length === 0 || statutoryPreviewOnly}
                 className="inline-flex items-center gap-2 rounded bg-orange-600 px-3 py-2 text-xs font-semibold text-white hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Download className="h-4 w-4" />
-                Import PF
+                Download PF
               </button>
 
 
@@ -933,7 +1053,7 @@ export default function PayrollMasterData() {
               <button
                 type="button"
                 onClick={handleExportTDS}
-                disabled={loading || rows.length === 0}
+                disabled={loading || rows.length === 0 || statutoryPreviewOnly}
                 className="inline-flex items-center gap-2 rounded bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Download className="h-4 w-4" />
@@ -944,7 +1064,7 @@ export default function PayrollMasterData() {
               <button
                 type="button"
                 onClick={handleExportPT}
-                disabled={loading || rows.length === 0}
+                disabled={loading || rows.length === 0 || statutoryPreviewOnly}
                 className="inline-flex items-center gap-2 rounded bg-purple-700 px-3 py-2 text-xs font-semibold text-white hover:bg-purple-800 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Download className="h-4 w-4" />
@@ -1052,6 +1172,16 @@ export default function PayrollMasterData() {
             </div>
           )}
 
+          {statutoryPreviewOnly && statutoryPreviewNotice && (
+            <div
+              role="status"
+              className="flex items-start gap-2 border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+              <p className="font-semibold">{statutoryPreviewNotice}</p>
+            </div>
+          )}
+
           {/* Run Status Banner */}
           <div
             className={`flex flex-col items-start justify-between gap-3 border p-3 text-xs sm:flex-row sm:items-center ${
@@ -1069,7 +1199,9 @@ export default function PayrollMasterData() {
               <span>
                 {hasSavedRun
                   ? `Saved Payroll Records Loaded for ${MONTHS[selectedMonth - 1]} ${selectedYear}.`
-                  : `Live Preview for ${MONTHS[selectedMonth - 1]} ${selectedYear} (Not yet finalized). Click "Run All Payroll" to finalize and save.`}
+                  : statutoryPreviewOnly
+                    ? `Live Preview for ${MONTHS[selectedMonth - 1]} ${selectedYear} (Not yet finalized). Finalization is disabled until HR verifies and approves the statutory rules.`
+                    : `Live Preview for ${MONTHS[selectedMonth - 1]} ${selectedYear} (Not yet finalized). Click "Generate Payslip" to finalize and save.`}
               </span>
             </div>
 
@@ -1139,7 +1271,19 @@ export default function PayrollMasterData() {
 
           {/* Master Register 34-Column Spreadsheet Table */}
           <div className="rounded-lg border border-slate-300 bg-white shadow-sm overflow-hidden">
-            <div className="overflow-x-auto max-h-[650px] relative">
+            <div
+              ref={payrollTableScrollRef}
+              onScroll={(event) => {
+                const floatingScrollbar = floatingPayrollScrollRef.current;
+                if (
+                  floatingScrollbar &&
+                  floatingScrollbar.scrollLeft !== event.currentTarget.scrollLeft
+                ) {
+                  floatingScrollbar.scrollLeft = event.currentTarget.scrollLeft;
+                }
+              }}
+              className="overflow-x-auto max-h-[650px] relative"
+            >
               <table className="w-full border-collapse text-left text-xs">
                 <thead className="sticky top-0 z-30 bg-slate-100 text-[11px] font-bold uppercase tracking-wider text-slate-800 shadow-sm border-b border-slate-300">
                   <tr>
@@ -1282,7 +1426,7 @@ export default function PayrollMasterData() {
                               type="button"
                               onClick={() => setPayslipModalRow(row)}
                               title="View & Print Official Payslip"
-                              className="rounded border border-indigo-200 bg-indigo-50 p-1 text-indigo-700 hover:bg-indigo-100"
+                              className="cursor-pointer rounded border border-indigo-200 bg-indigo-50 p-1 text-indigo-700 hover:bg-indigo-100"
                             >
                               <Eye className="h-3.5 w-3.5" />
                             </button>
@@ -1402,6 +1546,38 @@ export default function PayrollMasterData() {
           </div>
         </div>
       )}
+
+      {floatingScrollbar &&
+        !payslipModalRow &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={floatingPayrollScrollRef}
+            aria-label="Scroll payroll register horizontally"
+            tabIndex={0}
+            onScroll={(event) => {
+              const scrollContainer = payrollTableScrollRef.current;
+              if (
+                scrollContainer &&
+                scrollContainer.scrollLeft !== event.currentTarget.scrollLeft
+              ) {
+                scrollContainer.scrollLeft = event.currentTarget.scrollLeft;
+              }
+            }}
+            className="fixed bottom-0 z-50 h-5 overflow-x-auto overflow-y-hidden border border-slate-400 bg-slate-200 shadow-lg"
+            style={{
+              left: floatingScrollbar.left,
+              width: floatingScrollbar.width,
+            }}
+          >
+            <div
+              aria-hidden="true"
+              className="h-px"
+              style={{ width: floatingScrollbar.contentWidth }}
+            />
+          </div>,
+          document.body
+        )}
 
       {/* ====================================================
           TAB 2: SALARY COMPONENTS (Core /api/payroll/components)

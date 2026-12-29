@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { showAppConfirm, showAppPrompt } from "@/lib/app-dialog";
 
 
 type RevertRequest = {
@@ -267,20 +268,27 @@ export default function ResignationForm({ employeeId }: Props) {
   const handleRevertResignation = async (request: ResignationRequest) => {
     const isPending = request.status === "pending";
 
-    const confirmed = window.confirm(
+    const confirmed = await showAppConfirm(
       isPending
         ? "Withdraw this pending resignation? It will be withdrawn immediately."
-        : "Send a request to HR to reverse this approved resignation?"
+        : "Send a request to HR to reverse this approved resignation?",
+      {
+        title: isPending ? "Withdraw resignation" : "Request resignation reversal",
+        confirmLabel: isPending ? "Withdraw" : "Send request",
+        destructive: isPending,
+      }
     );
 
     if (!confirmed) return;
 
     const reasonText = isPending
       ? null
-      : window.prompt(
-          "Reason for requesting reversal (optional):",
-          revertReason
-        );
+      : await showAppPrompt("Reason for requesting reversal (optional):", {
+          title: "Resignation reversal reason",
+          defaultValue: revertReason,
+          placeholder: "Optional reason",
+          confirmLabel: "Continue",
+        });
 
     if (!isPending && reasonText === null) return;
 

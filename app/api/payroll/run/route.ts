@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase-server';
 import { getPendingFinalAttendanceForPayroll } from '@/lib/payroll/attendance-readiness';
 import { requireHrPermission } from '@/lib/hr-permissions';
+import { isStatutoryPreviewOnly } from '@/lib/payroll/statutory-preview';
 import {
   calculateMasterPayrollRow,
   calculateEmployeeLopDays,
@@ -39,6 +40,16 @@ export async function POST(request: Request) {
       return NextResponse.json(
         { error: guard.error },
         { status: guard.status }
+      );
+    }
+
+    if (isStatutoryPreviewOnly()) {
+      return NextResponse.json(
+        {
+          error:
+            "Payslip finalization is blocked while PF, PT, and TDS rules are in provisional preview mode. Verify and approve the statutory rules first.",
+        },
+        { status: 409 }
       );
     }
 

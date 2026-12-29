@@ -12,6 +12,10 @@
  */
 
 import { getProfessionalTaxAmount } from "../professional-tax";
+import {
+  calculateStatutoryPreview,
+  type StatutoryPreviewInput,
+} from "./statutory-preview";
 
 export interface MasterPayrollEmployee {
   id: string;
@@ -34,6 +38,8 @@ export interface MasterPayrollEmployee {
   esi_healthcare_eligible?: boolean | null;
   pt_eligible?: boolean | null;
   tds_eligible?: boolean | null;
+  state?: string | null;
+  work_location?: string | null;
   exit_date?: string | null;
   project_id?: string | null;
 
@@ -315,7 +321,11 @@ export function calculateMasterPayrollRow(
   existingPayslip?: Record<string, unknown> | null,
   pendingStatutory?: { pf: number; esi: number },
   employeeDaysInPeriod?: number,
-  pendingDays: number = 0
+  pendingDays: number = 0,
+  statutoryPreviewOptions?: Pick<
+    StatutoryPreviewInput,
+    "payrollMonth" | "payrollYear" | "tdsAlreadyDeducted"
+  >
 ): MasterPayrollRow {
   const ctc = getMonthlyCtc(emp.salary);
 
@@ -325,8 +335,8 @@ export function calculateMasterPayrollRow(
 
   const joiningDate = normalizeDate(emp.joining_date) || "—";
 
-  const pfEligible = emp.pf_eligible !== false;
-  const ptEligible = emp.pt_eligible !== false;
+  const pfEligible = statutoryPreviewOptions ? true : emp.pf_eligible !== false;
+  const ptEligible = statutoryPreviewOptions ? true : emp.pt_eligible !== false;
   const esiEligible =
     Boolean(emp.esi_healthcare_eligible) && ctc <= 21000;
 
@@ -372,9 +382,21 @@ export function calculateMasterPayrollRow(
   const medicalAllowance = 1250;
   const leaveTravelAllowance = 0;
 
-  const employerPf = pfEligible
-    ? round2(Math.min(basic * 0.12, 3000))
-    : 0;
+  const statutoryPreview = statutoryPreviewOptions
+    ? calculateStatutoryPreview({
+        ...statutoryPreviewOptions,
+        monthlyCtc: ctc,
+        basic,
+        state: emp.state,
+        workLocation: emp.work_location,
+      })
+    : null;
+
+  const employerPf = statutoryPreview
+    ? statutoryPreview.employerPf
+    : pfEligible
+      ? round2(Math.min(basic * 0.12, 3000))
+      : 0;
 
   const specialAllowance = Math.max(
     0,
@@ -418,23 +440,31 @@ export function calculateMasterPayrollRow(
       : Number(existingPayslip?.advance || 0)
   );
 
-  const tds = round2(
+  const savedTds =
     adjustments?.tds !== undefined
       ? Number(adjustments.tds)
-      : Number(existingPayslip?.tds || 0)
+      : Number(existingPayslip?.tds || 0);
+  const tds = round2(
+    statutoryPreview && savedTds <= 0
+      ? statutoryPreview.tds
+      : savedTds
   );
 
   const pt =
     adjustments?.ptOverride !== undefined
       ? Number(adjustments.ptOverride)
-      : ptEligible && grossSalary > 0
-        ? getProfessionalTaxAmount(ctc)
-        : 0;
+      : statutoryPreview
+        ? statutoryPreview.professionalTax
+        : ptEligible && grossSalary > 0
+          ? getProfessionalTaxAmount(ctc)
+          : 0;
 
   const epf =
     adjustments?.epfOverride !== undefined
       ? Number(adjustments.epfOverride)
-      : calculateStandardEpf(ctc, basic, pfEligible);
+      : statutoryPreview
+        ? statutoryPreview.employeePf
+        : calculateStandardEpf(ctc, basic, pfEligible);
 
   const esicEmp = esiEligible
     ? round2(grossSalary * 0.0075)
@@ -476,20 +506,29 @@ export function calculateMasterPayrollRow(
             otherDeduction
         );
 
+  const totalEarnings = round2(grossSalary + incentive + arrears);
+  const calculatedNetPayout = round2(totalEarnings - totalDeductions);
+  const deductionsExceedEarnings =
+    payDays > 0 &&
+    calculatedNetPayout < 0;
   const netPayout =
     payDays === 0
       ? 0
-      : round2(
-          grossSalary +
-            incentive +
-            arrears -
-            totalDeductions
-        );
+      : Math.max(0, calculatedNetPayout);
 
   let remarks: string =
     adjustments?.remarks !== undefined
       ? String(adjustments.remarks)
       : String(existingPayslip?.remarks || "");
+
+  if (deductionsExceedEarnings) {
+    const excessDeductions = round2(totalDeductions - totalEarnings);
+    const deductionWarning =
+      `Deductions exceed current earnings by ₹${excessDeductions}; net payout is shown as ₹0. HR review required.`;
+    remarks = remarks
+      ? `${remarks} · ${deductionWarning}`
+      : deductionWarning;
+  }
 
   if (payDays === 0 && workingDays > 0 && pendingDaysCount === 0) {
     const absenceNote =
@@ -532,7 +571,7 @@ export function calculateMasterPayrollRow(
     ctc,
     designation: emp.designation || "—",
     department: emp.department || emp.department_name || "General",
-    pf_eligible: emp.pf_eligible !== false,
+    pf_eligible: pfEligible,
 
     bank_account_number: emp.bank_account_number || "—",
     ifsc_code: emp.ifsc_code || "—",

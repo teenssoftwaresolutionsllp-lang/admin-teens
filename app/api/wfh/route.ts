@@ -518,7 +518,6 @@ export async function POST(request: Request) {
         "WFH Reporting Manager detection failed:",
         rmAssignmentError
       );
-
       return NextResponse.json(
         { error: "Unable to verify your reporting manager assignment." },
         { status: 500 }
@@ -537,6 +536,8 @@ export async function POST(request: Request) {
     // =====================================
 
     let approvalManager: ApprovalManager;
+    let isBenchManagerFallback = false;
+    let notificationRecipientUserIds: string[] | null = null;
 
     if (isReportingManager) {
       // Reporting Manager -> Project Manager.
@@ -553,7 +554,7 @@ export async function POST(request: Request) {
       }
 
       approvalManager = result.manager;
-    } else {
+    } else if (employee.reporting_manager_id) {
       // Normal Employee -> Reporting Manager.
       const result = await getReportingManager(
         admin,
@@ -568,6 +569,47 @@ export async function POST(request: Request) {
       }
 
       approvalManager = result.manager;
+    } else {
+      const { data: benchManagers, error: benchManagerError } = await admin
+        .from("employees")
+        .select("id, user_id, first_name, last_name")
+        .eq("is_bench_manager", true);
+
+      if (benchManagerError) {
+        console.error("WFH bench manager lookup failed:", benchManagerError);
+        return NextResponse.json(
+          { error: "Unable to find a bench manager for your request." },
+          { status: 500 }
+        );
+      }
+
+      const availableBenchManagers = (benchManagers ?? []).filter(
+        (manager) => manager.user_id !== null
+      );
+
+      if (availableBenchManagers.length === 0) {
+        return NextResponse.json(
+          {
+            error:
+              "No reporting manager or bench manager is assigned to your account. Please contact HR.",
+          },
+          { status: 400 }
+        );
+      }
+
+      const benchManager = availableBenchManagers[0];
+      approvalManager = {
+        id: benchManager.id,
+        user_id: benchManager.user_id,
+        first_name: benchManager.first_name,
+        last_name: benchManager.last_name,
+      };
+      notificationRecipientUserIds = Array.from(
+        new Set(
+          availableBenchManagers.map((manager) => manager.user_id)
+        )
+      );
+      isBenchManagerFallback = true;
     }
 
     // =====================================
@@ -638,16 +680,20 @@ export async function POST(request: Request) {
     // 11. SEND NOTIFICATION
     // =====================================
 
+    const notificationRecipients =
+      notificationRecipientUserIds ?? [approvalManager.user_id];
     const { error: notificationError } = await admin
       .from("notifications")
-      .insert({
-        recipient_user_id: approvalManager.user_id,
-        employee_id: employee.id,
-        title: notificationTitle,
-        message: notificationMessage,
-        type: notificationType,
-        is_read: false,
-      });
+      .insert(
+        notificationRecipients.map((recipientUserId) => ({
+          recipient_user_id: recipientUserId,
+          employee_id: employee.id,
+          title: notificationTitle,
+          message: notificationMessage,
+          type: notificationType,
+          is_read: false,
+        }))
+      );
 
     if (notificationError) {
       console.error("WFH notification failed:", {
@@ -662,20 +708,22 @@ export async function POST(request: Request) {
     // 12. RETURN SUCCESS
     // =====================================
 
+    const approvalManagerType = isReportingManager
+      ? "Project Manager"
+      : isBenchManagerFallback
+        ? "Bench Manager"
+        : "Reporting Manager";
+
     return NextResponse.json(
       {
         success: true,
-        message: isReportingManager
-          ? "WFH request submitted successfully and sent to your Project Manager."
-          : "WFH request submitted successfully and sent to your reporting manager.",
+        message: `WFH request submitted successfully and sent to your ${approvalManagerType}.`,
         request: wfhRequest,
         approvalManager: {
           id: approvalManager.id,
           name:
             `${approvalManager.first_name ?? ""} ${approvalManager.last_name ?? ""}`.trim(),
-          type: isReportingManager
-            ? "Project Manager"
-            : "Reporting Manager",
+          type: approvalManagerType,
         },
         notificationSent: !notificationError,
       },
