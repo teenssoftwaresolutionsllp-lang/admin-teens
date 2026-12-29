@@ -741,12 +741,19 @@ export async function POST(request: Request) {
     let reportingManagerId = employeeManagerData?.reporting_manager_id;
 
     if (!reportingManagerId) {
-      const { data: benchMgr } = await admin
+      const { data: benchMgr, error: benchManagerError } = await admin
         .from("employees")
         .select("id")
         .eq("is_bench_manager", true)
+        .not("user_id", "is", null)
         .limit(1)
         .maybeSingle();
+
+      if (benchManagerError) {
+        throw new Error(
+          `Could not find bench manager: ${benchManagerError.message}`
+        );
+      }
 
       reportingManagerId = benchMgr?.id ?? null;
     }
@@ -764,7 +771,7 @@ export async function POST(request: Request) {
     const { data: manager, error: managerError } =
       await admin
         .from("employees")
-        .select("id, user_id, first_name, last_name")
+        .select("id, user_id, first_name, last_name, is_bench_manager")
         .eq("id", reportingManagerId)
         .maybeSingle();
 
@@ -854,78 +861,87 @@ export async function POST(request: Request) {
         code === "ML" || code === "PL" ? "days" : undefined,
     });
 
-    // NOTIFY REPORTING MANAGER ONLY
+    let notificationSent = false;
+    let notificationWarning: string | undefined;
+
+    // NOTIFY THE ASSIGNED MANAGER OR BENCH MANAGERS.
     try {
       const notificationMessage =
         `${employee.first_name || ""} ${employee.last_name || ""}`.trim() +
         ` has submitted a ${leaveType.name} leave request from ${startDate} to ${endDate}.`;
 
+      let recipientUserIds = [manager.user_id];
+
       if (!employeeManagerData?.reporting_manager_id) {
-        const { data: benchMgrs } = await admin
+        const { data: benchMgrs, error: benchManagersError } = await admin
           .from("employees")
           .select("user_id")
-          .eq("is_bench_manager", true);
+          .eq("is_bench_manager", true)
+          .not("user_id", "is", null);
 
-        const targetUserIds = Array.from(
+        if (benchManagersError) {
+          throw new Error(benchManagersError.message);
+        }
+
+        recipientUserIds = Array.from(
           new Set(
             (benchMgrs || [])
               .map((m) => m.user_id)
               .filter((uid): uid is string => Boolean(uid))
           )
         );
-
-        if (targetUserIds.length > 0) {
-          const { error: notificationInsertError } = await admin
-            .from("notifications")
-            .insert(
-              targetUserIds.map((uid) => ({
-                recipient_user_id: uid,
-                title: "New Leave Request",
-                message: notificationMessage,
-                type: "manager_leave",
-                is_read: false,
-              }))
-            );
-
-          if (notificationInsertError) {
-            throw new Error(notificationInsertError.message);
-          }
-        }
-      } else {
-        const { error: notificationInsertError } =
-          await admin
-            .from("notifications")
-            .insert({
-              recipient_user_id: manager.user_id,
-              title: "New Leave Request",
-              message: notificationMessage,
-              type: "manager_leave",
-              is_read: false,
-            });
-
-        if (notificationInsertError) {
-          throw new Error(notificationInsertError.message);
-        }
       }
 
-      console.log(
-        "Reporting Manager leave notification created:",
-        manager.user_id
-      );
+      if (recipientUserIds.length === 0) {
+        throw new Error("No linked bench manager accounts were found.");
+      }
+
+      const notificationType =
+        !employeeManagerData?.reporting_manager_id ||
+        manager.is_bench_manager === true
+          ? "bench_manager_leave"
+          : "manager_leave";
+
+      const { error: notificationInsertError } = await admin
+        .from("notifications")
+        .insert(
+          recipientUserIds.map((recipientUserId) => ({
+            recipient_user_id: recipientUserId,
+            employee_id: employee.id,
+            title: "New Leave Request",
+            message: notificationMessage,
+            type: notificationType,
+            is_read: false,
+          }))
+        );
+
+      if (notificationInsertError) {
+        throw new Error(notificationInsertError.message);
+      }
+
+      notificationSent = true;
     } catch (notificationError) {
+      notificationWarning =
+        "The leave request was created, but its manager notification could not be sent.";
       console.error(
-        "Reporting Manager notification creation failed:",
+        "Leave manager notification creation failed:",
         notificationError
       );
     }
+
+    const approvalManagerType =
+      !employeeManagerData?.reporting_manager_id ||
+      manager.is_bench_manager === true
+        ? "Bench Manager"
+        : "Reporting Manager";
 
     // SUCCESS RESPONSE
     return NextResponse.json(
       {
         success: true,
-        message: employeeManagerData?.reporting_manager_id
-          ? "Leave application successfully submitted to Reporting Manager for approval."
-          : "Leave application successfully submitted to Bench Manager for approval.",
+        message: `Leave application successfully submitted to ${approvalManagerType} for approval.`,
+        notificationSent,
+        ...(notificationWarning ? { notificationWarning } : {}),
         leaveRequest: {
           ...leaveReq,
           ...(supportingFile && uploadedPath

@@ -43,7 +43,9 @@ export default async function BenchWorkspacePage() {
   const { data: benchEmployees } = await admin
     .from("employees")
     .select("id, employee_id, first_name, last_name, designation, status")
-    .is("reporting_manager_id", null)
+    .or(
+      `reporting_manager_id.is.null,reporting_manager_id.eq.${benchManager.id}`
+    )
     .or("is_reporting_manager.is.null,is_reporting_manager.eq.false")
     .or("is_manager.is.null,is_manager.eq.false")
     .or("is_bench_manager.is.null,is_bench_manager.eq.false")

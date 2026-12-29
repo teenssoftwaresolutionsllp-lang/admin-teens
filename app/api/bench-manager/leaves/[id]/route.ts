@@ -243,10 +243,6 @@ export async function PATCH(
           "id, user_id, first_name, last_name, reporting_manager_id, is_reporting_manager, is_manager, is_bench_manager"
         )
         .eq("id", leaveRequest.employee_id)
-        .is("reporting_manager_id", null)
-        .or("is_reporting_manager.is.null,is_reporting_manager.eq.false")
-        .or("is_manager.is.null,is_manager.eq.false")
-        .or("is_bench_manager.is.null,is_bench_manager.eq.false")
         .maybeSingle();
 
     if (employeeError) {
@@ -255,7 +251,14 @@ export async function PATCH(
       );
     }
 
-    if (!employee) {
+    if (
+      !employee ||
+      (employee.reporting_manager_id !== null &&
+        employee.reporting_manager_id !== manager.id) ||
+      employee.is_reporting_manager === true ||
+      employee.is_manager === true ||
+      employee.is_bench_manager === true
+    ) {
       return NextResponse.json(
         {
           success: false,
@@ -269,17 +272,6 @@ export async function PATCH(
     // =========================================
     // 8. VERIFY REPORTING MANAGER
     // =========================================
-
-    // if (employee.project_id !== null) {
-    //   return NextResponse.json(
-    //     {
-    //       success: false,
-    //       error:
-    //         "You can only review leave requests from employees on the bench.",
-    //     },
-    //     { status: 403 }
-    //   );
-    // }
 
     // =========================================
     // 9. CHECK CURRENT LEAVE STATUS

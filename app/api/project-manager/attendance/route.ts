@@ -17,6 +17,7 @@ type EmployeeRecord = {
   last_name: string | null;
   status: string | null;
   is_reporting_manager: boolean | null;
+  is_bench_manager: boolean | null;
   exit_date: string | null;
   planned_last_working_date: string | null;
 };
@@ -270,34 +271,74 @@ export async function GET(request: Request) {
       ),
     ];
 
-    // 3. Get Reporting Manager employee records.
-    let managers: EmployeeRecord[] = [];
+    // 3. Fetch active Reporting Managers.
+    let reportingManagers: EmployeeRecord[] = [];
 
     if (managerIds.length > 0) {
       const { data, error } = await admin
         .from("employees")
         .select(
-          "id, employee_id, first_name, last_name, status, is_reporting_manager, exit_date, planned_last_working_date"
+          "id, employee_id, first_name, last_name, status, is_reporting_manager, is_bench_manager, exit_date, planned_last_working_date"
         )
         .in("id", managerIds)
         .eq("is_reporting_manager", true);
 
       if (error) throw error;
 
-      managers = ((data || []) as EmployeeRecord[]).filter((manager) =>
-        isActiveOnDate(manager, date)
+      reportingManagers = ((data || []) as EmployeeRecord[]).filter(
+        (employee) => isActiveOnDate(employee, date)
       );
     }
 
-    const activeManagerIds = new Set(managers.map((item) => item.id));
+    // 4. Fetch active Bench Managers.
+    // Bench Managers are employees too, so include their own attendance.
+    // They do not need a project assignment to appear here.
+    const { data: benchManagerData, error: benchManagerError } = await admin
+      .from("employees")
+      .select(
+        "id, employee_id, first_name, last_name, status, is_reporting_manager, is_bench_manager, exit_date, planned_last_working_date"
+      )
+      .eq("is_bench_manager", true);
+
+    if (benchManagerError) throw benchManagerError;
+
+    const benchManagers = ((benchManagerData || []) as EmployeeRecord[]).filter(
+      (employee) => isActiveOnDate(employee, date)
+    );
+
+    // 5. Combine both employee groups without duplicate employee IDs.
+    const employeeMap = new Map<string, EmployeeRecord>();
+
+    for (const employee of reportingManagers) {
+      employeeMap.set(employee.id, employee);
+    }
+
+    for (const employee of benchManagers) {
+      const existing = employeeMap.get(employee.id);
+
+      employeeMap.set(employee.id, {
+        ...(existing || employee),
+        ...employee,
+        is_reporting_manager:
+          existing?.is_reporting_manager || employee.is_reporting_manager,
+        is_bench_manager:
+          existing?.is_bench_manager || employee.is_bench_manager,
+      });
+    }
+
+    const attendanceEmployees = [...employeeMap.values()];
+    const employeeIds = attendanceEmployees.map((item) => item.id);
+
+    // 6. Map projects to Reporting Managers.
+    const projectByManager = new Map<string, ProjectRecord[]>();
+
+    const activeManagerIds = new Set(
+      reportingManagers.map((item) => item.id)
+    );
 
     const visibleAssignments = filteredAssignments.filter((item) =>
       activeManagerIds.has(item.reporting_manager_employee_id)
     );
-
-    const employeeIds = [...activeManagerIds];
-
-    const projectByManager = new Map<string, ProjectRecord[]>();
 
     for (const assignment of visibleAssignments) {
       const project = projects.find(
@@ -306,9 +347,8 @@ export async function GET(request: Request) {
 
       if (!project) continue;
 
-      const current = projectByManager.get(
-        assignment.reporting_manager_employee_id
-      ) || [];
+      const current =
+        projectByManager.get(assignment.reporting_manager_employee_id) || [];
 
       if (!current.some((item) => item.id === project.id)) {
         current.push(project);
@@ -320,7 +360,7 @@ export async function GET(request: Request) {
       );
     }
 
-    // 4. Fetch attendance for Reporting Managers.
+    // 7. Fetch attendance for Reporting Managers and Bench Managers.
     let attendanceRecords: AttendanceRecord[] = [];
 
     if (employeeIds.length > 0) {
@@ -337,7 +377,7 @@ export async function GET(request: Request) {
       attendanceRecords = (data || []) as AttendanceRecord[];
     }
 
-    // 5. Fetch WFH requests.
+    // 8. Fetch WFH requests.
     let wfhRecords: WfhRecord[] = [];
 
     if (employeeIds.length > 0) {
@@ -352,7 +392,7 @@ export async function GET(request: Request) {
       wfhRecords = (data || []) as WfhRecord[];
     }
 
-    // 6. Fetch leave requests covering the selected date.
+    // 9. Fetch leave requests covering the selected date.
     let leaveRecords: LeaveRecord[] = [];
 
     if (employeeIds.length > 0) {
@@ -368,7 +408,7 @@ export async function GET(request: Request) {
       leaveRecords = (data || []) as LeaveRecord[];
     }
 
-    // 7. Fetch submitted weekly timesheets.
+    // 10. Fetch submitted weekly timesheets.
     let timesheetRecords: TimesheetRecord[] = [];
 
     if (employeeIds.length > 0) {
@@ -384,20 +424,20 @@ export async function GET(request: Request) {
       timesheetRecords = (data || []) as TimesheetRecord[];
     }
 
-    // 8. Build attendance rows.
-    const attendance = managers
-      .map((manager) => {
+    // 11. Build attendance rows for both employee groups.
+    const attendance = attendanceEmployees
+      .map((employee) => {
         const log = attendanceRecords.find(
-          (item) => item.employee_id === manager.id
+          (item) => item.employee_id === employee.id
         );
 
         const wfh = wfhRecords.find(
-          (item) => item.employee_id === manager.id
+          (item) => item.employee_id === employee.id
         );
 
         const leave = leaveRecords.find(
           (item) =>
-            item.employee_id === manager.id && isApproved(item.status)
+            item.employee_id === employee.id && isApproved(item.status)
         );
 
         const approvedWfh = wfh ? isApproved(wfh.status) : false;
@@ -417,23 +457,36 @@ export async function GET(request: Request) {
           status = "WFH Pending";
         }
 
-        const managerProjects = projectByManager.get(manager.id) || [];
+        const employeeProjects = projectByManager.get(employee.id) || [];
 
         const submittedTimesheet = timesheetRecords.some(
-          (item) => item.employee_id === manager.id
+          (item) => item.employee_id === employee.id
         );
 
+        const isBenchManager = employee.is_bench_manager === true;
+        const isReportingManager = employee.is_reporting_manager === true;
+
         return {
-          id: manager.id,
-          employeeUuid: manager.id,
-          employee: getFullName(manager),
-          employeeId: manager.employee_id || "Not Set",
+          id: employee.id,
+          employeeUuid: employee.id,
+          employee: getFullName(employee),
+          employeeId: employee.employee_id || "Not Set",
+          employeeType:
+            isBenchManager && isReportingManager
+              ? "Reporting Manager / Bench Manager"
+              : isBenchManager
+                ? "Bench Manager"
+                : "Reporting Manager",
+          isBenchManager,
+          isReportingManager,
           date,
-          projectId: managerProjects[0]?.id || null,
+          projectId: employeeProjects[0]?.id || null,
           projectName:
-            managerProjects.map((item) => item.name || "Untitled Project").join(", ") ||
-            "Not Assigned",
-          projects: managerProjects.map((item) => ({
+            employeeProjects
+              .map((item) => item.name || "Untitled Project")
+              .join(", ") ||
+            (isBenchManager ? "Bench Management" : "Not Assigned"),
+          projects: employeeProjects.map((item) => ({
             id: item.id,
             name: item.name || "Untitled Project",
           })),
@@ -459,7 +512,13 @@ export async function GET(request: Request) {
       weekStartDate: getWeekStart(date),
       selectedProjectId,
       projects: projectOptions,
-      totalReportingManagers: attendance.length,
+      totalReportingManagers: attendance.filter(
+        (item) => item.isReportingManager
+      ).length,
+      totalBenchManagers: attendance.filter(
+        (item) => item.isBenchManager
+      ).length,
+      totalEmployees: attendance.length,
       presentCount: attendance.filter(
         (item) => item.status === "Present"
       ).length,

@@ -24,7 +24,9 @@ export default async function BenchWFHPage() {
   const { data: employees } = await admin
     .from("employees")
     .select("id, first_name, last_name")
-    .is("reporting_manager_id", null)
+    .or(
+      `reporting_manager_id.is.null,reporting_manager_id.eq.${manager.id}`
+    )
     .or("is_reporting_manager.is.null,is_reporting_manager.eq.false")
     .or("is_manager.is.null,is_manager.eq.false")
     .or("is_bench_manager.is.null,is_bench_manager.eq.false");

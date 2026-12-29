@@ -6,9 +6,19 @@ import {
 } from "@/lib/supabase-server";
 
 export const dynamic = "force-dynamic";
+export const revalidate = 0;
 
 type RouteContext = {
   params: Promise<{ id: string }>;
+};
+
+type NotificationInsert = {
+  recipient_user_id: string | null;
+  employee_id: string | null;
+  title: string;
+  message: string;
+  type: string;
+  is_read: boolean;
 };
 
 export async function PATCH(
@@ -108,7 +118,7 @@ export async function PATCH(
     const action = body.action?.trim().toLowerCase();
     const reason = body.reason?.trim() || null;
 
-    if (!["approve", "reject"].includes(action || "")) {
+    if (action !== "approve" && action !== "reject") {
       return NextResponse.json(
         {
           success: false,
@@ -164,7 +174,7 @@ export async function PATCH(
       );
     }
 
-    // 6. Get employees directly assigned to these projects.
+    // 6. Get employees assigned to these projects.
 
     const { data: projectEmployees, error: employeeError } = await admin
       .from("employees")
@@ -199,9 +209,11 @@ export async function PATCH(
       reportingManagerAssignments ?? []
     )
       .map((assignment) => assignment.reporting_manager_employee_id)
-      .filter((employeeId): employeeId is string => Boolean(employeeId));
+      .filter(
+        (employeeId): employeeId is string => Boolean(employeeId)
+      );
 
-    // 8. Combine both employee groups without duplicates.
+    // 8. Combine employee IDs without duplicates.
 
     const employeeIds = [
       ...new Set([
@@ -243,11 +255,17 @@ export async function PATCH(
       );
     }
 
-    // 10. Check whether the request is pending.
+    // 10. Check pending status.
 
     const currentStatus = wfh.status?.trim().toLowerCase();
 
-    if (!["pending", "pending_manager"].includes(currentStatus || "")) {
+    const pendingStatuses = [
+      "pending",
+      "pending_manager",
+      "pending_project_manager",
+    ];
+
+    if (!pendingStatuses.includes(currentStatus || "")) {
       return NextResponse.json(
         {
           success: false,
@@ -257,7 +275,7 @@ export async function PATCH(
       );
     }
 
-    // 11. Prepare update data.
+    // 11. Prepare final approval or rejection.
 
     const reviewedAt = new Date().toISOString();
 
@@ -265,25 +283,25 @@ export async function PATCH(
       action === "approve"
         ? {
             status: "approved",
-            reviewed_by: manager.id,
+            reviewed_by: user.id,
             reviewed_at: reviewedAt,
             rejection_reason: null,
           }
         : {
             status: "rejected",
-            reviewed_by: manager.id,
+            reviewed_by: user.id,
             reviewed_at: reviewedAt,
             rejection_reason: reason,
           };
 
-    // 12. Update only if the request is still pending.
-    // This prevents duplicate processing.
+    // 12. Update the WFH request.
+    // The update only succeeds if the request is still pending.
 
     const { data: updatedRequest, error: updateError } = await admin
       .from("wfh_requests")
       .update(updateData)
       .eq("id", id)
-      .in("status", ["pending", "pending_manager"])
+      .in("status", pendingStatuses)
       .select("*")
       .maybeSingle();
 
@@ -302,16 +320,146 @@ export async function PATCH(
       );
     }
 
-    // 13. Return success response.
+    // 13. Get employee details for notifications.
+
+    const { data: employee, error: employeeDetailsError } = await admin
+      .from("employees")
+      .select("id, first_name, last_name")
+      .eq("id", wfh.employee_id)
+      .maybeSingle();
+
+    if (employeeDetailsError) {
+      console.error(
+        "WFH employee details lookup failed:",
+        employeeDetailsError
+      );
+    }
+
+    const employeeName = employee
+      ? `${employee.first_name ?? ""} ${employee.last_name ?? ""}`.trim()
+      : "Employee";
+
+    const isApproved = action === "approve";
+
+    const notificationTitle = isApproved
+      ? "WFH Request Approved"
+      : "WFH Request Rejected";
+
+    const employeeMessage = isApproved
+      ? "Your work from home request has been approved by the Project Manager."
+      : `Your work from home request has been rejected by the Project Manager. Reason: ${reason}`;
+
+    const hrMessage = isApproved
+      ? `${employeeName}'s work from home request has been approved by the Project Manager.`
+      : `${employeeName}'s work from home request has been rejected by the Project Manager. Reason: ${reason}`;
+
+    // 14. Notify employee.
+
+    let employeeNotificationSent = false;
+
+    const employeeNotification: NotificationInsert = {
+      recipient_user_id: null,
+      employee_id: wfh.employee_id,
+      title: notificationTitle,
+      message: employeeMessage,
+      type: isApproved ? "wfh_approved" : "wfh_rejected",
+      is_read: false,
+    };
+
+    const {
+      error: employeeNotificationError,
+    } = await admin
+      .from("notifications")
+      .insert(employeeNotification);
+
+    if (employeeNotificationError) {
+      console.error(
+        "Employee WFH notification failed:",
+        employeeNotificationError
+      );
+    } else {
+      employeeNotificationSent = true;
+    }
+
+    // 15. Find HR profiles.
+
+    let hrNotificationSent = false;
+
+    const { data: hrProfiles, error: hrProfilesError } = await admin
+      .from("profiles")
+      .select("id")
+      .eq("role", "hr");
+
+    if (hrProfilesError) {
+      console.error("HR profile lookup failed:", hrProfilesError);
+    } else {
+      const hrUserIds = [
+        ...new Set(
+          (hrProfiles ?? [])
+            .map((profile) => profile.id)
+            .filter((profileId): profileId is string => Boolean(profileId))
+        ),
+      ];
+
+      if (hrUserIds.length > 0) {
+        // Find corresponding employee IDs where available.
+        const { data: hrEmployees, error: hrEmployeesError } = await admin
+          .from("employees")
+          .select("id, user_id")
+          .in("user_id", hrUserIds);
+
+        if (hrEmployeesError) {
+          console.error(
+            "HR employee lookup failed:",
+            hrEmployeesError
+          );
+        }
+
+        const hrEmployeeMap = new Map(
+          (hrEmployees ?? []).map((hrEmployee) => [
+            hrEmployee.user_id,
+            hrEmployee.id,
+          ])
+        );
+
+        // Direct notifications are addressed to each HR profile.
+        const hrNotifications: NotificationInsert[] = hrUserIds.map(
+          (hrUserId) => ({
+            recipient_user_id: hrUserId,
+            employee_id: hrEmployeeMap.get(hrUserId) ?? null,
+            title: notificationTitle,
+            message: hrMessage,
+            type: isApproved ? "wfh_approved" : "wfh_rejected",
+            is_read: false,
+          })
+        );
+
+        const { error: hrNotificationError } = await admin
+          .from("notifications")
+          .insert(hrNotifications);
+
+        if (hrNotificationError) {
+          console.error(
+            "HR WFH notification failed:",
+            hrNotificationError
+          );
+        } else {
+          hrNotificationSent = true;
+        }
+      }
+    }
+
+    // 16. Return result.
 
     return NextResponse.json(
       {
         success: true,
-        message:
-          action === "approve"
-            ? "WFH request approved successfully."
-            : "WFH request rejected successfully.",
+        message: isApproved
+          ? "WFH request approved successfully."
+          : "WFH request rejected successfully.",
         request: updatedRequest,
+        employeeNotificationSent,
+        hrNotificationSent,
       },
       {
         status: 200,

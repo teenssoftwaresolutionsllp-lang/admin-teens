@@ -693,7 +693,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
       ? isHrWorkspace
         ? "/hr-workspace"
         : isProjectManager
-        ? "/manager-workspace"
+        ? "/manager-workspace/attendance-timesheet"
         : isReportingManager
           ? "/manager"
           : "/portal"
@@ -706,12 +706,32 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
       return isHr ? "/dashboard/projects" : roleHome;
     }
 
+    if (type === "bench_manager_leave") {
+      return "/bench-workspace/leaves";
+    }
+
+    if (type === "bench_manager_wfh") {
+      return "/bench-workspace/attendance-timesheet";
+    }
+
+    if (type === "resource_request") {
+      return "/bench-workspace/resource-requests";
+    }
+
+    if (type === "project_manager_leave") {
+      return "/manager-workspace/attendance-timesheet";
+    }
+
     if (type === "manager_leave") {
       return isHrWorkspace
         ? "/hr-workspace/approvals?status=pending"
-        : isEmployee
-        ? "/manager/leaves"
-        : "/dashboard/approvals?status=pending";
+        : isProjectManager
+          ? "/manager-workspace/attendance-timesheet"
+          : isReportingManager
+            ? "/manager/leaves"
+            : isEmployee
+              ? "/portal/leaves"
+              : "/dashboard/approvals?status=pending";
     }
     if (type === "timesheet_submitted") {
       return isHrWorkspace
@@ -742,23 +762,32 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
     if (type.includes("leave") || content.includes("leave")) {
       return isHrWorkspace
         ? "/hr-workspace/approvals?status=pending"
-        : isEmployee && isReportingManager
-          ? "/manager/leaves"
-          : isEmployee
-            ? "/portal/leaves"
-            : "/dashboard/approvals?status=pending";
+        : isProjectManager
+          ? "/manager-workspace/attendance-timesheet"
+          : isReportingManager
+            ? "/manager/leaves"
+            : isEmployee
+              ? "/portal/leaves"
+              : "/dashboard/approvals?status=pending";
     }
 
-    if (type.includes("wfh")) {
+    if (
+      type.includes("wfh") ||
+      content.includes("work from home") ||
+      content.includes("work-from-home") ||
+      /\bwfh\b/.test(content)
+    ) {
       return isHrWorkspace
-        ? "/hr-workspace/approvals?status=pending"
-        : isReportingManager
-        ? "/manager/attendance-timesheet"
-        : isProjectManager
-          ? "/manager-workspace/tasks"
-          : isEmployee
-            ? "/portal/attendance"
-            : "/dashboard/approvals?status=pending";
+        ? "/hr-workspace/attendance"
+        : isProjectManager || type === "project_manager_wfh"
+          ? "/manager-workspace/attendance-timesheet"
+          : pathname.startsWith("/bench-workspace")
+            ? "/bench-workspace/attendance-timesheet"
+            : isReportingManager || type === "manager_wfh"
+              ? "/manager/attendance-timesheet"
+              : isEmployee
+                ? "/portal/attendance"
+                : "/dashboard/attendance";
     }
 
     if (type.includes("resignation") || content.includes("resignation")) {

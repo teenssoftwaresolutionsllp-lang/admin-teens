@@ -176,10 +176,6 @@ export async function PATCH(
         "id, user_id, first_name, last_name, reporting_manager_id, is_reporting_manager, is_manager, is_bench_manager"
       )
       .eq("id", wfhRequest.employee_id)
-      .is("reporting_manager_id", null)
-      .or("is_reporting_manager.is.null,is_reporting_manager.eq.false")
-      .or("is_manager.is.null,is_manager.eq.false")
-      .or("is_bench_manager.is.null,is_bench_manager.eq.false")
       .maybeSingle();
 
     if (employeeError) {
@@ -198,11 +194,15 @@ export async function PATCH(
       );
     }
 
-    if (employee.reporting_manager_id !== null) {
+    if (
+      (employee.reporting_manager_id !== null &&
+        employee.reporting_manager_id !== manager.id) ||
+      employee.is_reporting_manager === true ||
+      employee.is_manager === true ||
+      employee.is_bench_manager === true
+    ) {
       return NextResponse.json(
-        {
-          error: "This employee is not assigned to the Bench Manager team.",
-        },
+        { error: "This employee is not assigned to your bench team." },
         { status: 403 }
       );
     }
