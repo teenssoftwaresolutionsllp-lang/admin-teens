@@ -422,7 +422,7 @@ export default function Header({ profile, onMenuClick }: HeaderProps) {
       if (document.visibilityState === "visible") {
         void refreshNotifications();
       }
-    }, 60_000);
+    }, 15 * 60 * 1000);
 
     window.addEventListener("focus", refreshWhenVisible);
     document.addEventListener("visibilitychange", refreshWhenVisible);

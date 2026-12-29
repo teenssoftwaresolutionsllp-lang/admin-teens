@@ -1,5 +1,9 @@
 import { config } from "dotenv";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import {
+  calculateMasterPayrollRow,
+  type MasterPayrollEmployee,
+} from "../lib/payroll/master-payroll-engine";
 
 config({ path: ".env" });
 
@@ -10,10 +14,11 @@ const PASSWORD = process.env.DEMO_EMPLOYEE_PASSWORD;
 const expectedProjectRef = process.env.ALLOW_TEST_SEED_FOR_PROJECT;
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const refreshExisting = process.argv.includes("--refresh-existing");
 
-if (!supabaseUrl || !serviceRoleKey || !PASSWORD) {
+if (!supabaseUrl || !serviceRoleKey || (!PASSWORD && !refreshExisting)) {
   throw new Error(
-    "Set NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and DEMO_EMPLOYEE_PASSWORD."
+    "Set NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY. DEMO_EMPLOYEE_PASSWORD is required when creating new demo accounts."
   );
 }
 
@@ -33,20 +38,35 @@ type DemoEmployee = {
   lastName: string;
   department: string;
   designation: string;
+  clientType: "in-house" | "outsource";
+  companyName: string | null;
   annualCtc: number;
+  previousCompany: string;
+  previousDesignation: string;
+  experienceYears: number;
+  experienceMonths: number;
+  education: Array<{
+    level: "graduation" | "post_graduation";
+    qualification: string;
+    specialization: string;
+    institution: string;
+    university: string;
+    year: number;
+    cgpa: string;
+  }>;
 };
 
 const demoEmployees: DemoEmployee[] = [
-  { firstName: "Aarav", lastName: "Menon", department: "Engineering", designation: "Software Engineer", annualCtc: 800000 },
-  { firstName: "Diya", lastName: "Kulkarni", department: "Design", designation: "UX Designer", annualCtc: 1000000 },
-  { firstName: "Kabir", lastName: "Sharma", department: "Engineering", designation: "QA Engineer", annualCtc: 1200000 },
-  { firstName: "Meera", lastName: "Iyer", department: "IT", designation: "Systems Engineer", annualCtc: 1400000 },
-  { firstName: "Rohan", lastName: "Desai", department: "Operations", designation: "Project Coordinator", annualCtc: 1600000 },
-  { firstName: "Ananya", lastName: "Nair", department: "Finance", designation: "Business Analyst", annualCtc: 1800000 },
-  { firstName: "Vivaan", lastName: "Kapoor", department: "Engineering", designation: "Senior Software Engineer", annualCtc: 2000000 },
-  { firstName: "Ishita", lastName: "Rao", department: "Marketing", designation: "Marketing Analyst", annualCtc: 2200000 },
-  { firstName: "Arjun", lastName: "Malhotra", department: "Sales", designation: "Account Manager", annualCtc: 2500000 },
-  { firstName: "Kavya", lastName: "Reddy", department: "Engineering", designation: "Engineering Lead", annualCtc: 3000000 },
+  { firstName: "Aarav", lastName: "Menon", department: "Engineering", designation: "Software Engineer", clientType: "outsource", companyName: "Infosys", annualCtc: 900000, previousCompany: "Demo Northstar Analytics", previousDesignation: "Junior Software Developer", experienceYears: 4, experienceMonths: 6, education: [{ level: "graduation", qualification: "B.Tech", specialization: "Computer Science", institution: "Deccan Institute of Technology", university: "State Technical University", year: 2020, cgpa: "8.2" }] },
+  { firstName: "Diya", lastName: "Kulkarni", department: "Design", designation: "UX Designer", clientType: "in-house", companyName: null, annualCtc: 650000, previousCompany: "Demo BluePeak Design Studio", previousDesignation: "Junior Product Designer", experienceYears: 3, experienceMonths: 0, education: [{ level: "graduation", qualification: "B.Des", specialization: "Interaction Design", institution: "City School of Design", university: "Design Studies University", year: 2022, cgpa: "8.6" }] },
+  { firstName: "Kabir", lastName: "Sharma", department: "Engineering", designation: "QA Engineer", clientType: "in-house", companyName: null, annualCtc: 1250000, previousCompany: "Demo Cedarwave Quality Labs", previousDesignation: "QA Analyst", experienceYears: 5, experienceMonths: 3, education: [{ level: "graduation", qualification: "B.Tech", specialization: "Information Technology", institution: "Central College of Engineering", university: "State Technical University", year: 2019, cgpa: "7.9" }] },
+  { firstName: "Meera", lastName: "Iyer", department: "IT", designation: "Systems Engineer", clientType: "outsource", companyName: "HCLTech", annualCtc: 850000, previousCompany: "Demo Silverline IT Services", previousDesignation: "IT Support Engineer", experienceYears: 3, experienceMonths: 8, education: [{ level: "graduation", qualification: "B.Sc", specialization: "Computer Science", institution: "South City Degree College", university: "Regional State University", year: 2021, cgpa: "8.1" }] },
+  { firstName: "Rohan", lastName: "Desai", department: "Operations", designation: "Project Coordinator", clientType: "outsource", companyName: "Wipro", annualCtc: 1100000, previousCompany: "Demo Riverstone Business Services", previousDesignation: "Operations Associate", experienceYears: 4, experienceMonths: 0, education: [{ level: "graduation", qualification: "B.Com", specialization: "Accounting", institution: "Lakeview Commerce College", university: "Regional State University", year: 2021, cgpa: "7.8" }] },
+  { firstName: "Ananya", lastName: "Nair", department: "Finance", designation: "Business Analyst", clientType: "in-house", companyName: null, annualCtc: 1350000, previousCompany: "Demo LedgerBridge Consulting", previousDesignation: "Financial Analyst", experienceYears: 4, experienceMonths: 6, education: [{ level: "graduation", qualification: "B.Com", specialization: "Finance", institution: "Harbor Commerce College", university: "Regional State University", year: 2019, cgpa: "8.3" }, { level: "post_graduation", qualification: "MBA", specialization: "Finance", institution: "Metro School of Management", university: "National Management University", year: 2021, cgpa: "8.5" }] },
+  { firstName: "Vivaan", lastName: "Kapoor", department: "Engineering", designation: "Senior Software Engineer", clientType: "outsource", companyName: "Tata Consultancy Services", annualCtc: 2000000, previousCompany: "Demo Vertex Digital Works", previousDesignation: "Software Engineer", experienceYears: 6, experienceMonths: 0, education: [{ level: "graduation", qualification: "B.Tech", specialization: "Computer Science", institution: "North Valley Engineering College", university: "State Technical University", year: 2018, cgpa: "8.4" }] },
+  { firstName: "Ishita", lastName: "Rao", department: "Marketing", designation: "Marketing Analyst", clientType: "outsource", companyName: "Tech Mahindra", annualCtc: 750000, previousCompany: "Demo MarketSpring Media", previousDesignation: "Marketing Associate", experienceYears: 3, experienceMonths: 6, education: [{ level: "graduation", qualification: "B.Com", specialization: "Marketing", institution: "Greenfield Commerce College", university: "Regional State University", year: 2020, cgpa: "8.0" }, { level: "post_graduation", qualification: "MBA", specialization: "Marketing", institution: "Metro School of Management", university: "National Management University", year: 2022, cgpa: "8.7" }] },
+  { firstName: "Arjun", lastName: "Malhotra", department: "Sales", designation: "Account Manager", clientType: "in-house", companyName: null, annualCtc: 1450000, previousCompany: "Demo Cobalt Retail Group", previousDesignation: "Sales Executive", experienceYears: 5, experienceMonths: 0, education: [{ level: "graduation", qualification: "B.Com", specialization: "Business Administration", institution: "Capital Commerce College", university: "Regional State University", year: 2020, cgpa: "7.7" }] },
+  { firstName: "Kavya", lastName: "Reddy", department: "Engineering", designation: "Engineering Lead", clientType: "outsource", companyName: "Zoho", annualCtc: 2200000, previousCompany: "Demo NextWave Engineering", previousDesignation: "Electronics Engineer", experienceYears: 6, experienceMonths: 0, education: [{ level: "graduation", qualification: "B.Tech", specialization: "Electronics and Communication", institution: "Deccan Institute of Technology", university: "State Technical University", year: 2018, cgpa: "8.6" }] },
 ];
 
 const projectNames = [
@@ -131,6 +151,147 @@ function getWeekStarts(startDate: string, endDate: string) {
 
 function emailFor(employee: DemoEmployee) {
   return `${employee.firstName}.${employee.lastName[0]}@teenss.com`.toLowerCase();
+}
+
+function getEducationDetails(employee: DemoEmployee) {
+  return Object.fromEntries(
+    employee.education.flatMap((record) => {
+      const prefix = `education_${record.level}_`;
+      return [
+        [`${prefix}course`, record.qualification],
+        [`${prefix}specialization`, record.specialization],
+        [`${prefix}institution`, record.institution],
+        [`${prefix}board`, record.university],
+        [`${prefix}year`, String(record.year)],
+        [`${prefix}result_type`, "CGPA"],
+        [`${prefix}result`, record.cgpa],
+      ];
+    })
+  );
+}
+
+type DemoPayrollEmployee = {
+  id: string;
+  employee_id: string;
+  email: string;
+  first_name: string;
+  last_name: string;
+  joining_date: string;
+  project_id?: string | null;
+  annualCtc: number;
+};
+
+function createDemoPayslip(
+  employee: DemoPayrollEmployee,
+  profile: DemoEmployee
+) {
+  const today = getTodayInIndia();
+  const payrollPeriod = new Date(`${today}T00:00:00.000Z`);
+  payrollPeriod.setUTCDate(1);
+  payrollPeriod.setUTCMonth(payrollPeriod.getUTCMonth() - 1);
+
+  const payrollYear = payrollPeriod.getUTCFullYear();
+  const payrollMonth = payrollPeriod.getUTCMonth() + 1;
+  const daysInMonth = new Date(
+    Date.UTC(payrollYear, payrollMonth, 0)
+  ).getUTCDate();
+  const monthStart = `${payrollYear}-${String(payrollMonth).padStart(2, "0")}-01`;
+  const monthEnd = `${payrollYear}-${String(payrollMonth).padStart(2, "0")}-${String(daysInMonth).padStart(2, "0")}`;
+  const eligibleWorkdays = getWorkdays(monthStart, monthEnd).filter(
+    (date) => date >= employee.joining_date
+  );
+
+  if (eligibleWorkdays.length === 0) {
+    throw new Error(
+      `Cannot create a demo payslip before ${employee.employee_id}'s joining date.`
+    );
+  }
+
+  const row = calculateMasterPayrollRow(
+    {
+      id: employee.id,
+      employee_id: employee.employee_id,
+      first_name: employee.first_name,
+      last_name: employee.last_name,
+      joining_date: employee.joining_date,
+      designation: profile.designation,
+      bank_name: null,
+      bank_account_number: null,
+      ifsc_code: null,
+      pan_number: null,
+      uan_number: null,
+      salary: profile.annualCtc / 100000,
+      status: "active",
+      pf_eligible: true,
+      esi_healthcare_eligible: false,
+      pt_eligible: true,
+      tds_eligible: true,
+      project_id: employee.project_id ?? null,
+    } satisfies MasterPayrollEmployee,
+    daysInMonth,
+    0,
+    {},
+    undefined,
+    undefined,
+    eligibleWorkdays.length
+  );
+
+  const earningsBreakup = [
+    { code: "BASIC", name: "Basic Salary", type: "earning", amount: row.basic },
+    { code: "HRA", name: "House Rent Allowance", type: "earning", amount: row.hra },
+    { code: "CONVEYANCE", name: "Conveyance Allowance", type: "earning", amount: row.conveyance },
+    { code: "MEDICAL", name: "Medical Allowance", type: "earning", amount: row.medical_allowance },
+    { code: "LTA", name: "Leave Travel Allowance", type: "earning", amount: row.leave_travel_allowance },
+    { code: "EMPLOYER_PF", name: "Employer PF", type: "earning", amount: row.employer_pf },
+    { code: "SPECIAL_ALLOWANCE", name: "Special Allowance", type: "earning", amount: row.special_allowance },
+  ];
+  const deductionsBreakup = [
+    ...(row.pt > 0
+      ? [{ code: "PT", name: "Professional Tax", type: "deduction", amount: row.pt }]
+      : []),
+    ...(row.epf > 0
+      ? [{ code: "PF", name: "EPF", type: "deduction", amount: row.epf }]
+      : []),
+    ...(row.tds > 0
+      ? [{ code: "TDS", name: "TDS", type: "deduction", amount: row.tds }]
+      : []),
+  ];
+
+  return {
+    employee_id: employee.id,
+    payroll_month: payrollMonth,
+    payroll_year: payrollYear,
+    month_name: payrollPeriod.toLocaleString("en-US", { month: "long", timeZone: "UTC" }),
+    working_days: row.working_days,
+    present_days: row.pay_days,
+    paid_leaves: 0,
+    lop_days: 0,
+    gross_salary: row.gross_salary,
+    lop_deduction: row.loss_of_pay,
+    total_earnings: row.gross_salary + row.incentive + row.arrears,
+    total_deductions: row.total_deductions,
+    net_salary: row.net_payout,
+    earnings_breakup: earningsBreakup,
+    deductions_breakup: deductionsBreakup,
+    payment_status: "processed",
+    approval_status: "approved",
+    employer_pf: row.employer_pf,
+    gratuity_provision: Math.round(((row.basic * 15) / (26 * 12)) * 100) / 100,
+    employer_esi: row.esic_empr,
+    pf_admin: row.pf_admin,
+    pf_eligible_amount: row.epf,
+    pf_deducted_amount: row.epf,
+    pf_pending_amount: 0,
+    esi_eligible_amount: row.esic_emp,
+    esi_deducted_amount: row.esic_emp,
+    esi_pending_amount: 0,
+    calculation_snapshot: {
+      testDataMarker: SEED_MARKER,
+      experienceYears: profile.experienceYears,
+      experienceMonths: profile.experienceMonths,
+      annualCtc: profile.annualCtc,
+    },
+  };
 }
 
 async function listAllAuthUsers() {
@@ -281,6 +442,327 @@ async function createProjects(createdProjectIds: string[]) {
   }
 
   return projects;
+}
+
+type SeededEmployeeRecord = {
+  id: string;
+  employee_id: string;
+  first_name: string;
+  last_name: string;
+  email: string;
+  phone?: string | null;
+  joining_date: string;
+  project_id?: string | null;
+  status?: string;
+};
+
+async function createDemoEmploymentHistory(
+  client: SupabaseClient,
+  employees: SeededEmployeeRecord[],
+  createdCandidateIds: string[],
+  createdSubmissionIds: string[]
+) {
+  let educationCount = 0;
+  let previousEmploymentCount = 0;
+
+  for (const employee of employees) {
+    const profile = demoEmployees.find(
+      (person) => emailFor(person) === employee.email.toLowerCase()
+    );
+    if (!profile) {
+      throw new Error(
+        `No test profile is configured for ${employee.employee_id}.`
+      );
+    }
+
+    let candidateResult = await client
+      .from("joining_candidates")
+      .select("id, employee_record_id, personal_email, onboarding_submission_id")
+      .eq("personal_email", employee.email)
+      .maybeSingle();
+
+    if (candidateResult.error) {
+      throw new Error(
+        `Find demo onboarding record for ${employee.employee_id}: ${candidateResult.error.message}`
+      );
+    }
+
+    let candidateId: string;
+    let submissionId: string;
+
+    if (candidateResult.data) {
+      if (
+        candidateResult.data.employee_record_id !== employee.id ||
+        !candidateResult.data.onboarding_submission_id
+      ) {
+        throw new Error(
+          `Refusing to change a non-demo onboarding record for ${employee.email}.`
+        );
+      }
+
+      const existingSubmission = await client
+        .from("joining_onboarding_submissions")
+        .select("id, submission_data")
+        .eq("id", candidateResult.data.onboarding_submission_id)
+        .eq("candidate_id", candidateResult.data.id)
+        .maybeSingle();
+      const existingSubmissionData =
+        existingSubmission.data?.submission_data;
+
+      if (
+        existingSubmission.error ||
+        !existingSubmission.data ||
+        !existingSubmissionData ||
+        typeof existingSubmissionData !== "object" ||
+        Array.isArray(existingSubmissionData) ||
+        (existingSubmissionData as Record<string, unknown>).testDataMarker !==
+          SEED_MARKER
+      ) {
+        throw new Error(
+          `Refusing to overwrite onboarding history for ${employee.email}.`
+        );
+      }
+
+      candidateId = candidateResult.data.id;
+      submissionId = existingSubmission.data.id;
+    } else {
+      candidateResult = await client
+        .from("joining_candidates")
+        .insert({
+          first_name: employee.first_name,
+          last_name: employee.last_name,
+          personal_email: employee.email,
+          mobile_number:
+            employee.phone || "+919900000001",
+          employee_id: employee.employee_id,
+          designation: profile.designation,
+          joining_date: employee.joining_date,
+          annual_ctc: profile.annualCtc,
+          status: "joined",
+          employee_record_id: employee.id,
+          conversion_status: "completed",
+          onboarding_status: "verified",
+          experience_level: "experienced",
+          total_experience_years: profile.experienceYears,
+          total_experience_months: profile.experienceMonths,
+          employment_type: "full_time",
+          work_location: "Hyderabad",
+          pf_eligible: true,
+          esi_eligible: false,
+          pt_eligible: true,
+          tds_eligible: true,
+        })
+        .select("id")
+        .single();
+
+      if (candidateResult.error || !candidateResult.data) {
+        throw new Error(
+          `Create demo onboarding record for ${employee.employee_id}: ${candidateResult.error?.message ?? "No candidate returned."}`
+        );
+      }
+
+      candidateId = candidateResult.data.id;
+      createdCandidateIds.push(candidateId);
+
+      const experienceEndDate = addDays(employee.joining_date, -1);
+      const experienceStartDate = addMonths(
+        experienceEndDate,
+        -(profile.experienceYears * 12 + profile.experienceMonths)
+      );
+      const sourceEmploymentRecordId = employee.id;
+      const highestEducation =
+        profile.education[profile.education.length - 1];
+      const submissionData = {
+        testDataMarker: SEED_MARKER,
+        educationDetails: {
+          highestQualification: highestEducation.qualification,
+          institution: highestEducation.institution,
+          course: highestEducation.qualification,
+          specialization: highestEducation.specialization,
+          university: highestEducation.university,
+          yearOfPassing: String(highestEducation.year),
+          resultType: "CGPA",
+          percentageOrCgpa: highestEducation.cgpa,
+        },
+        previousEmploymentDetails: {
+          employmentHistory: [
+            {
+              id: sourceEmploymentRecordId,
+              previousCompanyName: profile.previousCompany,
+              previousDesignation: profile.previousDesignation,
+              employmentStartDate: experienceStartDate,
+              employmentEndDate: experienceEndDate,
+            },
+          ],
+        },
+      };
+
+      const submissionResult = await client
+        .from("joining_onboarding_submissions")
+        .insert({
+          candidate_id: candidateId,
+          version: 1,
+          status: "verified",
+          submission_data: submissionData,
+          submitted_at: new Date().toISOString(),
+          verified_at: new Date().toISOString(),
+          education_verification_status: "verified",
+          employment_verification_status: "verified",
+        })
+        .select("id")
+        .single();
+
+      if (submissionResult.error || !submissionResult.data) {
+        throw new Error(
+          `Create demo onboarding submission for ${employee.employee_id}: ${submissionResult.error?.message ?? "No submission returned."}`
+        );
+      }
+
+      submissionId = submissionResult.data.id;
+      createdSubmissionIds.push(submissionId);
+
+      const candidateUpdate = await client
+        .from("joining_candidates")
+        .update({ onboarding_submission_id: submissionId })
+        .eq("id", candidateId)
+        .select("id")
+        .single();
+
+      if (candidateUpdate.error || !candidateUpdate.data) {
+        throw new Error(
+          `Link demo onboarding submission for ${employee.employee_id}: ${candidateUpdate.error?.message ?? "No candidate returned."}`
+        );
+      }
+    }
+
+    const educationRows = profile.education.map((record) => ({
+      employee_id: employee.id,
+      source_submission_id: submissionId,
+      source_qualification_key: record.level,
+      qualification_type:
+        record.level === "post_graduation"
+          ? "Post Graduation"
+          : "Graduation",
+      qualification_name: record.qualification,
+      course: record.qualification,
+      specialization: record.specialization,
+      institution_name: record.institution,
+      university: record.university,
+      year_of_passing: String(record.year),
+      result_type: "CGPA",
+      result_value: record.cgpa,
+    }));
+    const educationUpsert = await client
+      .from("employee_education")
+      .upsert(educationRows, {
+        onConflict:
+          "employee_id,source_submission_id,source_qualification_key",
+      });
+
+    if (educationUpsert.error) {
+      throw new Error(
+        `Save demo education for ${employee.employee_id}: ${educationUpsert.error.message}`
+      );
+    }
+    educationCount += educationRows.length;
+
+    const experienceEndDate = addDays(employee.joining_date, -1);
+    const experienceStartDate = addMonths(
+      experienceEndDate,
+      -(profile.experienceYears * 12 + profile.experienceMonths)
+    );
+    const employmentUpsert = await client
+      .from("employee_previous_employment")
+      .upsert(
+        [
+          {
+            employee_id: employee.id,
+            source_submission_id: submissionId,
+            source_employment_record_id: employee.id,
+            company_name: profile.previousCompany,
+            designation: profile.previousDesignation,
+            employment_start_date: experienceStartDate,
+            employment_end_date: experienceEndDate,
+          },
+        ],
+        {
+          onConflict:
+            "employee_id,source_submission_id,source_employment_record_id",
+        }
+      );
+
+    if (employmentUpsert.error) {
+      throw new Error(
+        `Save demo previous employment for ${employee.employee_id}: ${employmentUpsert.error.message}`
+      );
+    }
+    previousEmploymentCount++;
+  }
+
+  return { educationCount, previousEmploymentCount };
+}
+
+async function persistDemoPayslips(
+  client: SupabaseClient,
+  employees: DemoPayrollEmployee[]
+) {
+  const payrollRows = employees.map((employee) => {
+    const profile = demoEmployees.find(
+      (person) => emailFor(person) === employee.email.toLowerCase()
+    );
+    if (!profile) {
+      throw new Error(
+        `No payroll profile is configured for ${employee.employee_id}.`
+      );
+    }
+    return { employee, profile, payslip: createDemoPayslip(employee, profile) };
+  });
+
+  const existingPayslips = await Promise.all(
+    payrollRows.map(async ({ employee, payslip }) => {
+      const result = await client
+        .from("payslips")
+        .select("id, calculation_snapshot")
+        .eq("employee_id", employee.id)
+        .eq("payroll_month", payslip.payroll_month)
+        .eq("payroll_year", payslip.payroll_year)
+        .eq("is_current", true)
+        .maybeSingle();
+      if (result.error) {
+        throw new Error(
+          `Check existing payslip for ${employee.employee_id}: ${result.error.message}`
+        );
+      }
+      if (
+        result.data &&
+        (result.data.calculation_snapshot as Record<string, unknown>)
+          ?.testDataMarker !== SEED_MARKER
+      ) {
+        throw new Error(
+          `A non-demo payslip already exists for ${employee.employee_id} in ${payslip.month_name} ${payslip.payroll_year}; it was left unchanged.`
+        );
+      }
+      return result.data;
+    })
+  );
+
+  for (const [index, { employee, payslip }] of payrollRows.entries()) {
+    const existing = existingPayslips[index];
+    const result = existing
+      ? await client.from("payslips").update(payslip).eq("id", existing.id)
+      : await client.from("payslips").insert(payslip);
+    if (result.error) {
+      throw new Error(
+        `Save demo payslip for ${employee.employee_id}: ${result.error.message}`
+      );
+    }
+  }
+
+  return {
+    count: payrollRows.length,
+    month: payrollRows[0]?.payslip.month_name,
+    year: payrollRows[0]?.payslip.payroll_year,
+  };
 }
 
 async function insertOperationalData(
@@ -677,10 +1159,92 @@ async function insertOperationalData(
   };
 }
 
+async function refreshExistingDemoData(client: SupabaseClient) {
+  const employees = assertNoError(
+    await client
+      .from("employees")
+      .select(
+        "id, employee_id, email, first_name, last_name, phone, joining_date, project_id, status"
+      )
+      .eq("notes", EMPLOYEE_NOTE),
+    "Load marked demo employees"
+  );
+
+  if (employees.length !== demoEmployees.length) {
+    throw new Error(
+      `Expected ${demoEmployees.length} employees marked ${EMPLOYEE_NOTE}, found ${employees.length}. No records were changed.`
+    );
+  }
+
+  const profilesByEmail = new Map(
+    demoEmployees.map((profile) => [emailFor(profile), profile])
+  );
+  const refreshRows = employees.map((employee) => {
+    const profile = profilesByEmail.get(employee.email.toLowerCase());
+    if (!profile) {
+      throw new Error(
+        `Employee ${employee.email} is marked as demo data but has no matching fixture.`
+      );
+    }
+    return { employee, profile };
+  });
+
+  for (const { employee, profile } of refreshRows) {
+    const update = await client
+      .from("employees")
+      .update({
+        salary: Number((profile.annualCtc / 100000).toFixed(2)),
+        experience_level: "experienced",
+        total_experience_years: profile.experienceYears,
+        total_experience_months: profile.experienceMonths,
+        educational_details: getEducationDetails(profile),
+        notice_period_days: 90,
+      })
+      .eq("id", employee.id)
+      .eq("notes", EMPLOYEE_NOTE)
+      .select("id")
+      .maybeSingle();
+
+    if (update.error || !update.data) {
+      throw new Error(
+        `Refresh marked demo employee ${employee.employee_id}: ${update.error?.message ?? "The demo marker no longer matches."}`
+      );
+    }
+  }
+
+  const createdCandidateIds: string[] = [];
+  const createdSubmissionIds: string[] = [];
+  const historyCounts = await createDemoEmploymentHistory(
+    client,
+    employees,
+    createdCandidateIds,
+    createdSubmissionIds
+  );
+  const payslipPeriod = await persistDemoPayslips(
+    client,
+    refreshRows.map(({ employee, profile }) => ({
+      ...employee,
+      annualCtc: profile.annualCtc,
+    }))
+  );
+
+  console.log(`Refreshed marked demo employees: ${employees.length}`);
+  console.log(`Education records: ${historyCounts.educationCount}`);
+  console.log(
+    `Previous-employment records: ${historyCounts.previousEmploymentCount}`
+  );
+  console.log(
+    `Experience-based payslips: ${payslipPeriod.count} for ${payslipPeriod.month} ${payslipPeriod.year}`
+  );
+  console.log("Notice period: 90 days.");
+}
+
 async function cleanup(
   client: SupabaseClient,
   createdUserIds: string[],
-  createdProjectIds: string[]
+  createdProjectIds: string[],
+  createdCandidateIds: string[],
+  createdSubmissionIds: string[]
 ) {
   const { data: demoEmployeeRows, error: employeeLookupError } = await client
     .from("employees")
@@ -701,6 +1265,9 @@ async function cleanup(
         "employee_leave_balances",
         "allocation_history",
         "notifications",
+        "employee_education",
+        "employee_previous_employment",
+        "payslips",
       ];
       for (const table of childTables) {
         const result = await client.from(table).delete().in("employee_id", ids);
@@ -715,6 +1282,42 @@ async function cleanup(
         .in("employee_id", ids);
       if (sessions.error) {
         console.error("Seed cleanup sessions failed:", sessions.error);
+      }
+    }
+
+    if (createdCandidateIds.length > 0) {
+      const candidateReset = await client
+        .from("joining_candidates")
+        .update({ onboarding_submission_id: null })
+        .in("id", createdCandidateIds);
+      if (candidateReset.error) {
+        console.error(
+          "Seed cleanup onboarding link reset failed:",
+          candidateReset.error
+        );
+      }
+    }
+
+    if (createdSubmissionIds.length > 0) {
+      const submissionDelete = await client
+        .from("joining_onboarding_submissions")
+        .delete()
+        .in("id", createdSubmissionIds);
+      if (submissionDelete.error) {
+        console.error(
+          "Seed cleanup onboarding submissions failed:",
+          submissionDelete.error
+        );
+      }
+    }
+
+    if (createdCandidateIds.length > 0) {
+      const candidateDelete = await client
+        .from("joining_candidates")
+        .delete()
+        .in("id", createdCandidateIds);
+      if (candidateDelete.error) {
+        console.error("Seed cleanup candidates failed:", candidateDelete.error);
       }
     }
 
@@ -749,6 +1352,11 @@ async function cleanup(
 }
 
 async function main() {
+  if (refreshExisting) {
+    await refreshExistingDemoData(supabase);
+    return;
+  }
+
   const emails = demoEmployees.map(emailFor);
   const existingEmployeeIds = assertNoError(
     await supabase
@@ -836,6 +1444,8 @@ async function main() {
 
   const userIdsCreatedThisRun: string[] = [];
   const createdProjectIds: string[] = [];
+  const createdCandidateIds: string[] = [];
+  const createdSubmissionIds: string[] = [];
 
   try {
     const users = await createOrReuseUsers(userIdsCreatedThisRun);
@@ -884,11 +1494,15 @@ async function main() {
         confirmation_date: confirmationDate,
         reporting_manager: index < 5 ? "Aarav Menon" : "Kabir Sharma",
         work_location: "Hyderabad",
-        salary: Number((person.annualCtc / 12).toFixed(2)),
+        salary: Number((person.annualCtc / 100000).toFixed(2)),
+        client_type: person.clientType,
+        company_name: person.companyName,
         status: "active",
         experience_level: "experienced",
-        total_experience_years: 1,
-        total_experience_months: 12,
+        total_experience_years: person.experienceYears,
+        total_experience_months: person.experienceMonths,
+        educational_details: getEducationDetails(person),
+        notice_period_days: 90,
         shift_type: "general",
         is_reporting_manager: [0, 2, 4].includes(index),
         is_manager: [0, 2, 5].includes(index),
@@ -912,7 +1526,7 @@ async function main() {
       await supabase
         .from("employees")
         .insert(employeesToInsert)
-        .select("id, employee_id, email, first_name, last_name, joining_date, department_id, project_id, user_id"),
+        .select("id, employee_id, email, first_name, last_name, phone, joining_date, department_id, project_id, user_id"),
       "Insert demo employees"
     );
     const employeeByNumber = new Map(
@@ -938,6 +1552,14 @@ async function main() {
         project_id: primaryProject.id,
       };
     });
+
+    const historyCounts = await createDemoEmploymentHistory(
+      supabase,
+      assignments,
+      createdCandidateIds,
+      createdSubmissionIds
+    );
+    const payslipPeriod = await persistDemoPayslips(supabase, assignments);
 
     for (const employee of assignments) {
       const employeeIndex = employeeNumbers.indexOf(employee.employee_id);
@@ -981,6 +1603,14 @@ async function main() {
     console.log(`Project ref: ${projectRef}`);
     console.log(`Employees: ${insertedEmployees.length}`);
     console.log(`Dedicated projects: ${projects.length}`);
+    console.log(`Education records: ${historyCounts.educationCount}`);
+    console.log(
+      `Previous-employment records: ${historyCounts.previousEmploymentCount}`
+    );
+    console.log(
+      `Experience-based payslips: ${payslipPeriod.count} for ${payslipPeriod.month} ${payslipPeriod.year}`
+    );
+    console.log("Notice period: 90 days.");
     console.log(`Workdays in 90-day window: ${counts.workdays}`);
     console.log(`Attendance rows: ${counts.attendanceLogs}`);
     console.log(`Login/logout sessions: ${counts.sessions}`);
@@ -993,7 +1623,13 @@ async function main() {
     users.forEach((user) => console.log(`  ${user.email}`));
   } catch (error) {
     console.error("Demo data creation failed; cleaning up test-only rows.");
-    await cleanup(supabase, userIdsCreatedThisRun, createdProjectIds);
+    await cleanup(
+      supabase,
+      userIdsCreatedThisRun,
+      createdProjectIds,
+      createdCandidateIds,
+      createdSubmissionIds
+    );
     throw error;
   }
 }

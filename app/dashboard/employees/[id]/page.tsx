@@ -1,6 +1,7 @@
 import { createClient, createAdminClient } from "@/lib/supabase-server";
 import { DataStore } from "@/lib/data-store";
 import EmployeeDetail from "@/components/EmployeeDetail";
+import { getEducationRecordsFromDetails } from "@/lib/employee-education";
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import { notFound } from "next/navigation";
@@ -119,6 +120,11 @@ export default async function EmployeeDetailPage(
     console.error("Failed to load employee education:", educationError);
   } else {
     educationRecords = educationData ?? [];
+  }
+  if (educationRecords.length === 0) {
+    educationRecords = getEducationRecordsFromDetails(
+      employee.educational_details
+    );
   }
 
   // 5B. Fetch transferred previous employment records.

@@ -30,6 +30,7 @@ type TimesheetTab = "mine" | "team";
 interface TimesheetEntry {
   id: string;
   task: string;
+  description: string;
   projectId: string;
   billable: boolean;
   hours: Record<string, number>;
@@ -166,6 +167,11 @@ function normalizeTimesheetEntry(
       : typeof entry.description === "string"
         ? entry.description
         : "";
+  const description =
+    typeof entry.task === "string" &&
+    typeof entry.description === "string"
+      ? entry.description
+      : "";
 
   const projectId =
     typeof entry.projectId === "string" ||
@@ -183,6 +189,7 @@ function normalizeTimesheetEntry(
         ? String(entry.id)
         : `entry-${index}`,
     task,
+    description,
     projectId,
     billable:
       typeof entry.billable === "boolean"
@@ -233,6 +240,7 @@ export default function TimesheetView({
 }: TimesheetViewProps) {
   const today = new Date();
   const todayString = localDateString(today);
+  const currentMonth = monthString(today);
 
   const [month, setMonth] = useState(monthString(today));
   const [selectedDate, setSelectedDate] = useState(todayString);
@@ -256,6 +264,7 @@ export default function TimesheetView({
 
   const [isAddingEntry, setIsAddingEntry] = useState(false);
   const [newTask, setNewTask] = useState("");
+  const [newDescription, setNewDescription] = useState("");
   const [newProjectName, setNewProjectName] = useState(
     projects[0]?.name || ""
   );
@@ -597,7 +606,7 @@ export default function TimesheetView({
     date: string,
     value: string
   ) => {
-    if (!hasLoaded || isSaving) return;
+    if (!hasLoaded || isSaving || date > todayString) return;
 
     // Lock only the submitted date.
     if (submittedDates.includes(date)) {
@@ -648,6 +657,7 @@ export default function TimesheetView({
     }
 
     const task = newTask.trim();
+    const description = newDescription.trim();
     const projectName = newProjectName.trim();
 
     if (!task || !projectName) {
@@ -668,6 +678,7 @@ export default function TimesheetView({
     const entry: TimesheetEntry = {
       id: crypto.randomUUID(),
       task,
+      description,
       projectId,
       billable: newEntryBillable,
       hours: {},
@@ -682,6 +693,7 @@ export default function TimesheetView({
     setAppliedStatusFilter("all");
 
     setNewTask("");
+    setNewDescription("");
     setNewProjectName(projects[0]?.name || "");
     setIsAddingEntry(false);
 
@@ -982,6 +994,8 @@ export default function TimesheetView({
         direction
       );
 
+      if (direction === 1 && nextDate > todayString) return;
+
       setSelectedDate(nextDate);
       setSelectedWeek(weekStart(nextDate));
       setMonth(nextDate.slice(0, 7));
@@ -993,6 +1007,8 @@ export default function TimesheetView({
         selectedWeek,
         direction * 7
       );
+
+      if (direction === 1 && nextWeek > todayString) return;
 
       setSelectedWeek(nextWeek);
       setSelectedDate(nextWeek);
@@ -1011,6 +1027,8 @@ export default function TimesheetView({
     );
 
     const nextMonthString = monthString(nextMonth);
+    if (direction === 1 && nextMonthString > currentMonth) return;
+
     const firstDate = `${nextMonthString}-01`;
 
     setMonth(nextMonthString);
@@ -1099,6 +1117,7 @@ export default function TimesheetView({
 
             setNotice("");
             setNewTask("");
+            setNewDescription("");
             setNewProjectName(projects[0]?.name || "");
             setIsAddingEntry(true);
           }}
@@ -1171,7 +1190,7 @@ export default function TimesheetView({
               value={month}
               onChange={(event) => {
                 const nextMonth = event.target.value;
-                if (!nextMonth) return;
+                if (!nextMonth || nextMonth > currentMonth) return;
 
                 const firstDate = `${nextMonth}-01`;
 
@@ -1179,6 +1198,7 @@ export default function TimesheetView({
                 setSelectedDate(firstDate);
                 setSelectedWeek(weekStart(firstDate));
               }}
+              max={currentMonth}
               className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-700 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
             />
           </label>
@@ -1272,12 +1292,13 @@ export default function TimesheetView({
                   value={selectedDate}
                   onChange={(event) => {
                     const nextDate = event.target.value;
-                    if (!nextDate) return;
+                    if (!nextDate || nextDate > todayString) return;
 
                     setSelectedDate(nextDate);
                     setSelectedWeek(weekStart(nextDate));
                     setMonth(nextDate.slice(0, 7));
                   }}
+                  max={todayString}
                   className="h-9 rounded-lg border border-slate-200 px-2 text-sm text-slate-700 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
                 />
               )}
@@ -1298,9 +1319,16 @@ export default function TimesheetView({
 
                 <button
                   type="button"
+                  disabled={
+                    viewMode === "day"
+                      ? selectedDate >= todayString
+                      : viewMode === "week" || viewMode === "list"
+                        ? addDays(selectedWeek, 7) > todayString
+                        : month >= currentMonth
+                  }
                   onClick={() => movePeriod(1)}
                   aria-label="Next period"
-                  className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                  className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <ArrowRight className="h-4 w-4" />
                 </button>
@@ -1387,6 +1415,12 @@ export default function TimesheetView({
                         <p className="font-medium text-slate-900">
                           {entry.task}
                         </p>
+
+                        {entry.description && (
+                          <p className="mt-1 text-xs text-slate-500">
+                            {entry.description}
+                          </p>
+                        )}
 
                         <p className="mt-0.5 text-xs text-slate-500">
                           {getProjectName(entry.projectId, projects)}
@@ -1523,6 +1557,12 @@ export default function TimesheetView({
                               {entry.task}
                             </p>
 
+                            {entry.description && (
+                              <p className="mt-1 text-xs text-slate-500">
+                                {entry.description}
+                              </p>
+                            )}
+
                             <p className="mt-0.5 truncate text-xs text-slate-500">
                               {getProjectName(entry.projectId, projects)} ·{" "}
                               {entry.billable
@@ -1560,7 +1600,8 @@ export default function TimesheetView({
                               disabled={
                                 !hasLoaded ||
                                 isSaving ||
-                                dateIsSubmitted
+                                dateIsSubmitted ||
+                                date > todayString
                               }
                               aria-label={`${entry.task}, ${dateLabel(
                                 date,
@@ -1781,7 +1822,7 @@ export default function TimesheetView({
             >
               <label className="block">
                 <span className="mb-1.5 block text-sm font-medium text-slate-700">
-                  Task / activity
+                  Task
                 </span>
 
                 <input
@@ -1794,6 +1835,23 @@ export default function TimesheetView({
                   required
                   placeholder="e.g. Feature development"
                   className="h-11 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-700 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                />
+              </label>
+
+              <label className="block">
+                <span className="mb-1.5 block text-sm font-medium text-slate-700">
+                  Description
+                </span>
+
+                <textarea
+                  value={newDescription}
+                  onChange={(event) =>
+                    setNewDescription(event.target.value)
+                  }
+                  maxLength={500}
+                  rows={3}
+                  placeholder="Describe the work completed..."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-700 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
                 />
               </label>
 

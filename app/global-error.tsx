@@ -41,11 +41,11 @@ export default function GlobalError({
         <main className="flex h-screen w-full items-center justify-center overflow-y-auto bg-gradient-to-br from-slate-50 via-indigo-50/20 to-slate-100/70 p-4 sm:p-6">
           <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xl shadow-slate-200/50 sm:p-8">
             <div className="mb-6 flex items-center justify-between border-b border-slate-100 pb-4">
-              <div className="rounded-xl border border-slate-200/80 bg-white px-2.5 py-1.5 shadow-xs">
+              <div>
                 {/* Standard img ensures logo loads even when Next layout/image runtime fails */}
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
-                  src="/logo.png"
+                  src="/teens-hrm-logo.png"
                   alt="Teens Software Solutions Logo"
                   className="h-auto w-24 object-contain sm:w-28"
                 />

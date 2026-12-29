@@ -147,7 +147,7 @@ const [formData, setFormData] = useState<
     company_name: employee?.company_name || "",
 
     // Salary Information
-    salary: employee?.salary || undefined,
+    salary: employee?.salary ?? undefined,
 
     // Bank & Identity Information
     bank_account_holder_name: employee?.bank_account_holder_name || "",

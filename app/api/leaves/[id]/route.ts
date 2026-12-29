@@ -1,29 +1,26 @@
-import { NextResponse } from "next/server";
-import { DataStore } from "@/lib/data-store";
+
+import { NextRequest, NextResponse } from "next/server";
 import {
   createClient,
   createAdminClient,
 } from "@/lib/supabase-server";
-import { requireHrPermission } from "@/lib/hr-permissions";
 
 export const dynamic = "force-dynamic";
 
-function getIndiaDate(): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Kolkata",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
-}
+type RouteContext = {
+  params: Promise<{ id: string }>;
+};
 
 export async function PATCH(
-  request: Request,
-  { params }: { params: Promise<{ id: string }> }
+  request: NextRequest,
+  context: RouteContext
 ) {
   try {
-    // Verify the logged-in HR user
+    const { id } = await context.params;
+
     const supabase = await createClient();
+    const admin = await createAdminClient();
+
     const {
       data: { user },
       error: authError,
@@ -31,185 +28,221 @@ export async function PATCH(
 
     if (authError || !user) {
       return NextResponse.json(
-        { success: false, error: "Unauthorized" },
+        { success: false, error: "Unauthorized." },
         { status: 401 }
       );
     }
 
-    const { id } = await params;
-    const body = await request.json();
+    // Validate Project Manager account.
+    const { data: manager, error: managerError } = await admin
+      .from("employees")
+      .select("id, designation, status")
+      .eq("user_id", user.id)
+      .maybeSingle();
 
-    const { status, rejectionReason } = body;
+    if (managerError) throw managerError;
 
-    if (status !== "approved" && status !== "rejected") {
+    if (!manager) {
+      return NextResponse.json(
+        { success: false, error: "Employee record not found." },
+        { status: 404 }
+      );
+    }
+
+    if (
+      manager.designation?.trim().toLowerCase() !== "manager" ||
+      manager.status?.toLowerCase() !== "active"
+    ) {
+      return NextResponse.json(
+        { success: false, error: "Project Manager access required." },
+        { status: 403 }
+      );
+    }
+
+    // Read request body.
+    let body: {
+      action?: string;
+      reason?: string;
+    };
+
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json(
+        { success: false, error: "Invalid request body." },
+        { status: 400 }
+      );
+    }
+
+    const action = body.action?.trim().toLowerCase();
+    const reason = body.reason?.trim() || null;
+
+    if (!["approve", "reject"].includes(action || "")) {
       return NextResponse.json(
         {
           success: false,
-          error: "Status must be approved or rejected.",
+          error: "Action must be approve or reject.",
         },
         { status: 400 }
       );
     }
 
-    // Read the leave request before reviewing it
-    const adminSupabase = await createAdminClient();
-
-    const { data: leaveRequest, error: leaveError } =
-      await adminSupabase
-        .from("leave_requests")
-        .select("id, employee_id, start_date, end_date, status")
-        .eq("id", id)
-        .single();
-
-    if (leaveError || !leaveRequest) {
+    if (action === "reject" && !reason) {
       return NextResponse.json(
         {
           success: false,
-          error: leaveError?.message || "Leave request not found.",
+          error: "Rejection reason is required.",
+        },
+        { status: 400 }
+      );
+    }
+
+    // 1. Get projects created by this Project Manager.
+    const { data: projects, error: projectError } = await admin
+      .from("projects")
+      .select("id")
+      .eq("created_by_employee_id", manager.id);
+
+    if (projectError) throw projectError;
+
+    const projectIds = (projects || []).map((project) => project.id);
+
+    if (projectIds.length === 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "No projects found for this Manager.",
+        },
+        { status: 403 }
+      );
+    }
+
+    // 2. Get employees assigned directly to these projects.
+    const { data: projectEmployees, error: employeeError } = await admin
+      .from("employees")
+      .select("id")
+      .in("project_id", projectIds);
+
+    if (employeeError) throw employeeError;
+
+    // 3. Get Reporting Managers assigned through project_reporting_managers.
+    const { data: assignments, error: assignmentError } = await admin
+      .from("project_reporting_managers")
+      .select("reporting_manager_employee_id")
+      .in("project_id", projectIds)
+      .eq("is_active", true);
+
+    if (assignmentError) throw assignmentError;
+
+    const reportingManagerIds = (assignments || [])
+      .map((assignment) => assignment.reporting_manager_employee_id)
+      .filter(Boolean);
+
+    // 4. Combine employee IDs.
+    const employeeIds = [
+      ...new Set([
+        ...(projectEmployees || []).map((employee) => employee.id),
+        ...reportingManagerIds,
+      ]),
+    ];
+
+    if (employeeIds.length === 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "No employees are assigned to your projects.",
         },
         { status: 404 }
       );
     }
 
-    // Only pending leave requests can be reviewed.
-    if (leaveRequest.status !== "pending") {
-      return NextResponse.json(
-        {
-          success: false,
-          error: `This leave request cannot be reviewed because its current status is "${leaveRequest.status}".`,
-        },
-        { status: 409 }
-      );
-    }
-
-    const { data: targetEmp } = await adminSupabase
-      .from("employees")
-      .select("department_id")
-      .eq("id", leaveRequest.employee_id)
+    // 5. Verify that this leave request belongs to an employee
+    // assigned to one of this Project Manager's projects.
+    const { data: leave, error: leaveError } = await admin
+      .from("leave_requests")
+      .select("id, employee_id, status")
+      .eq("id", id)
       .maybeSingle();
 
-    const guard = await requireHrPermission(
-      "leave.requests",
-      status === "approved" ? "approve" : "reject",
-      {
-        targetDepartmentId: targetEmp?.department_id ?? null,
-        targetEmployeeId: leaveRequest.employee_id,
-      }
-    );
+    if (leaveError) throw leaveError;
 
-    if (!guard.ok) {
-      return NextResponse.json(
-        { success: false, error: guard.error },
-        { status: guard.status }
-      );
-    }
-
-
-    // HR can review a leave request only on its start date (IST).
-    const today = getIndiaDate();
-
-
-    if (leaveRequest.start_date < today) {
-      const { data: expiredRequest, error: expiryError } =
-        await adminSupabase
-          .from("leave_requests")
-          .update({ status: "expired" })
-          .eq("id", id)
-          .eq("status", "pending")
-          .lt("start_date", today)
-          .select("id")
-          .maybeSingle();
-
-      if (expiryError) {
-        throw new Error(
-          `Could not expire overdue leave request: ${expiryError.message}`
-        );
-      }
-
+    if (!leave || !employeeIds.includes(leave.employee_id)) {
       return NextResponse.json(
         {
           success: false,
-          expired: Boolean(expiredRequest),
-          error: "This leave request has expired. HR can no longer review it.",
+          error: "Leave request not found or access denied.",
+        },
+        { status: 404 }
+      );
+    }
+
+    // 6. Only pending_manager requests can be processed.
+    if (leave.status !== "pending_manager") {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            `Leave request is not awaiting Manager approval. Current status: ${leave.status}`,
         },
         { status: 409 }
       );
     }
 
-    // Keep the existing leave-review and balance logic
-    const success = await DataStore.reviewLeaveRequest({
-      requestId: id,
-      status,
-      reviewerId: user.id,
-      rejectionReason,
-    });
+    // 7. Approve or reject.
+    const updateData =
+      action === "approve"
+        ? {
+            status: "pending_hr",
+            manager_reviewed_by: manager.id,
+            manager_reviewed_at: new Date().toISOString(),
+            manager_rejection_reason: null,
+          }
+        : {
+            status: "rejected",
+            manager_reviewed_by: manager.id,
+            manager_reviewed_at: new Date().toISOString(),
+            manager_rejection_reason: reason,
+          };
 
-    if (!success) {
+    const { data: updatedLeave, error: updateError } = await admin
+      .from("leave_requests")
+      .update(updateData)
+      .eq("id", id)
+      .eq("status", "pending_manager")
+      .select("*")
+      .maybeSingle();
+
+    if (updateError) throw updateError;
+
+    if (!updatedLeave) {
       return NextResponse.json(
         {
           success: false,
-          error: "Unable to review this leave request.",
+          error: "This leave request has already been processed.",
         },
-        { status: 400 }
+        { status: 409 }
       );
-    }
-
-    // Create a notification for the employee
-    const title =
-      status === "approved"
-        ? "Leave Request Approved"
-        : "Leave Request Rejected";
-
-    const dateRange = `${leaveRequest.start_date} to ${leaveRequest.end_date}`;
-
-    const message =
-      status === "approved"
-        ? `Your leave request (${dateRange}) has been approved by HR.`
-        : `Your leave request (${dateRange}) has been rejected by HR.${
-            rejectionReason
-              ? ` Reason: ${rejectionReason}`
-              : ""
-          }`;
-
-    const { error: notificationError } = await adminSupabase
-      .from("notifications")
-      .insert({
-        employee_id: leaveRequest.employee_id,
-        title,
-        message,
-        type: "leave",
-        is_read: false,
-      });
-
-    if (notificationError) {
-      // Leave review has succeeded, so don't report the review itself as failed.
-      console.error(
-        "Failed to create employee leave notification:",
-        notificationError.message
-      );
-
-      return NextResponse.json({
-        success: true,
-        notificationCreated: false,
-        notificationMessage:
-          "Leave was reviewed, but the employee notification could not be saved. Check the notifications table in Supabase.",
-      });
     }
 
     return NextResponse.json({
       success: true,
-      notificationCreated: true,
+      message:
+        action === "approve"
+          ? "Leave approved and forwarded to HR."
+          : "Leave request rejected.",
+      request: updatedLeave,
     });
-  } catch (error: unknown) {
-    const message =
-      error instanceof Error
-        ? error.message
-        : "An unexpected error occurred.";
-
-    console.error("Leave review API error:", message);
+  } catch (error) {
+    console.error("Project Manager leave PATCH error:", error);
 
     return NextResponse.json(
-      { success: false, error: message },
+      {
+        success: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Failed to update leave request.",
+      },
       { status: 500 }
     );
   }

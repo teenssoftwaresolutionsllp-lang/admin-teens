@@ -1,3 +1,4 @@
+
 import { NextResponse } from "next/server";
 import {
   createClient,
@@ -10,9 +11,24 @@ import {
 
 export const dynamic = "force-dynamic";
 
-// =========================================
-// GET INDIA TODAY
-// =========================================
+type Employee = {
+  id: string;
+  employee_id: string | null;
+  user_id: string | null;
+  reporting_manager_id: string | null;
+  is_reporting_manager: boolean | null;
+  first_name: string | null;
+  last_name: string | null;
+  email: string | null;
+  status: string | null;
+};
+
+type ApprovalManager = {
+  id: string;
+  user_id: string;
+  first_name: string | null;
+  last_name: string | null;
+};
 
 function getIndiaToday(): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -22,9 +38,9 @@ function getIndiaToday(): string {
     day: "2-digit",
   }).formatToParts(new Date());
 
-  const year = parts.find((part) => part.type === "year")!.value;
-  const month = parts.find((part) => part.type === "month")!.value;
-  const day = parts.find((part) => part.type === "day")!.value;
+  const year = parts.find((p) => p.type === "year")!.value;
+  const month = parts.find((p) => p.type === "month")!.value;
+  const day = parts.find((p) => p.type === "day")!.value;
 
   return `${year}-${month}-${day}`;
 }
@@ -53,16 +69,16 @@ async function getAuthenticatedEmployee() {
   const admin = await createAdminClient();
 
   const employeeSelect =
-    "id, employee_id, user_id, reporting_manager_id, first_name, last_name, email, status";
+    "id, employee_id, user_id, reporting_manager_id, is_reporting_manager, first_name, last_name, email, status";
 
-  const { data: userIdMatches, error: userIdError } = await admin
+  const { data: userMatches, error: userError } = await admin
     .from("employees")
     .select(employeeSelect)
     .eq("user_id", user.id)
     .limit(2);
 
-  if (userIdError) {
-    console.error("WFH employee lookup failed:", userIdError);
+  if (userError) {
+    console.error("WFH employee lookup failed:", userError);
 
     return {
       error: "Unable to verify employee account.",
@@ -70,20 +86,19 @@ async function getAuthenticatedEmployee() {
     };
   }
 
-  let employee = null;
-
-  if (userIdMatches && userIdMatches.length > 1) {
+  if (userMatches && userMatches.length > 1) {
     return {
       error: "Multiple employee accounts found. Please contact HR.",
       status: 409 as const,
     };
   }
 
-  if (userIdMatches?.length === 1) {
-    employee = userIdMatches[0];
-  }
+  let employee: Employee | null =
+    userMatches?.length === 1
+      ? (userMatches[0] as Employee)
+      : null;
 
-  // Fallback using email.
+  // Fallback using authenticated email.
   if (!employee && user.email) {
     const { data: emailMatches, error: emailError } = await admin
       .from("employees")
@@ -108,7 +123,7 @@ async function getAuthenticatedEmployee() {
     }
 
     if (emailMatches?.length === 1) {
-      employee = emailMatches[0];
+      employee = emailMatches[0] as Employee;
     }
   }
 
@@ -139,7 +154,206 @@ async function getAuthenticatedEmployee() {
 }
 
 // =========================================
-// GET: FETCH EMPLOYEE WFH REQUESTS
+// FIND PROJECT MANAGER FOR REPORTING MANAGER
+// =========================================
+
+async function getProjectManagerForReportingManager(
+  admin: Awaited<ReturnType<typeof createAdminClient>>,
+  employeeId: string
+): Promise<{
+  manager?: ApprovalManager;
+  error?: string;
+  status?: number;
+}> {
+  // Find active project assignments belonging to this RM.
+  const { data: assignments, error: assignmentError } = await admin
+    .from("project_reporting_managers")
+    .select("project_id")
+    .eq("reporting_manager_employee_id", employeeId)
+    .eq("is_active", true);
+
+  if (assignmentError) {
+    console.error("WFH RM project assignment lookup failed:", assignmentError);
+
+    return {
+      error: "Unable to find your assigned projects.",
+      status: 500,
+    };
+  }
+
+  const projectIds = [
+    ...new Set(
+      (assignments ?? [])
+        .map((item) => item.project_id)
+        .filter((id): id is string => Boolean(id))
+    ),
+  ];
+
+  if (projectIds.length === 0) {
+    return {
+      error:
+        "No active project assignment was found for your account. Please contact HR.",
+      status: 400,
+    };
+  }
+
+  // Find the employees who created those projects.
+  const { data: projects, error: projectsError } = await admin
+    .from("projects")
+    .select("created_by_employee_id")
+    .in("id", projectIds);
+
+  if (projectsError) {
+    console.error("WFH project lookup failed:", projectsError);
+
+    return {
+      error: "Unable to identify your Project Manager.",
+      status: 500,
+    };
+  }
+
+  const projectManagerIds = [
+    ...new Set(
+      (projects ?? [])
+        .map((project) => project.created_by_employee_id)
+        .filter((id): id is string => Boolean(id))
+    ),
+  ];
+
+  if (projectManagerIds.length === 0) {
+    return {
+      error:
+        "No Project Manager is linked to your assigned projects. Please contact HR.",
+      status: 400,
+    };
+  }
+
+  // In this HRMS, Project Manager accounts use designation Manager.
+  const { data: projectManagers, error: managerError } = await admin
+    .from("employees")
+    .select("id, user_id, first_name, last_name, designation, status")
+    .in("id", projectManagerIds);
+
+  if (managerError) {
+    console.error("WFH Project Manager lookup failed:", managerError);
+
+    return {
+      error: "Unable to load your Project Manager account.",
+      status: 500,
+    };
+  }
+
+  const validManagers = (projectManagers ?? []).filter((item) => {
+    const designation = String(item.designation ?? "")
+      .trim()
+      .toLowerCase();
+
+    const status = String(item.status ?? "")
+      .trim()
+      .toLowerCase();
+
+    return (
+      designation === "manager" &&
+      status === "active" &&
+      Boolean(item.user_id)
+    );
+  });
+
+  if (validManagers.length === 0) {
+    return {
+      error:
+        "Your Project Manager does not have an active linked user account. Please contact HR.",
+      status: 400,
+    };
+  }
+
+  if (validManagers.length > 1) {
+    return {
+      error:
+        "Multiple Project Managers were found for your assigned projects. Please contact HR to confirm your approval manager.",
+      status: 409,
+    };
+  }
+
+  const selected = validManagers[0];
+
+  return {
+    manager: {
+      id: selected.id,
+      user_id: selected.user_id!,
+      first_name: selected.first_name,
+      last_name: selected.last_name,
+    },
+  };
+}
+
+// =========================================
+// FIND REPORTING MANAGER FOR NORMAL EMPLOYEE
+// =========================================
+
+async function getReportingManager(
+  admin: Awaited<ReturnType<typeof createAdminClient>>,
+  reportingManagerId: string | null
+): Promise<{
+  manager?: ApprovalManager;
+  error?: string;
+  status?: number;
+}> {
+  if (!reportingManagerId) {
+    return {
+      error:
+        "No reporting manager is assigned to your account. Please contact HR.",
+      status: 400,
+    };
+  }
+
+  const { data: manager, error } = await admin
+    .from("employees")
+    .select("id, user_id, first_name, last_name, status")
+    .eq("id", reportingManagerId)
+    .maybeSingle();
+
+  if (error) {
+    console.error("WFH reporting manager lookup failed:", error);
+
+    return {
+      error: "Unable to find your reporting manager.",
+      status: 500,
+    };
+  }
+
+  if (!manager || !manager.user_id) {
+    return {
+      error:
+        "Your reporting manager does not have a linked user account. Please contact HR.",
+      status: 400,
+    };
+  }
+
+  const managerStatus = String(manager.status ?? "")
+    .trim()
+    .toLowerCase();
+
+  if (managerStatus !== "active") {
+    return {
+      error:
+        "Your reporting manager account is not active. Please contact HR.",
+      status: 400,
+    };
+  }
+
+  return {
+    manager: {
+      id: manager.id,
+      user_id: manager.user_id,
+      first_name: manager.first_name,
+      last_name: manager.last_name,
+    },
+  };
+}
+
+// =========================================
+// GET: EMPLOYEE WFH HISTORY
 // =========================================
 
 export async function GET() {
@@ -193,13 +407,14 @@ export async function GET() {
 
 // =========================================
 // POST: CREATE WFH REQUEST
-// AND NOTIFY REPORTING MANAGER
+//
+// NORMAL EMPLOYEE -> REPORTING MANAGER
+// REPORTING MANAGER -> PROJECT MANAGER
 // =========================================
 
 export async function POST(request: Request) {
   try {
     // 1. Authenticate employee.
-
     const result = await getAuthenticatedEmployee();
 
     if ("error" in result) {
@@ -211,8 +426,7 @@ export async function POST(request: Request) {
 
     const { employee, admin } = result;
 
-    // 2. Read request body.
-
+    // 2. Read body.
     let body: Record<string, unknown>;
 
     try {
@@ -235,7 +449,6 @@ export async function POST(request: Request) {
         : "";
 
     // 3. Validate date format.
-
     if (!/^\d{4}-\d{2}-\d{2}$/.test(requestDate)) {
       return NextResponse.json(
         { error: "Please provide a valid WFH date." },
@@ -244,17 +457,16 @@ export async function POST(request: Request) {
     }
 
     // 4. Validate actual calendar date.
-
     const [year, month, day] = requestDate.split("-").map(Number);
 
     const parsedDate = new Date(Date.UTC(year, month - 1, day));
 
-    const isValidCalendarDate =
+    const validDate =
       parsedDate.getUTCFullYear() === year &&
       parsedDate.getUTCMonth() === month - 1 &&
       parsedDate.getUTCDate() === day;
 
-    if (!isValidCalendarDate) {
+    if (!validDate) {
       return NextResponse.json(
         { error: "Please provide a valid calendar date." },
         { status: 400 }
@@ -262,7 +474,6 @@ export async function POST(request: Request) {
     }
 
     // 5. Prevent past dates.
-
     if (requestDate < getIndiaToday()) {
       return NextResponse.json(
         { error: "WFH requests cannot be submitted for past dates." },
@@ -271,7 +482,6 @@ export async function POST(request: Request) {
     }
 
     // 6. Validate reason.
-
     if (!reason || reason.length < 5) {
       return NextResponse.json(
         {
@@ -288,46 +498,83 @@ export async function POST(request: Request) {
       );
     }
 
-    // 7. Verify reporting manager assignment.
+    // =====================================
+    // 7. DETERMINE EMPLOYEE TYPE
+    // =====================================
 
-    if (!employee.reporting_manager_id) {
-      return NextResponse.json(
-        {
-          error:
-            "No reporting manager is assigned to your account. Please contact HR.",
-        },
-        { status: 400 }
+    // Check actual active project assignments.
+    // This is important because the is_reporting_manager
+    // flag may be false or NULL for an assigned RM.
+
+    const { data: rmAssignments, error: rmAssignmentError } =
+      await admin
+        .from("project_reporting_managers")
+        .select("project_id")
+        .eq("reporting_manager_employee_id", employee.id)
+        .eq("is_active", true);
+
+    if (rmAssignmentError) {
+      console.error(
+        "WFH Reporting Manager detection failed:",
+        rmAssignmentError
       );
-    }
-
-    const { data: manager, error: managerError } = await admin
-      .from("employees")
-      .select("id, user_id, first_name, last_name")
-      .eq("id", employee.reporting_manager_id)
-      .maybeSingle();
-
-    if (managerError) {
-      console.error("WFH manager lookup failed:", managerError);
 
       return NextResponse.json(
-        { error: "Unable to find your reporting manager." },
+        { error: "Unable to verify your reporting manager assignment." },
         { status: 500 }
       );
     }
 
-    if (!manager || !manager.user_id) {
-      return NextResponse.json(
-        {
-          error:
-            "Your reporting manager does not have a linked user account. Please contact HR.",
-        },
-        { status: 400 }
+    const hasActiveProjectAssignment =
+      (rmAssignments ?? []).length > 0;
+
+    const isReportingManager =
+      employee.is_reporting_manager === true ||
+      hasActiveProjectAssignment;
+
+    // =====================================
+    // 8. FIND APPROVAL MANAGER
+    // =====================================
+
+    let approvalManager: ApprovalManager;
+
+    if (isReportingManager) {
+      // Reporting Manager -> Project Manager.
+      const result = await getProjectManagerForReportingManager(
+        admin,
+        employee.id
       );
+
+      if (result.error || !result.manager) {
+        return NextResponse.json(
+          { error: result.error },
+          { status: result.status ?? 400 }
+        );
+      }
+
+      approvalManager = result.manager;
+    } else {
+      // Normal Employee -> Reporting Manager.
+      const result = await getReportingManager(
+        admin,
+        employee.reporting_manager_id
+      );
+
+      if (result.error || !result.manager) {
+        return NextResponse.json(
+          { error: result.error },
+          { status: result.status ?? 400 }
+        );
+      }
+
+      approvalManager = result.manager;
     }
 
-    // 8. Create WFH request for manager review.
+    // =====================================
+    // 9. CREATE WFH REQUEST
+    // =====================================
 
-    const { data, error } = await admin
+    const { data: wfhRequest, error: insertError } = await admin
       .from("wfh_requests")
       .insert({
         employee_id: employee.id,
@@ -338,15 +585,15 @@ export async function POST(request: Request) {
       .select("*")
       .single();
 
-    if (error) {
+    if (insertError) {
       console.error("WFH request creation failed:", {
-        message: error.message,
-        details: error.details,
-        hint: error.hint,
-        code: error.code,
+        message: insertError.message,
+        details: insertError.details,
+        hint: insertError.hint,
+        code: insertError.code,
       });
 
-      if (error.code === "23505") {
+      if (insertError.code === "23505") {
         return NextResponse.json(
           {
             error: "You already have a WFH request for this date.",
@@ -355,40 +602,55 @@ export async function POST(request: Request) {
         );
       }
 
-      // Temporary diagnostic response.
       return NextResponse.json(
         {
           error: "Unable to submit WFH request.",
-          details: error.message,
-          code: error.code,
-          hint: error.hint,
+          details: insertError.message,
+          code: insertError.code,
+          hint: insertError.hint,
         },
         { status: 500 }
       );
     }
 
-    // 9. Prepare employee name.
+    // =====================================
+    // 10. PREPARE NOTIFICATION
+    // =====================================
 
     const employeeName =
       `${employee.first_name ?? ""} ${employee.last_name ?? ""}`.trim() ||
       employee.employee_id ||
       "An employee";
 
-    // 10. Notify assigned reporting manager.
+    const notificationTitle = isReportingManager
+      ? "New Reporting Manager WFH Request"
+      : "New WFH Request - Manager Review";
+
+    const notificationMessage = isReportingManager
+      ? `${employeeName} has submitted a Work From Home request for ${requestDate}. Please review it as Project Manager.`
+      : `${employeeName} has submitted a Work From Home request for ${requestDate}. Please review it.`;
+
+    const notificationType = isReportingManager
+      ? "project_manager_wfh"
+      : "manager_wfh";
+
+    // =====================================
+    // 11. SEND NOTIFICATION
+    // =====================================
 
     const { error: notificationError } = await admin
       .from("notifications")
       .insert({
-        recipient_user_id: manager.user_id,
+        recipient_user_id: approvalManager.user_id,
         employee_id: employee.id,
-        title: "New WFH Request - Manager Review",
-        message: `${employeeName} has submitted a Work From Home request for ${requestDate}. Please review it.`,
-        type: "manager_wfh",
+        title: notificationTitle,
+        message: notificationMessage,
+        type: notificationType,
         is_read: false,
       });
 
     if (notificationError) {
-      console.error("WFH manager notification failed:", {
+      console.error("WFH notification failed:", {
         message: notificationError.message,
         details: notificationError.details,
         hint: notificationError.hint,
@@ -396,14 +658,25 @@ export async function POST(request: Request) {
       });
     }
 
-    // 11. Return success.
+    // =====================================
+    // 12. RETURN SUCCESS
+    // =====================================
 
     return NextResponse.json(
       {
         success: true,
-        message:
-          "WFH request submitted successfully and sent to your reporting manager.",
-        request: data,
+        message: isReportingManager
+          ? "WFH request submitted successfully and sent to your Project Manager."
+          : "WFH request submitted successfully and sent to your reporting manager.",
+        request: wfhRequest,
+        approvalManager: {
+          id: approvalManager.id,
+          name:
+            `${approvalManager.first_name ?? ""} ${approvalManager.last_name ?? ""}`.trim(),
+          type: isReportingManager
+            ? "Project Manager"
+            : "Reporting Manager",
+        },
         notificationSent: !notificationError,
       },
       { status: 201 }

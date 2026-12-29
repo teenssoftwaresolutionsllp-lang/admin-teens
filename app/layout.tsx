@@ -18,9 +18,9 @@ export const metadata: Metadata = {
   title: "Teens Software Solutions - Admin Portal",
   description: "HR Management System",
   icons: {
-    icon: "/logo.png",
-    shortcut: "/logo.png",
-    apple: "/logo.png",
+    icon: "/teens-hrm-logo.png",
+    shortcut: "/teens-hrm-logo.png",
+    apple: "/teens-hrm-logo.png",
   },
 };
 

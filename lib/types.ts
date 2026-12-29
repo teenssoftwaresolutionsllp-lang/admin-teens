@@ -205,6 +205,7 @@ export interface Employee {
   experience_level?: "fresher" | "experienced" | null;
   total_experience_years?: number | null;
   total_experience_months?: number | null;
+  educational_details?: Record<string, string>;
 
   // Workspace Permission Flags
   reporting_manager?: string | null;

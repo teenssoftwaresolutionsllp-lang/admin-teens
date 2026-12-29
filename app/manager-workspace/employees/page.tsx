@@ -5,13 +5,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
-  BriefcaseBusiness,
   RefreshCw,
   Search,
   Users,
   UserCheck,
-  FolderKanban,
-  CheckCircle2,
   UserRound,
 } from "lucide-react";
 
@@ -19,6 +16,8 @@ import Sidebar from "@/components/Sidebar";
 import Header from "@/components/Header";
 import { createClient as createSupabaseBrowserClient } from "@/lib/supabase-browser";
 import type { Profile } from "@/lib/types";
+
+type EmployeeFilter = "all" | "assigned" | "unassigned";
 
 type ProjectEmployee = {
   id: string;
@@ -28,6 +27,7 @@ type ProjectEmployee = {
   designation: string;
   reportingManager: string;
   projects: string[];
+  hasProject: boolean;
   status: string;
 };
 
@@ -37,11 +37,26 @@ type DashboardResponse = {
   success: boolean;
   employees?: EmployeeApiRecord[];
   projectEmployees?: EmployeeApiRecord[];
+  projects?: EmployeeApiRecord[];
   message?: string;
 };
 
+// --------------------------------------------------
+// HELPERS
+// --------------------------------------------------
+
+function normalizeStatus(status: string) {
+  return status.trim().toLowerCase().replaceAll("_", " ");
+}
+
+function isActiveEmployee(employee: ProjectEmployee) {
+  const status = normalizeStatus(employee.status);
+
+  return status === "active" || status === "working";
+}
+
 function getStatusClass(status: string) {
-  const value = status.toLowerCase().replaceAll("_", " ");
+  const value = normalizeStatus(status);
 
   if (value === "active" || value === "working") {
     return "bg-emerald-50 text-emerald-700";
@@ -63,14 +78,16 @@ function getStatusClass(status: string) {
 }
 
 function getInitials(name: string) {
-  return name
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0])
-    .join("")
-    .toUpperCase();
+  return (
+    name
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part) => part[0])
+      .join("")
+      .toUpperCase() || "NA"
+  );
 }
 
 function getString(
@@ -87,6 +104,10 @@ function getString(
 
   return "";
 }
+
+// --------------------------------------------------
+// MAP EMPLOYEE
+// --------------------------------------------------
 
 function mapEmployee(record: EmployeeApiRecord): ProjectEmployee {
   const firstName = getString(record, "first_name", "firstName");
@@ -105,24 +126,51 @@ function mapEmployee(record: EmployeeApiRecord): ProjectEmployee {
   let projects: string[] = [];
 
   if (Array.isArray(rawProjects)) {
-    projects = rawProjects.map((item) => {
-      if (typeof item === "string") return item;
+    projects = rawProjects
+      .map((item) => {
+        if (typeof item === "string") return item;
 
-      if (item && typeof item === "object") {
-        const project = item as Record<string, unknown>;
-        return getString(project, "name", "project_name") || "Unnamed Project";
-      }
+        if (item && typeof item === "object") {
+          const project = item as EmployeeApiRecord;
 
-      return "";
-    }).filter(Boolean);
-  } else {
-    const singleProject = getString(
-      record,
-      "project_name",
-      "projectName"
-    );
+          return (
+            getString(project, "name", "project_name", "projectName") ||
+            "Unnamed Project"
+          );
+        }
 
-    if (singleProject) projects = [singleProject];
+        return "";
+      })
+      .filter(Boolean);
+  }
+
+  const singleProject = getString(
+    record,
+    "project_name",
+    "projectName"
+  );
+
+  if (singleProject && projects.length === 0) {
+    projects = [singleProject];
+  }
+
+  // project_id is important because some API responses
+  // return the project ID without returning project names.
+  const projectId = getString(
+    record,
+    "project_id",
+    "projectId"
+  );
+
+  const projectIds = record.project_ids;
+
+  const hasProject =
+    Boolean(projectId) ||
+    projects.length > 0 ||
+    (Array.isArray(projectIds) && projectIds.length > 0);
+
+  if (hasProject && projects.length === 0) {
+    projects = ["Project Assigned"];
   }
 
   return {
@@ -135,23 +183,32 @@ function mapEmployee(record: EmployeeApiRecord): ProjectEmployee {
     ),
     name,
     email: getString(record, "email", "work_email"),
-    designation: getString(
-      record,
-      "designation",
-      "job_title",
-      "position"
-    ) || "Not Assigned",
-    reportingManager: getString(
-      record,
-      "reporting_manager",
-      "reportingManager",
-      "manager_name",
-      "managerName"
-    ) || "Not Assigned",
+    designation:
+      getString(
+        record,
+        "designation",
+        "job_title",
+        "position"
+      ) || "Not Assigned",
+    reportingManager:
+      getString(
+        record,
+        "reporting_manager",
+        "reportingManager",
+        "manager_name",
+        "managerName"
+      ) || "Not Assigned",
     projects,
-    status: getString(record, "status", "employment_status") || "Unknown",
+    hasProject,
+    status:
+      getString(record, "status", "employment_status") ||
+      "Unknown",
   };
 }
+
+// --------------------------------------------------
+// MAIN PAGE
+// --------------------------------------------------
 
 export default function ProjectEmployeesPage() {
   const router = useRouter();
@@ -161,12 +218,20 @@ export default function ProjectEmployeesPage() {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const [employees, setEmployees] = useState<ProjectEmployee[]>([]);
+
+  const [employeeFilter, setEmployeeFilter] =
+    useState<EmployeeFilter>("all");
+
   const [search, setSearch] = useState("");
   const [selectedStatus, setSelectedStatus] = useState("all");
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  // Load logged-in profile
+  // --------------------------------------------------
+  // LOAD PROFILE
+  // --------------------------------------------------
+
   useEffect(() => {
     let cancelled = false;
 
@@ -184,11 +249,12 @@ export default function ProjectEmployeesPage() {
           return;
         }
 
-        const { data: profileData, error: profileError } = await supabase
-          .from("profiles")
-          .select("*")
-          .eq("id", user.id)
-          .maybeSingle();
+        const { data: profileData, error: profileError } =
+          await supabase
+            .from("profiles")
+            .select("*")
+            .eq("id", user.id)
+            .maybeSingle();
 
         if (profileError) throw profileError;
 
@@ -221,9 +287,13 @@ export default function ProjectEmployeesPage() {
       } catch (err) {
         console.error("Profile loading error:", err);
 
-        if (!cancelled) router.replace("/login");
+        if (!cancelled) {
+          router.replace("/login");
+        }
       } finally {
-        if (!cancelled) setProfileLoading(false);
+        if (!cancelled) {
+          setProfileLoading(false);
+        }
       }
     }
 
@@ -234,16 +304,22 @@ export default function ProjectEmployeesPage() {
     };
   }, [router]);
 
-  // Load employees
+  // --------------------------------------------------
+  // LOAD EMPLOYEES
+  // --------------------------------------------------
+
   const loadEmployees = useCallback(async () => {
     setLoading(true);
     setError("");
 
     try {
-      const response = await fetch("/api/project-manager/dashboard", {
-        method: "GET",
-        cache: "no-store",
-      });
+      const response = await fetch(
+        "/api/project-manager/dashboard",
+        {
+          method: "GET",
+          cache: "no-store",
+        }
+      );
 
       const result: DashboardResponse = await response.json();
 
@@ -253,10 +329,45 @@ export default function ProjectEmployeesPage() {
         );
       }
 
-      const records =
-        result.projectEmployees ?? result.employees ?? [];
+      let records: EmployeeApiRecord[] = [];
 
-      setEmployees(records.map(mapEmployee));
+      // Preferred response: all employees, including
+      // employees without project assignments.
+      if (Array.isArray(result.employees)) {
+        records = result.employees;
+      } else if (Array.isArray(result.projectEmployees)) {
+        records = result.projectEmployees;
+      } else if (Array.isArray(result.projects)) {
+        // Fallback: collect assigned employees from projects.
+        records = result.projects.flatMap((project) => {
+          const assigned = project.assignedEmployees;
+
+          if (!Array.isArray(assigned)) return [];
+
+          return assigned.map((employee) => ({
+            ...(employee as EmployeeApiRecord),
+            project_id: project.id,
+            project_name: project.name,
+          }));
+        });
+      }
+
+      const mappedEmployees = records
+        .map(mapEmployee)
+        .filter((employee) => employee.id);
+
+      // Remove duplicate employees if they appear in
+      // multiple project records.
+      const uniqueEmployees = Array.from(
+        new Map(
+          mappedEmployees.map((employee) => [
+            employee.id,
+            employee,
+          ])
+        ).values()
+      );
+
+      setEmployees(uniqueEmployees);
     } catch (err) {
       console.error("Project employees loading error:", err);
 
@@ -270,11 +381,13 @@ export default function ProjectEmployeesPage() {
     }
   }, []);
 
+  // --------------------------------------------------
+  // INITIAL LOAD
+  // --------------------------------------------------
 
-  // Load projects when the page opens
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      loadEmployees();
+      void loadEmployees();
     }, 0);
 
     return () => {
@@ -282,11 +395,60 @@ export default function ProjectEmployeesPage() {
     };
   }, [loadEmployees]);
 
-  // Search and status filter
+  // --------------------------------------------------
+  // EMPLOYEE COUNTS
+  // --------------------------------------------------
+
+  const activeEmployees = useMemo(() => {
+    return employees.filter(isActiveEmployee);
+  }, [employees]);
+
+  const assignedEmployeeList = useMemo(() => {
+    return activeEmployees.filter(
+      (employee) => employee.hasProject
+    );
+  }, [activeEmployees]);
+
+  const unassignedEmployeeList = useMemo(() => {
+    return activeEmployees.filter(
+      (employee) => !employee.hasProject
+    );
+  }, [activeEmployees]);
+
+  const assignedEmployees = assignedEmployeeList.length;
+  const unassignedEmployees = unassignedEmployeeList.length;
+
+  // --------------------------------------------------
+  // CARD FILTER
+  // --------------------------------------------------
+
+  const selectedEmployees = useMemo(() => {
+    switch (employeeFilter) {
+      case "assigned":
+        return assignedEmployeeList;
+
+      case "unassigned":
+        return unassignedEmployeeList;
+
+      case "all":
+      default:
+        return activeEmployees;
+    }
+  }, [
+    employeeFilter,
+    activeEmployees,
+    assignedEmployeeList,
+    unassignedEmployeeList,
+  ]);
+
+  // --------------------------------------------------
+  // SEARCH AND STATUS FILTER
+  // --------------------------------------------------
+
   const filteredEmployees = useMemo(() => {
     const query = search.trim().toLowerCase();
 
-    return employees.filter((employee) => {
+    return selectedEmployees.filter((employee) => {
       const matchesSearch =
         !query ||
         [
@@ -303,31 +465,39 @@ export default function ProjectEmployeesPage() {
 
       const matchesStatus =
         selectedStatus === "all" ||
-        employee.status.toLowerCase() === selectedStatus;
+        normalizeStatus(employee.status) === selectedStatus;
 
       return matchesSearch && matchesStatus;
     });
-  }, [employees, search, selectedStatus]);
+  }, [selectedEmployees, search, selectedStatus]);
 
-  const assignedEmployees = employees.filter(
-    (employee) => employee.projects.length > 0
-  ).length;
+  // --------------------------------------------------
+  // AVAILABLE STATUSES
+  // --------------------------------------------------
 
-  const unassignedEmployees =
-    employees.length - assignedEmployees;
-
-  const totalProjectAssignments = employees.reduce(
-    (total, employee) => total + employee.projects.length,
-    0
-  );
-
-  const uniqueStatuses = Array.from(
-    new Set(
-      employees.map((employee) =>
-        employee.status.toLowerCase()
+  const uniqueStatuses = useMemo(() => {
+    return Array.from(
+      new Set(
+        employees.map((employee) =>
+          normalizeStatus(employee.status)
+        )
       )
-    )
-  );
+    ).sort();
+  }, [employees]);
+
+  // --------------------------------------------------
+  // TABLE HEADING
+  // --------------------------------------------------
+
+  const tableHeading = {
+    all: "All Active Employees",
+    assigned: "Assigned Employees",
+    unassigned: "Unassigned Employees",
+  }[employeeFilter];
+
+  // --------------------------------------------------
+  // RENDER
+  // --------------------------------------------------
 
   return (
     <div className="flex h-[100dvh] min-h-0 w-full overflow-hidden bg-[#F4F6FB] text-slate-900">
@@ -347,6 +517,7 @@ export default function ProjectEmployeesPage() {
         {profileLoading ? (
           <div className="flex h-16 shrink-0 items-center justify-center border-b border-slate-200 bg-white">
             <RefreshCw className="h-5 w-5 animate-spin text-blue-600" />
+
             <span className="ml-2 text-xs text-slate-500">
               Loading workspace...
             </span>
@@ -392,6 +563,7 @@ export default function ProjectEmployeesPage() {
                   size={15}
                   className={loading ? "animate-spin" : ""}
                 />
+
                 Refresh
               </button>
             </section>
@@ -400,6 +572,7 @@ export default function ProjectEmployeesPage() {
             {error && (
               <div className="flex items-center gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
                 <AlertCircle size={18} />
+
                 <span className="flex-1">{error}</span>
 
                 <button
@@ -412,32 +585,63 @@ export default function ProjectEmployeesPage() {
               </div>
             )}
 
-            {/* STATISTICS */}
-            <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            {/* STATISTICS CARDS */}
+            <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
 
-              <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+              {/* ACTIVE EMPLOYEES */}
+              <button
+                type="button"
+                aria-pressed={employeeFilter === "all"}
+                onClick={() => setEmployeeFilter("all")}
+                className={`rounded-xl border bg-white p-5 text-left shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md ${
+                  employeeFilter === "all"
+                    ? "border-blue-500 ring-2 ring-blue-100"
+                    : "border-slate-200"
+                }`}
+              >
                 <div className="flex items-center justify-between">
                   <p className="text-sm text-slate-500">
-                    Total Employees
+                    Active Employees
                   </p>
+
                   <Users size={22} className="text-blue-600" />
                 </div>
 
                 <h2 className="mt-3 text-3xl font-bold text-slate-900">
-                  {employees.length}
+                  {activeEmployees.length}
                 </h2>
 
                 <p className="mt-1 text-xs text-slate-400">
-                  Employees returned by API
+                  Total active employees
                 </p>
-              </div>
 
-              <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                {/* <p className="mt-3 text-[10px] font-semibold text-blue-600">
+                  {employeeFilter === "all"
+                    ? "Currently selected"
+                    : "Click to view all"}
+                </p> */}
+              </button>
+
+              {/* ASSIGNED EMPLOYEES */}
+              <button
+                type="button"
+                aria-pressed={employeeFilter === "assigned"}
+                onClick={() => setEmployeeFilter("assigned")}
+                className={`rounded-xl border bg-white p-5 text-left shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md ${
+                  employeeFilter === "assigned"
+                    ? "border-emerald-500 ring-2 ring-emerald-100"
+                    : "border-slate-200"
+                }`}
+              >
                 <div className="flex items-center justify-between">
                   <p className="text-sm text-slate-500">
                     Assigned Employees
                   </p>
-                  <UserCheck size={22} className="text-emerald-600" />
+
+                  <UserCheck
+                    size={22}
+                    className="text-emerald-600"
+                  />
                 </div>
 
                 <h2 className="mt-3 text-3xl font-bold text-slate-900">
@@ -445,16 +649,36 @@ export default function ProjectEmployeesPage() {
                 </h2>
 
                 <p className="mt-1 text-xs text-slate-400">
-                  Employees with projects
+                  Active employees with projects
                 </p>
-              </div>
 
-              <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                {/* <p className="mt-3 text-[10px] font-semibold text-emerald-600">
+                  {employeeFilter === "assigned"
+                    ? "Currently selected"
+                    : "Click to view assigned employees"}
+                </p> */}
+              </button>
+
+              {/* UNASSIGNED EMPLOYEES */}
+              <button
+                type="button"
+                aria-pressed={employeeFilter === "unassigned"}
+                onClick={() => setEmployeeFilter("unassigned")}
+                className={`rounded-xl border bg-white p-5 text-left shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md ${
+                  employeeFilter === "unassigned"
+                    ? "border-orange-500 ring-2 ring-orange-100"
+                    : "border-slate-200"
+                }`}
+              >
                 <div className="flex items-center justify-between">
                   <p className="text-sm text-slate-500">
                     Unassigned Employees
                   </p>
-                  <UserRound size={22} className="text-orange-600" />
+
+                  <UserRound
+                    size={22}
+                    className="text-orange-600"
+                  />
                 </div>
 
                 <h2 className="mt-3 text-3xl font-bold text-slate-900">
@@ -462,44 +686,38 @@ export default function ProjectEmployeesPage() {
                 </h2>
 
                 <p className="mt-1 text-xs text-slate-400">
-                  Employees without projects
+                  Active employees without projects
                 </p>
-              </div>
 
-              <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-                <div className="flex items-center justify-between">
-                  <p className="text-sm text-slate-500">
-                    Project Assignments
-                  </p>
-                  <FolderKanban size={22} className="text-violet-600" />
-                </div>
-
-                <h2 className="mt-3 text-3xl font-bold text-slate-900">
-                  {totalProjectAssignments}
-                </h2>
-
-                <p className="mt-1 text-xs text-slate-400">
-                  Total employee-project links
-                </p>
-              </div>
+                {/* <p className="mt-3 text-[10px] font-semibold text-orange-600">
+                  {employeeFilter === "unassigned"
+                    ? "Currently selected"
+                    : "Click to view unassigned employees"}
+                </p> */}
+              </button>
 
             </section>
 
             {/* EMPLOYEE LIST */}
             <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
 
+              {/* SEARCH AND FILTER */}
               <div className="flex flex-col justify-between gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:p-5">
+
                 <div>
                   <h2 className="text-base font-bold text-slate-900">
-                    All Project Employees
+                    {tableHeading}
                   </h2>
 
                   <p className="mt-1 text-xs text-slate-500">
-                    Showing {filteredEmployees.length} of {employees.length} employees
+                    Showing {filteredEmployees.length} of{" "}
+                    {selectedEmployees.length} employees
                   </p>
                 </div>
 
                 <div className="flex flex-col gap-2 sm:flex-row">
+
+                  {/* SEARCH */}
                   <div className="relative w-full sm:w-64">
                     <Search
                       size={16}
@@ -509,12 +727,15 @@ export default function ProjectEmployeesPage() {
                     <input
                       type="text"
                       value={search}
-                      onChange={(event) => setSearch(event.target.value)}
+                      onChange={(event) =>
+                        setSearch(event.target.value)
+                      }
                       placeholder="Search employees..."
                       className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 text-xs outline-none focus:border-blue-400 focus:bg-white"
                     />
                   </div>
 
+                  {/* STATUS FILTER */}
                   <select
                     value={selectedStatus}
                     onChange={(event) =>
@@ -530,12 +751,15 @@ export default function ProjectEmployeesPage() {
                       </option>
                     ))}
                   </select>
+
                 </div>
               </div>
 
+              {/* EMPLOYEE CONTENT */}
               {loading ? (
                 <div className="flex min-h-[220px] items-center justify-center gap-3 text-sm text-slate-500">
                   <RefreshCw size={18} className="animate-spin" />
+
                   Loading employees...
                 </div>
               ) : filteredEmployees.length === 0 ? (
@@ -548,9 +772,26 @@ export default function ProjectEmployeesPage() {
 
                   <p className="mt-1 text-xs text-slate-400">
                     {search || selectedStatus !== "all"
-                      ? "Try changing your search or filter."
-                      : "There are no project employees available."}
+                      ? "Try changing your search or status filter."
+                      : employeeFilter === "assigned"
+                        ? "There are no active employees with project assignments."
+                        : employeeFilter === "unassigned"
+                          ? "There are no active employees without project assignments."
+                          : "There are no active employees available."}
                   </p>
+
+                  {(search || selectedStatus !== "all") && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearch("");
+                        setSelectedStatus("all");
+                      }}
+                      className="mt-4 rounded-lg bg-blue-50 px-4 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                    >
+                      Clear Filters
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="overflow-x-auto">
@@ -558,6 +799,7 @@ export default function ProjectEmployeesPage() {
 
                     <thead>
                       <tr className="border-b border-slate-100 bg-slate-50 text-xs text-slate-500">
+
                         <th className="px-5 py-4 font-semibold">
                           Employee
                         </th>
@@ -577,6 +819,7 @@ export default function ProjectEmployeesPage() {
                         <th className="px-4 py-4 font-semibold">
                           Status
                         </th>
+
                       </tr>
                     </thead>
 
@@ -586,9 +829,11 @@ export default function ProjectEmployeesPage() {
                           key={employee.id}
                           className="border-b border-slate-100 last:border-0 hover:bg-slate-50"
                         >
+
                           {/* EMPLOYEE */}
                           <td className="px-5 py-4">
                             <div className="flex items-center gap-3">
+
                               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-blue-100 text-xs font-bold text-blue-700">
                                 {getInitials(employee.name)}
                               </div>
@@ -606,6 +851,7 @@ export default function ProjectEmployeesPage() {
                                   {employee.email || "No email"}
                                 </p>
                               </div>
+
                             </div>
                           </td>
 
@@ -621,22 +867,25 @@ export default function ProjectEmployeesPage() {
                                 size={15}
                                 className="text-blue-500"
                               />
+
                               {employee.reportingManager}
                             </div>
                           </td>
 
                           {/* PROJECTS */}
                           <td className="px-4 py-4">
-                            {employee.projects.length > 0 ? (
+                            {employee.hasProject ? (
                               <div className="flex max-w-[280px] flex-wrap gap-1.5">
-                                {employee.projects.map((project, index) => (
-                                  <span
-                                    key={`${employee.id}-${index}`}
-                                    className="rounded-full bg-blue-50 px-2.5 py-1 text-[10px] font-semibold text-blue-700"
-                                  >
-                                    {project}
-                                  </span>
-                                ))}
+                                {employee.projects.map(
+                                  (project, index) => (
+                                    <span
+                                      key={`${employee.id}-${index}`}
+                                      className="rounded-full bg-blue-50 px-2.5 py-1 text-[10px] font-semibold text-blue-700"
+                                    >
+                                      {project}
+                                    </span>
+                                  )
+                                )}
                               </div>
                             ) : (
                               <span className="text-xs text-slate-400">
@@ -655,6 +904,7 @@ export default function ProjectEmployeesPage() {
                               {employee.status.replaceAll("_", " ")}
                             </span>
                           </td>
+
                         </tr>
                       ))}
                     </tbody>
@@ -663,6 +913,7 @@ export default function ProjectEmployeesPage() {
                 </div>
               )}
 
+              {/* FOOTER */}
               <div className="border-t border-slate-100 px-5 py-3">
                 <p className="text-[11px] text-slate-500">
                   {filteredEmployees.length} employees displayed

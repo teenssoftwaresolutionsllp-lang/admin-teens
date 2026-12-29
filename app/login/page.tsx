@@ -7,9 +7,9 @@ export default async function LoginPage() {
       <div className="max-w-md w-full space-y-6">
         <div className="text-center">
           <div className="flex justify-center mb-5">
-            <div className="bg-white p-3.5 rounded-2xl shadow-sm border border-slate-200/80 inline-block">
+            <div className="inline-block">
               <Image 
-                src="/logo.png" 
+                src="/teens-hrm-logo.png"
                 alt="Teens Software Solutions Logo" 
                 width={220}
                 height={60}

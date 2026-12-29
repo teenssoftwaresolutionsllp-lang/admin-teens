@@ -350,9 +350,9 @@ export default function ErrorScreen({
         {/* Brand Header */}
         <div className="mb-6 flex items-center justify-between border-b border-slate-100 pb-4">
           <div className="flex items-center gap-3">
-            <div className="rounded-xl border border-slate-200/80 bg-white px-2.5 py-1.5 shadow-xs">
+            <div>
               <Image
-                src="/logo.png"
+                src="/teens-hrm-logo.png"
                 alt="Teens Software Solutions Logo"
                 width={120}
                 height={34}

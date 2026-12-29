@@ -394,7 +394,7 @@ export async function POST(
 
     // 9. Load the company logo.
     const logoResponse = await fetch(
-      new URL("/logo.png", baseUrl),
+      new URL("/teens-hrm-logo.png", baseUrl),
       { cache: "no-store" }
     );
 
@@ -749,7 +749,7 @@ export async function POST(
             contentType: "application/pdf",
           },
           {
-            filename: "logo.png",
+            filename: "teens-hrm-logo.png",
             content: logoBuffer,
             contentType: "image/png",
             contentId: "company-logo",

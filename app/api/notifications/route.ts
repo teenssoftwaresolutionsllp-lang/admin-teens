@@ -27,16 +27,38 @@ function jsonResponse(
 async function getAuthenticatedUser() {
   const supabase = await createClient();
 
-  const {
-    data: { user },
-    error,
-  } = await supabase.auth.getUser();
+  const { data, error } = await supabase.auth.getUser();
 
-  if (error || !user) {
-    return null;
+  if (error) {
+    console.error("Notification authentication failed:", {
+      message: error.message,
+      name: error.name,
+      status: error.status,
+    });
   }
 
-  return user;
+  return { user: data.user, error };
+}
+
+function authenticationFailure(
+  error?: { message: string; name?: string; status?: number } | null
+) {
+  const temporaryFailure =
+    error?.name === "AuthRetryableFetchError" ||
+    error?.name === "AbortError" ||
+    error?.status === 0 ||
+    (error?.status !== undefined && error.status >= 500);
+
+  return jsonResponse(
+    {
+      success: false,
+      error: temporaryFailure
+        ? "Authentication service temporarily unavailable."
+        : "Unauthorized",
+      ...(temporaryFailure ? { retryable: true } : {}),
+    },
+    temporaryFailure ? 503 : 401
+  );
 }
 
 async function getEmployeeId(
@@ -93,18 +115,14 @@ async function isReportingManager(
 // GET: Fetch notifications for the logged-in user.
 export async function GET() {
   try {
-    const user = await getAuthenticatedUser();
+    const { user, error: authError } = await getAuthenticatedUser();
 
     if (!user) {
-      return jsonResponse(
-        {
-          success: false,
-          error: "Unauthorized",
-          notifications: [],
-          unreadCount: 0,
-        },
-        401
-      );
+      const response = authenticationFailure(authError);
+      if (response.status === 503) {
+        response.headers.set("Retry-After", "5");
+      }
+      return response;
     }
 
     const admin = await createAdminClient();
@@ -225,16 +243,14 @@ export async function GET() {
 // PATCH: Mark one notification or all notifications as read.
 export async function PATCH(request: Request) {
   try {
-    const user = await getAuthenticatedUser();
+    const { user, error: authError } = await getAuthenticatedUser();
 
     if (!user) {
-      return jsonResponse(
-        {
-          success: false,
-          error: "Unauthorized",
-        },
-        401
-      );
+      const response = authenticationFailure(authError);
+      if (response.status === 503) {
+        response.headers.set("Retry-After", "5");
+      }
+      return response;
     }
 
     const admin = await createAdminClient();

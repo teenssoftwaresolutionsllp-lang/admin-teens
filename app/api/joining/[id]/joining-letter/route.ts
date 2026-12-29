@@ -397,7 +397,7 @@ export async function POST(
 
     // 14. Read the company logo.
     const logoBuffer = await readFile(
-      path.join(process.cwd(), "public", "logo.png")
+      path.join(process.cwd(), "public", "teens-hrm-logo.png")
     );
 
     const fullName =
@@ -488,7 +488,7 @@ export async function POST(
             contentType: "application/pdf",
           },
           {
-            filename: "logo.png",
+            filename: "teens-hrm-logo.png",
             content: logoBuffer,
             contentType: "image/png",
             contentId: "company-logo",
