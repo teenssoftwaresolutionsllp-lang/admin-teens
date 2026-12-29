@@ -53,6 +53,7 @@ export default function BenchEmployeesDirectoryPage() {
   const [sortAsc, setSortAsc] = useState(true);
   const [page, setPage] = useState(1);
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
+  const [nowMs] = useState(() => Date.now());
 
   const [selectedEmpId, setSelectedEmpId] = useState<string | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -113,7 +114,6 @@ export default function BenchEmployeesDirectoryPage() {
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
     fetch("/api/bench-manager/employees")
       .then((res) => res.json())
       .then((data) => {
@@ -576,7 +576,7 @@ export default function BenchEmployeesDirectoryPage() {
                   new Date().toISOString().slice(0, 10);
                 const benchDays = Math.max(
                   0,
-                  Math.floor((Date.now() - new Date(start).getTime()) / 86400000)
+                  Math.floor((nowMs - new Date(start).getTime()) / 86400000)
                 );
                 const presentDays = detailData.attendanceHistory.filter((a) =>
                   String(a.status || "").toLowerCase().includes("present")

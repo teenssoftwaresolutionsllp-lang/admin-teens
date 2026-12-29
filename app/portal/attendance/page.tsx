@@ -69,7 +69,9 @@ export default async function EmployeeAttendancePage() {
   const baseProject =
     assignedProject ||
     retainedProject ||
-    retainedCalendarProject;
+    retainedCalendarProject ||
+    projects[0] ||
+    null;
 
   if (!baseProject) {
     return (

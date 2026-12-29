@@ -51,7 +51,22 @@ export default function BenchReviewsPage() {
   }
 
   useEffect(() => {
-    load();
+    let active = true;
+    fetch("/api/bench-manager/reviews")
+      .then((res) => res.json())
+      .then((json) => {
+        if (!active) return;
+        if (json.success) {
+          setEmployees(json.employees || []);
+          setReviews(json.reviews || []);
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   function clearError(field: string) {

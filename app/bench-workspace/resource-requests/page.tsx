@@ -62,7 +62,22 @@ export default function ResourceRequestsPage() {
   }
 
   useEffect(() => {
-    load();
+    let active = true;
+    fetch("/api/bench-manager/resource-requests")
+      .then((res) => res.json())
+      .then((json) => {
+        if (!active) return;
+        if (json.success) {
+          setRequests(json.requests || []);
+          setCandidates(json.eligibleCandidates || []);
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   async function handleNominate(e: React.FormEvent) {

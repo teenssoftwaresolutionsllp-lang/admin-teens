@@ -75,7 +75,22 @@ export default function SkillsReadinessPage() {
   }
 
   useEffect(() => {
-    load();
+    let active = true;
+    fetch("/api/bench-manager/skills-readiness")
+      .then((res) => res.json())
+      .then((json) => {
+        if (!active) return;
+        if (json.success) {
+          setEmployees(json.employees || []);
+          setSkills(json.skills || []);
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   async function handleSaveSkill(e: React.FormEvent) {

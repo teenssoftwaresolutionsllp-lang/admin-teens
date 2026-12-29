@@ -198,8 +198,55 @@ export default function ReportingManagersPage() {
   }, []);
 
   useEffect(() => {
-    void loadReportingManagers();
-  }, [loadReportingManagers]);
+    let active = true;
+    fetch("/api/reporting-managers", {
+      method: "GET",
+      cache: "no-store",
+    })
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || "Failed to load reporting managers.");
+        }
+        return data;
+      })
+      .then((data) => {
+        if (!active) return;
+        const managers: ReportingManager[] = (
+          Array.isArray(data.reportingManagers) ? data.reportingManagers : []
+        ).map((manager: Record<string, unknown>) => ({
+          id: String(manager.id || ""),
+          employee_id: String(manager.employee_id || ""),
+          name: String(manager.name || "Unknown Manager"),
+          email: String(manager.email || ""),
+          designation: String(manager.designation || "Reporting Manager"),
+          department: String(manager.department || "Unassigned"),
+          status: String(manager.status || "active"),
+          assignedEmployees: Number(manager.assignedEmployees || 0),
+          workload:
+            typeof manager.workload === "number" ? manager.workload : null,
+          color: String(manager.color || "blue"),
+        }));
+        setReportingManagers(managers);
+        setError("");
+      })
+      .catch((err) => {
+        console.error("Reporting managers loading error:", err);
+        if (active) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Unable to load reporting managers."
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Search reporting managers
   const filteredManagers = useMemo(() => {
