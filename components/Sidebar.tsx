@@ -1,31 +1,35 @@
-
 "use client";
 
 import Image from "next/image";
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import type { ElementType } from "react";
 
 import {
   Award,
+  BadgeCheck,
   Banknote,
+  Briefcase,
   CalendarCheck,
+  ClipboardList,
+  Plane,
   CalendarClock,
   CalendarDays,
   CalendarHeart,
   CheckSquare,
   ChevronDown,
-  Settings,
   ChevronRight,
   Clock,
   Database,
   FileText,
-  FileUserIcon,
+  FileUser,
   Globe,
   LayoutDashboard,
   ListChecks,
+  ListTodo,
   LogOut,
+  LayoutGrid,
   PanelLeftClose,
   PanelLeftOpen,
   ShieldCheck,
@@ -33,7 +37,10 @@ import {
   UserPlus,
   UserRound,
   Users,
-  X,
+  FolderKanban,
+  GitCompareArrows,
+  ArrowLeft,
+  Settings,
 } from "lucide-react";
 
 import type { UserRole } from "@/lib/types";
@@ -52,8 +59,12 @@ interface SidebarProps {
   currentPath?: string;
   avatarUrl?: string | null;
   designation?: string | null;
+  restrictedResignedAccess?: boolean;
   isReportingManager?: boolean;
   isBenchManager?: boolean;
+  isProjectManager?: boolean;
+  isManager?: boolean;
+  isHR?: boolean;
   mobileOpen?: boolean;
   onMobileClose?: () => void;
 }
@@ -61,16 +72,38 @@ interface SidebarProps {
 function SidebarContent({
   role,
   designation,
+  restrictedResignedAccess = false,
   isReportingManager = false,
   isBenchManager = false,
+  isProjectManager = false,
+  isManager = false,
+  isHR = false,
   mobileOpen = false,
   onMobileClose,
 }: SidebarProps) {
   const pathname = usePathname();
-  const router = useRouter();
   const searchParams = useSearchParams();
 
   const [isCollapsed, setIsCollapsed] = useState(false);
+  const [isBenchEmployee, setIsBenchEmployee] = useState(false);
+
+  useEffect(() => {
+    if (role !== "employee" || isBenchManager || isReportingManager || isManager) {
+      return;
+    }
+    let active = true;
+    fetch("/api/employees/bench-tasks")
+      .then((res) => res.json())
+      .then((json) => {
+        if (active && json.success) {
+          setIsBenchEmployee(json.isBenchEmployee !== false);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [role, isBenchManager, isReportingManager, isManager]);
 
   const [openMenus, setOpenMenus] = useState<string[]>([
     "Employees",
@@ -79,18 +112,61 @@ function SidebarContent({
     "Attendance & Shifts",
   ]);
 
-  // Read saved sidebar state only after the component mounts.
-  useEffect(() => {
-    try {
-      const savedState =
-        window.localStorage.getItem("sidebar-collapsed");
+  // ==========================================
+  // ROUTE DETECTION
+  // ==========================================
 
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setIsCollapsed(savedState === "true");
-    } catch (error) {
-      console.error("Unable to read sidebar state:", error);
-    }
-  }, []);
+  const isManagerRoute =
+    pathname === "/manager" ||
+    pathname.startsWith("/manager/");
+
+  const isBenchManagerRoute =
+    pathname === "/bench-workspace" ||
+    pathname.startsWith("/bench-workspace/");
+
+  // PROJECT MANAGER ROUTES
+  const isProjectManagerRoute =
+    pathname === "/project-manager" ||
+    pathname.startsWith("/project-manager/") ||
+    pathname === "/manager-workspace" ||
+    pathname.startsWith("/manager-workspace/");
+
+  // ==========================================
+  // MOBILE SCROLL LOCK
+  // ==========================================
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+
+    const previousOverflow = document.body.style.overflow;
+
+    document.body.style.overflow = "hidden";
+
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onMobileClose?.();
+      }
+    };
+
+    window.addEventListener("keydown", handleEscape);
+
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", handleEscape);
+    };
+  }, [mobileOpen, onMobileClose]);
+
+  // ==========================================
+  // CLOSE MOBILE DRAWER AFTER NAVIGATION
+  // ==========================================
+
+  useEffect(() => {
+    onMobileClose?.();
+  }, [pathname, onMobileClose]);
+
+  // ==========================================
+  // SIDEBAR COLLAPSE
+  // ==========================================
 
   const toggleSidebar = () => {
     setIsCollapsed((previous) => {
@@ -117,6 +193,10 @@ function SidebarContent({
     );
   };
 
+  // ==========================================
+  // LOGOUT
+  // ==========================================
+
   const handleLogout = async () => {
     try {
       const response = await fetch("/api/auth/logout", {
@@ -124,25 +204,19 @@ function SidebarContent({
         credentials: "include",
       });
 
-      if (!response.ok) {
-        throw new Error(
-          `Logout failed with status ${response.status}.`
-        );
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.error || "Unable to logout.");
       }
 
-      try {
-        window.localStorage.removeItem("profile-avatar-url");
-      } catch (error) {
-        console.error(
-          "Unable to clear local profile photo:",
-          error
-        );
-      }
+      localStorage.removeItem("profile-avatar-url");
+      localStorage.removeItem("sidebar-collapsed");
 
-      router.push("/login");
-      router.refresh();
+      window.location.replace("/login");
     } catch (error) {
       console.error("Logout failed:", error);
+      window.alert("Logout failed. Please try again.");
     }
   };
 
@@ -160,7 +234,13 @@ function SidebarContent({
     {
       name: "Offers & Pre-Onboarding",
       href: "/dashboard/joining",
-      icon: FileUserIcon,
+      icon: FileUser,
+      roles: ["hr"],
+    },
+    {
+      name: "Onboarding",
+      href: "/dashboard/employees/add",
+      icon: UserPlus,
       roles: ["hr"],
     },
 
@@ -181,69 +261,31 @@ function SidebarContent({
       roles: ["ceo", "hr"],
       children: [
         {
-          name: "Add New Employee",
-          href: "/dashboard/employees/add",
-          icon: UserPlus,
-          roles: ["hr"],
-        },
-        {
           name: "Employee Directory",
           href: "/dashboard/employees",
           icon: Users,
           roles: ["ceo", "hr"],
         },
         {
-          name: "Joining",
-          href: "/dashboard/employees?status=joining",
-          icon: UserPlus,
-          roles: ["ceo", "hr"],
+          name: "Assign Reporting Manager",
+          href: "/dashboard/employees/reporting-managers",
+          icon: UserCheck,
+          roles: ["hr"],
+        },
+        {
+          name: "Promotions",
+          href: "/dashboard/promotions",
+          icon: Award,
+          roles: ["hr", "ceo"],
         },
         // {
-        //   name: "Terminated",
-        //   href: "/dashboard/employees?status=terminated",
-        //   icon: UserX,
-        //   roles: ["ceo", "hr"],
-        // },
-        // {
-        //   name: "Layoff",
-        //   href: "/dashboard/employees?status=laid_off",
-        //   icon: UserMinus,
-        //   roles: ["ceo", "hr"],
-        // },
-        // {
-        //   name: "Resignation",
-        //   icon: CalendarClock,
-        //   roles: ["ceo", "hr"],
-        //   children: [
-        //     {
-        //       name: "On Notice",
-        //       href: "/dashboard/employees?status=resigned&notice=notice_period",
-        //       icon: Clock,
-        //       roles: ["ceo", "hr"],
-        //     },
-        //     {
-        //       name: "Notice Completed",
-        //       href: "/dashboard/employees?status=resigned&notice=notice_completed",
-        //       icon: CalendarCheck,
-        //       roles: ["ceo", "hr"],
-        //     },
-        //     {
-        //       name: "Early Released",
-        //       href: "/dashboard/employees?status=resigned&notice=early_release",
-        //       icon: UserMinus,
-        //       roles: ["ceo", "hr"],
-        //     },
-        //   ],
+        //   name: "Joining",
+        //   href: "/dashboard/employees?status=joining",
+        //   icon: UserPlus,
+        //   roles: ["hr"],
         // },
       ],
     },
-
-    // {
-    //   name: "Add Employee",
-    //   href: "/dashboard/employees/add",
-    //   icon: UserPlus,
-    //   roles: ["hr"],
-    // },
 
     {
       name: "Approval Hub",
@@ -293,13 +335,6 @@ function SidebarContent({
     },
 
     {
-      name: "Events",
-      href: "/dashboard/events",
-      icon: CalendarHeart,
-      roles: ["ceo", "hr"],
-    },
-
-    {
       name: "Payroll",
       icon: Banknote,
       roles: ["ceo", "hr"],
@@ -320,7 +355,10 @@ function SidebarContent({
     },
 
     {
-      name: role === "hr" ? "Events & Holiday Calendar" : "Projects & Calendars",
+      name:
+        role === "hr"
+          ? "Events & Holiday Calendar"
+          : "Projects & Calendars",
       href: "/dashboard/projects",
       icon: role === "hr" ? CalendarDays : Globe,
       roles: ["ceo", "hr"],
@@ -348,30 +386,37 @@ function SidebarContent({
     {
       name: "Dashboard",
       href: "/portal",
-      icon: UserCheck,
+      icon: LayoutDashboard,
       roles: ["employee"],
     },
-
     {
       name: "My Profile",
       href: "/portal/profile",
       icon: UserCheck,
       roles: ["employee"],
     },
-
     {
       name: "Attendance",
       href: "/portal/attendance",
       icon: Clock,
       roles: ["employee"],
     },
-
     {
       name: "Timesheet",
       href: "/portal/timesheet",
       icon: CalendarClock,
       roles: ["employee"],
     },
+    ...(isBenchEmployee && role === "employee" && !isBenchManager && !isReportingManager && !isManager
+      ? [
+          {
+            name: "My Tasks",
+            href: "/portal/tasks",
+            icon: ListTodo,
+            roles: ["employee"] as ("employee" | "hr" | "ceo")[],
+          },
+        ]
+      : []),
 
     ...(isTeamReportDesignation(designation)
       ? [
@@ -390,54 +435,216 @@ function SidebarContent({
       icon: CalendarDays,
       roles: ["employee"],
     },
-
-    // {
-    //   name: "Apply Leave",
-    //   href: "/portal/leaves?view=apply",
-    //   icon: CalendarDays,
-    //   roles: ["employee"],
-    // },
-
-    // Employee Events page
     {
       name: "Events",
       href: "/portal/event",
       icon: CalendarHeart,
       roles: ["employee"],
     },
-
     {
-      name: "Compensations",
+      name: "Compensation",
       href: "/portal/payslips",
       icon: FileText,
       roles: ["employee"],
     },
-
     {
       name: "Rewards & Recognition",
       href: "/portal/rewards",
       icon: Award,
       roles: ["employee"],
     },
-
     {
       name: "LMS",
       href: "/portal/lms",
       icon: UserCheck,
       roles: ["employee"],
     },
-
     {
       name: "Policies",
       href: "/portal/policies",
-      icon: UserCheck,
+      icon: ShieldCheck,
       roles: ["employee"],
     },
-
     {
       name: "My Resignation",
       href: "/portal/resignation",
       icon: FileText,
+      roles: ["employee"],
+    },
+    ...(isReportingManager ||
+    isBenchManager ||
+    isProjectManager ||
+    isManager ||
+    isHR
+      ? [
+          {
+            name: "Switch Workspace",
+            href: "/workspace",
+            icon: ArrowLeft,
+            roles: ["employee"] as UserRole[],
+          },
+        ]
+      : []),
+  ];
+
+  // ==========================================
+  // REPORTING MANAGER MENU
+  // ==========================================
+
+// ==========================================
+// REPORTING MANAGER MENU
+// ==========================================
+
+const reportingManagerNavItems: SidebarNavItem[] = [
+  {
+    name: "Home",
+    href: "/manager",
+    icon: LayoutDashboard,
+    roles: ["employee"],
+  },
+  {
+    name: "Projects",
+    href: "/manager/projects",
+    icon: FolderKanban,
+    roles: ["employee"],
+  },
+  {
+    name: "Assign Task",
+    href: "/manager/assign-task",
+    icon: ListChecks,
+    roles: ["employee"],
+  },
+  {
+    name: "Attendance & Timesheet",
+    href: "/manager/attendance-timesheet",
+    icon: GitCompareArrows,
+    roles: ["employee"],
+  },
+  {
+    name: "Leaves",
+    href: "/manager/leaves",
+    icon: CalendarDays,
+    roles: ["employee"],
+  },
+  {
+    name: "Team Members",
+    href: "/manager/team",
+    icon: Users,
+    roles: ["employee"],
+  },
+  {
+    name: "Account Settings",
+    href: "/manager/settings",
+    icon: Settings,
+    roles: ["employee"],
+  },
+  {
+    name: "Switch Workspace",
+    href: "/workspace",
+    icon: ArrowLeft,
+    roles: ["employee"],
+  },
+];
+
+  // ==========================================
+  // BENCH MANAGER MENU
+  // ==========================================
+
+  const benchManagerNavItems: SidebarNavItem[] = [
+    { name: "Dashboard", href: "/bench-workspace", icon: LayoutDashboard, roles: ["employee"] },
+    { name: "Bench Employees", href: "/bench-workspace/employees", icon: Users, roles: ["employee"] },
+    { name: "Employee Bench Duration", href: "/bench-workspace/bench-aging", icon: Clock, roles: ["employee"] },
+    { name: "Attendance & Timesheet", href: "/bench-workspace/attendance-timesheet", icon: GitCompareArrows, roles: ["employee"] },
+    { name: "Technical Tasks", href: "/bench-workspace/tasks", icon: ListTodo, roles: ["employee"] },
+    { name: "Skills & Readiness", href: "/bench-workspace/skills-readiness", icon: BadgeCheck, roles: ["employee"] },
+    { name: "Resource Requests", href: "/bench-workspace/resource-requests", icon: FolderKanban, roles: ["employee"] },
+    { name: "Allocations", href: "/bench-workspace/allocations", icon: Briefcase, roles: ["employee"] },
+    { name: "Leave & WFH", href: "/bench-workspace/leaves", icon: Plane, roles: ["employee"] },
+    { name: "Performance Reviews", href: "/bench-workspace/reviews", icon: ClipboardList, roles: ["employee"] },
+    { name: "Switch Workspace", href: "/workspace", icon: ArrowLeft, roles: ["employee"] },
+  ];
+
+  // ==========================================
+  // PROJECT MANAGER MENU
+  // ==========================================
+
+  const projectManagerNavItems: SidebarNavItem[] = [
+    {
+      name: "Dashboard",
+      href: "/manager-workspace",
+      icon: LayoutDashboard,
+      roles: ["employee"],
+    },
+    {
+      name: "Projects",
+      href: "/manager-workspace/projects",
+      icon: FolderKanban,
+      roles: ["employee"],
+    },
+    {
+      name: "Project Assignments",
+      href: "/manager-workspace/assignments",
+      icon: GitCompareArrows,
+      roles: ["employee"],
+    },
+    {
+      name: "Reporting Managers",
+      href: "/manager-workspace/reporting-managers",
+      icon: UserCheck,
+      roles: ["employee"],
+    },
+    {
+      name: "Project Employees",
+      href: "/manager-workspace/employees",
+      icon: Users,
+      roles: ["employee"],
+    },
+    {
+    name: "Reporting Manager Attendance",
+    href: "/manager-workspace/attendance-timesheet",
+    icon: CalendarCheck,
+    roles: ["employee"],
+  },
+  {
+      name: "Leave & WFH Approvals",
+      href: "/manager-workspace/leave&wfhapproval",
+      icon: CheckSquare,
+      roles: ["employee"],
+    },
+    // {
+    //   name: "Task Management",
+    //   href: "/manager-workspace/tasks",
+    //   icon: ListTodo,
+    //   roles: ["employee"],
+    // },
+    // {
+    //   name: "Kanban Board",
+    //   href: "/manager-workspace/kanban",
+    //   icon: LayoutGrid,
+    //   roles: ["employee"],
+    // },
+    // {
+    //   name: "Project Calendar",
+    //   href: "/manager-workspace/calendar",
+    //   icon: CalendarDays,
+    //   roles: ["employee"],
+    // },
+    {
+      name: "Project Reports",
+      href: "/manager-workspace/reports",
+      icon: FileText,
+      roles: ["employee"],
+    },
+    {
+      name: "Account Settings",
+      href: "/manager-workspace/settings",
+      icon: Settings,
+      roles: ["employee"],
+    },
+    {
+      name: "Switch Workspace",
+      href: "/workspace",
+      icon: ArrowLeft,
       roles: ["employee"],
     },
   ];
@@ -446,39 +653,33 @@ function SidebarContent({
   // VISIBLE SIDEBAR ITEMS
   // ==========================================
 
-  const managerNavItems: SidebarNavItem[] = [
-    {
-      name: "Overview",
-      href: "/manager",
-      icon: LayoutDashboard,
-      roles: ["employee"],
-    },
-  ];
+  const unavailableAwsRoutes = new Set([
+    "/manager/assign-task",
+    "/manager/leaves",
+    "/manager-workspace/attendance-timesheet",
+    "/manager-workspace/leave&wfhapproval",
+    "/manager-workspace/reports",
+    "/manager-workspace/settings",
+  ]);
 
-  const benchManagerNavItems: SidebarNavItem[] = [
-    {
-      name: "Overview",
-      href: "/bench-workspace",
-      icon: LayoutDashboard,
-      roles: ["employee"],
-    },
-    {
-      name: "Attendance & Timesheet",
-      href: "/bench-workspace/attendance-timesheet",
-      icon: CalendarCheck,
-      roles: ["employee"],
-    },
-  ];
-
-  const visibleItems = (
-    isBenchManager
-      ? benchManagerNavItems
-      : isReportingManager
-        ? managerNavItems
-        : role === "employee"
-          ? employeeNavItems
-          : adminNavItems
-  ).filter((item) => item.roles.includes(role));
+  const visibleItems: SidebarNavItem[] = (
+    role === "employee"
+      ? restrictedResignedAccess
+        ? employeeNavItems.filter((item) =>
+            ["My Profile", "Compensation"].includes(item.name)
+          )
+        : isProjectManager || isProjectManagerRoute
+          ? projectManagerNavItems
+          : isBenchManagerRoute
+            ? benchManagerNavItems
+            : isManagerRoute
+              ? reportingManagerNavItems
+              : employeeNavItems
+      : adminNavItems
+  ).filter((item) =>
+    item.roles.includes(role) &&
+    (!item.href || !unavailableAwsRoutes.has(item.href))
+  );
 
   // ==========================================
   // ACTIVE ROUTE CHECK
@@ -518,7 +719,7 @@ function SidebarContent({
     (item.children?.some(hasActiveChild) ?? false);
 
   // ==========================================
-  // RENDER SIDEBAR ITEMS
+  // RENDER NAVIGATION ITEMS
   // ==========================================
 
   const renderNavItem = (
@@ -527,7 +728,8 @@ function SidebarContent({
   ) => {
     const children =
       item.children?.filter((child) =>
-        child.roles.includes(role)
+        child.roles.includes(role) &&
+        (!child.href || !unavailableAwsRoutes.has(child.href))
       ) ?? [];
 
     const hasChildren = children.length > 0;
@@ -594,24 +796,28 @@ function SidebarContent({
     return (
       <Link
         key={`${level}-${item.name}`}
-        onClick={onMobileClose}
         href={item.href ?? "#"}
+        onClick={() => onMobileClose?.()}
         title={isCollapsed ? item.name : undefined}
         aria-current={isActive ? "page" : undefined}
-        className={`flex w-full items-center rounded-lg py-2.5 transition-all ${
+        className={`flex w-full min-w-0 items-center rounded-lg py-2.5 transition-all ${
           isCollapsed
             ? "justify-center px-2"
             : "gap-3 px-3"
         } ${
           isActive
-            ? "bg-indigo-600 text-white font-medium shadow-sm"
+            ? "bg-indigo-600 font-medium text-white shadow-sm"
             : "text-slate-300 hover:bg-slate-800 hover:text-white"
         }`}
       >
         <Icon className="h-4 w-4 shrink-0" />
 
         <span
-          className={isCollapsed ? "sr-only" : "text-sm"}
+          className={
+            isCollapsed
+              ? "sr-only"
+              : "min-w-0 text-sm"
+          }
         >
           {item.name}
         </span>
@@ -625,122 +831,158 @@ function SidebarContent({
 
   return (
     <>
+      {/* MOBILE BACKDROP */}
+
       {mobileOpen && (
         <button
           type="button"
-          aria-label="Close navigation"
+          aria-label="Close navigation menu"
           onClick={onMobileClose}
-          className="fixed inset-0 z-40 bg-black/50 md:hidden"
+          className="fixed inset-0 z-40 bg-slate-950/50 md:hidden"
         />
       )}
+
+      {/* SIDEBAR */}
+
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex h-dvh w-72 flex-shrink-0 flex-col bg-slate-900 text-white shadow-lg transition-transform duration-200 md:relative md:inset-auto md:z-20 md:h-screen md:w-auto md:translate-x-0 ${
-          mobileOpen ? "translate-x-0" : "-translate-x-full md:translate-x-0"
-        } ${isCollapsed ? "md:w-[72px]" : "md:w-64"}`}
-      >
-      {/* LOGO AND HEADER */}
+        id="app-sidebar"
+        aria-label="Main navigation"
+        className={`
+          fixed inset-y-0 left-0 z-50
+          flex h-dvh w-72 min-h-0 flex-col
+          overflow-hidden bg-slate-900 text-white shadow-xl
+          transition-transform duration-300 ease-in-out
 
-      <div
-        className={`flex items-center border-b border-slate-800 p-4 sm:p-5 ${
-          isCollapsed ? "justify-center" : "gap-3"
-        }`}
-      >
-        <div className="shrink-0 rounded-lg bg-white p-1">
-          <Image
-            src="/logo.png"
-            alt="Teens Software Solutions Logo"
-            width={50}
-            height={32}
-            className="object-contain"
-            style={{ width: "30px", height: "auto" }}
-          />
-        </div>
+          md:relative md:inset-auto md:z-20
+          md:h-dvh md:flex-none md:shrink-0
+          md:translate-x-0 md:shadow-none
+          md:transition-[width]
 
-        <div className={isCollapsed ? "hidden" : "min-w-0 flex-1"}>
-          <span className="block text-sm font-semibold leading-tight sm:text-base">
-            Teens Software
-          </span>
+          ${
+            mobileOpen
+              ? "translate-x-0"
+              : "-translate-x-full"
+          }
 
-          <span className="text-[10px] font-medium uppercase tracking-wide text-slate-400">
-            {isBenchManager
-              ? "Bench Manager Workspace"
-              : isReportingManager
-                ? "Reporting Manager Workspace"
-                : role === "employee"
-                  ? "Employee Portal"
-                  : `${role?.toUpperCase() || "USER"} Workspace`}
-          </span>
-        </div>
-        <button
-          type="button"
-          aria-label="Close navigation"
-          onClick={onMobileClose}
-          className="ml-auto rounded-lg p-2 text-slate-300 hover:bg-slate-800 md:hidden"
-        >
-          <X className="h-5 w-5" />
-        </button>
-      </div>
-
-      {/* NAVIGATION MENU */}
-
-      <div className="flex-1 overflow-y-auto px-3 py-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        <div className="space-y-1">
-          {visibleItems.map((item) => renderNavItem(item))}
-        </div>
-      </div>
-
-      {/* SIDEBAR FOOTER */}
-
-      <div className="border-t border-slate-800 p-3">
-        <div
-          className={`flex items-center ${
+          ${
             isCollapsed
-              ? "flex-col gap-2"
-              : "gap-2"
+              ? "md:w-[72px]"
+              : "md:w-[256px]"
+          }
+        `}
+      >
+        {/* LOGO AND HEADER */}
+
+        <div
+          className={`flex min-h-[84px] shrink-0 items-center border-b border-slate-800 p-4 sm:p-5 ${
+            isCollapsed
+              ? "justify-center"
+              : "flex-col items-start justify-center gap-1.5"
           }`}
         >
-          <button
-            type="button"
-            onClick={toggleSidebar}
-            aria-label={
-              isCollapsed ? "Expand sidebar" : "Collapse sidebar"
-            }
-            title={
-              isCollapsed ? "Expand sidebar" : "Collapse sidebar"
-            }
-            className="hidden h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white md:inline-flex"
-          >
-            {isCollapsed ? (
-              <PanelLeftOpen className="h-4 w-4" />
-            ) : (
-              <PanelLeftClose className="h-4 w-4" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleLogout}
-            title={isCollapsed ? "Sign Out" : undefined}
-            className={`flex items-center rounded-lg py-2 text-left text-slate-300 transition-colors hover:bg-slate-800 hover:text-white ${
-              isCollapsed
-                ? "justify-center px-2"
-                : "flex-1 justify-start gap-3 px-3"
+          <div
+            className={`shrink-0 rounded-md bg-white ${
+              isCollapsed ? "p-1" : "px-2 py-1"
             }`}
           >
-            <LogOut className="h-4 w-4 shrink-0 text-slate-400" />
+            <Image
+              src="/dashboard-teens-hrm-logo.png"
+              alt="Teens HRM"
+              width={846}
+              height={158}
+              unoptimized
+              loading="eager"
+              className="rounded-sm object-contain"
+              style={{
+                width: isCollapsed ? "36px" : "188px",
+                height: "auto",
+              }}
+            />
+          </div>
 
-            <span
-              className={
-                isCollapsed
-                  ? "sr-only"
-                  : "text-sm font-medium leading-none"
-              }
-            >
-              Sign Out
+          <div className={isCollapsed ? "hidden" : "w-full min-w-0"}>
+            <span className="block w-full truncate text-center text-[10px] font-medium uppercase tracking-wide text-slate-400">
+              {role === "employee"
+                ? isProjectManager || isProjectManagerRoute
+                  ? "Project Manager Portal"
+                  : isBenchManager
+                    ? "Bench Manager Portal"
+                    : isReportingManager
+                      ? "Reporting Manager Portal"
+                      : "Employee Portal"
+                : `${role?.toUpperCase() || "USER"} Workspace`}
             </span>
-          </button>
+          </div>
         </div>
-      </div>
+
+        {/* NAVIGATION MENU */}
+
+        <div className="dashboard-sidebar-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3 py-4">
+          <div className="space-y-1">
+            {visibleItems.map((item) => renderNavItem(item))}
+          </div>
+        </div>
+
+        {/* SIDEBAR FOOTER */}
+
+        <div className="shrink-0 border-t border-slate-800 p-3">
+          <div
+            className={`flex items-center ${
+              isCollapsed
+                ? "flex-col gap-2"
+                : "gap-2"
+            }`}
+          >
+            {/* COLLAPSE BUTTON */}
+
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              aria-label={
+                isCollapsed
+                  ? "Expand sidebar"
+                  : "Collapse sidebar"
+              }
+              title={
+                isCollapsed
+                  ? "Expand sidebar"
+                  : "Collapse sidebar"
+              }
+              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white md:inline-flex"
+            >
+              {isCollapsed ? (
+                <PanelLeftOpen className="h-4 w-4" />
+              ) : (
+                <PanelLeftClose className="h-4 w-4" />
+              )}
+            </button>
+
+            {/* LOGOUT */}
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              title={isCollapsed ? "Sign Out" : undefined}
+              className={`flex min-w-0 items-center rounded-lg py-2 text-left text-slate-300 transition-colors hover:bg-slate-800 hover:text-white ${
+                isCollapsed
+                  ? "justify-center px-2"
+                  : "flex-1 justify-start gap-3 px-3"
+              }`}
+            >
+              <LogOut className="h-4 w-4 shrink-0 text-slate-400" />
+
+              <span
+                className={
+                  isCollapsed
+                    ? "sr-only"
+                    : "text-sm font-medium leading-none"
+                }
+              >
+                Sign Out
+              </span>
+            </button>
+          </div>
+        </div>
       </aside>
     </>
   );

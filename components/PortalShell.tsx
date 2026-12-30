@@ -14,6 +14,7 @@ export default function PortalShell({
   restrictedResignedAccess = false,
   isReportingManager = false,
   isBenchManager = false,
+  isProjectManager = false,
   dashboardMode = false,
 }: {
   children: React.ReactNode;
@@ -23,6 +24,7 @@ export default function PortalShell({
   restrictedResignedAccess?: boolean;
   isReportingManager?: boolean;
   isBenchManager?: boolean;
+  isProjectManager?: boolean;
   dashboardMode?: boolean;
 }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -44,6 +46,7 @@ export default function PortalShell({
         role={shellRole}
         isReportingManager={isReportingManager}
         isBenchManager={isBenchManager}
+        isProjectManager={isProjectManager}
         avatarUrl={employeePhotoUrl}
         designation={employeeDesignation}
         mobileOpen={mobileMenuOpen}
@@ -54,6 +57,7 @@ export default function PortalShell({
           profile={headerProfile}
           isReportingManager={isReportingManager}
           isBenchManager={isBenchManager}
+          isProjectManager={isProjectManager}
           onMenuClick={() => setMobileMenuOpen(true)}
         />
         <main className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">

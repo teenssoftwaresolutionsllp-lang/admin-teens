@@ -22,6 +22,7 @@ interface HeaderProps {
   profile: Profile;
   isReportingManager?: boolean;
   isBenchManager?: boolean;
+  isProjectManager?: boolean;
   onMenuClick?: () => void;
 }
 
@@ -39,6 +40,7 @@ export default function Header({
   profile,
   isReportingManager = false,
   isBenchManager = false,
+  isProjectManager = false,
   onMenuClick,
 }: HeaderProps) {
   const pathname = usePathname();
@@ -60,6 +62,12 @@ export default function Header({
 
   const getPageTitle = () => {
     if (pathname === "/manager") return "Manager Overview";
+
+    if (pathname === "/manager-workspace") return "Project Manager Dashboard";
+    if (pathname.startsWith("/manager-workspace/projects")) return "Projects";
+    if (pathname.startsWith("/manager-workspace/assignments")) return "Project Assignments";
+    if (pathname.startsWith("/manager-workspace/reporting-managers")) return "Reporting Managers";
+    if (pathname.startsWith("/manager-workspace/employees")) return "Project Employees";
 
     if (pathname === "/dashboard") {
       return profile.role === "ceo"
@@ -461,7 +469,12 @@ export default function Header({
     }
   };
 
-  const badge = isBenchManager
+  const badge = isProjectManager
+    ? {
+        label: "Project Manager",
+        color: "bg-blue-100 text-blue-800",
+      }
+    : isBenchManager
     ? {
         label: "Bench Manager",
         color: "bg-indigo-100 text-indigo-800",
@@ -762,7 +775,7 @@ export default function Header({
                 </p>
 
                 <p className="text-xs capitalize text-slate-400">
-                  {isBenchManager ? "Bench Manager" : isReportingManager ? "Reporting Manager" : profile.role}
+                  {isProjectManager ? "Project Manager" : isBenchManager ? "Bench Manager" : isReportingManager ? "Reporting Manager" : profile.role}
                 </p>
               </div>
             </div>
