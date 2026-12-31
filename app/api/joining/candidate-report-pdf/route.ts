@@ -20,6 +20,7 @@ type ReportCandidate = {
   status: string;
   createdDate: string;
   rejectionReason: string;
+  eventHistory: string;
   pfEligible: string;
   esiEligible: string;
   ptEligible: string;
@@ -46,6 +47,7 @@ const reportCandidateFields: Array<keyof ReportCandidate> = [
   "status",
   "createdDate",
   "rejectionReason",
+  "eventHistory",
   "pfEligible",
   "esiEligible",
   "ptEligible",
@@ -66,10 +68,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function isReportCandidate(value: unknown): value is ReportCandidate {
   return (
     isRecord(value) &&
-    reportCandidateFields.every(
-      (field) =>
-        typeof value[field] === "string" && value[field].length <= 1000
-    )
+    reportCandidateFields.every((field) => {
+      const fieldValue = value[field];
+
+      if (typeof fieldValue !== "string") return false;
+
+      return field === "eventHistory"
+        ? fieldValue.length <= 12000
+        : fieldValue.length <= 1000;
+    })
   );
 }
 
@@ -185,6 +192,7 @@ function generateCandidateReportPdf(
           ["Status", candidate.status],
           ["Added date", candidate.createdDate],
           ["Rejection reason", candidate.rejectionReason],
+          ["Event history", candidate.eventHistory],
           ["PF eligible", candidate.pfEligible],
           ["ESI eligible", candidate.esiEligible],
           ["PT eligible", candidate.ptEligible],

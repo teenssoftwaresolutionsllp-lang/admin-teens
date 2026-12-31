@@ -55,16 +55,47 @@ export async function GET() {
       requisitions = data ?? [];
     }
 
+    
     let candidates: unknown[] = [];
+
     if (canViewCand && (candDeptScope === null || candDeptScope.length > 0)) {
       let q = admin
         .from("recruitment_candidates")
         .select("*, department:departments(id, name), requisition:job_requisitions(id, title)")
         .order("created_at", { ascending: false });
-      if (candDeptScope !== null) q = q.in("department_id", candDeptScope);
+
+      if (candDeptScope !== null) {
+        q = q.in("department_id", candDeptScope);
+      }
+
       const { data, error } = await q;
       if (error) throw error;
-      candidates = data ?? [];
+
+      const recruitmentCandidates = data ?? [];
+      const candidateIds = recruitmentCandidates.map((candidate) => candidate.id);
+
+      const historyByCandidate = new Map<string, unknown[]>();
+
+      if (candidateIds.length > 0) {
+        const { data: history, error: historyError } = await admin
+          .from("recruitment_candidate_event_history")
+          .select("*")
+          .in("candidate_id", candidateIds)
+          .order("event_at", { ascending: true });
+
+        if (historyError) throw historyError;
+
+        for (const event of history ?? []) {
+          const events = historyByCandidate.get(event.candidate_id) ?? [];
+          events.push(event);
+          historyByCandidate.set(event.candidate_id, events);
+        }
+      }
+
+      candidates = recruitmentCandidates.map((candidate) => ({
+        ...candidate,
+        event_history: historyByCandidate.get(candidate.id) ?? [],
+      }));
     }
 
     let interviews: unknown[] = [];
@@ -219,6 +250,27 @@ export async function POST(request: Request) {
         .single();
 
       if (error) throw error;
+
+      const { error: historyError } = await admin
+        .from("recruitment_candidate_event_history")
+        .insert({
+          candidate_id: data.id,
+          event_type: "stage_changed",
+          event_key: "stage:applied",
+          event_at: data.created_at,
+          actor_type: "hr",
+          actor_user_id: guard.context.userId,
+          actor_label: "Recruitment HR",
+          details: {
+            previous_stage: null,
+            new_stage: "applied",
+          },
+        });
+
+      if (historyError) {
+        console.error("Recruitment candidate history error:", historyError);
+      }
+
       return NextResponse.json({ success: true, candidate: data }, { status: 201 });
     }
 
@@ -349,38 +401,119 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ success: true, requisition: data });
     }
 
-    if (entity === "candidate_stage") {
-      const { data: cand } = await admin
-        .from("recruitment_candidates")
-        .select("id, department_id")
-        .eq("id", id)
-        .maybeSingle();
+  if (entity === "candidate_stage") {
+    const validStages = [
+      "applied",
+      "screening",
+      "shortlisted",
+      "interview",
+      "selected",
+      "offer_released",
+      "rejected",
+      "withdrawn",
+    ];
 
-      if (!cand) {
-        return NextResponse.json({ error: "Candidate not found." }, { status: 404 });
-      }
+    const stage = String(body.stage ?? "").trim();
 
-      const guard = await requireHrPermission("recruitment.candidates", "edit", {
-        targetDepartmentId: cand.department_id,
-      });
-      if (!guard.ok) {
-        return NextResponse.json({ error: guard.error }, { status: guard.status });
-      }
-
-      const stage = String(body.stage ?? "").trim();
-      const { data, error } = await admin
-        .from("recruitment_candidates")
-        .update({
-          stage,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", id)
-        .select("*")
-        .single();
-
-      if (error) throw error;
-      return NextResponse.json({ success: true, candidate: data });
+    if (!validStages.includes(stage)) {
+      return NextResponse.json(
+        { error: "Invalid recruitment stage." },
+        { status: 400 }
+      );
     }
+
+    const { data: cand, error: candidateFetchError } = await admin
+      .from("recruitment_candidates")
+      .select("id, department_id, stage")
+      .eq("id", id)
+      .maybeSingle();
+
+    if (candidateFetchError) throw candidateFetchError;
+
+    if (!cand) {
+      return NextResponse.json(
+        { error: "Candidate not found." },
+        { status: 404 }
+      );
+    }
+
+    const guard = await requireHrPermission("recruitment.candidates", "edit", {
+      targetDepartmentId: cand.department_id,
+    });
+
+    if (!guard.ok) {
+      return NextResponse.json(
+        { error: guard.error },
+        { status: guard.status }
+      );
+    }
+
+    if (cand.stage === stage) {
+      return NextResponse.json({
+        success: true,
+        candidate: cand,
+      });
+    }
+
+    const eventAt = new Date().toISOString();
+
+    const { data, error } = await admin
+      .from("recruitment_candidates")
+      .update({
+        stage,
+        updated_at: eventAt,
+      })
+      .eq("id", id)
+      .eq("stage", cand.stage)
+      .select("*")
+      .maybeSingle();
+
+    if (error) throw error;
+
+    if (!data) {
+      return NextResponse.json(
+        {
+          error:
+            "Candidate stage changed concurrently. Refresh and try again.",
+        },
+        { status: 409 }
+      );
+    }
+
+    const { error: historyError } = await admin
+      .from("recruitment_candidate_event_history")
+      .insert({
+        candidate_id: id,
+        event_type: "stage_changed",
+        event_key: `stage:${stage}:${eventAt}`,
+        event_at: eventAt,
+        actor_type: "hr",
+        actor_user_id: guard.context.userId,
+        actor_label: "Recruitment HR",
+        details: {
+          previous_stage: cand.stage,
+          new_stage: stage,
+        },
+      });
+
+    if (historyError) {
+      console.error("Recruitment stage history error:", historyError);
+    }
+
+    await logHrAuditEvent({
+      actorUserId: guard.context.userId,
+      eventType: "recruitment_candidate_stage_changed",
+      module: "recruitment.candidates",
+      action: "edit",
+      metadata: {
+        candidateId: id,
+        previousStage: cand.stage,
+        newStage: stage,
+      },
+    });
+
+    return NextResponse.json({ success: true, candidate: data });
+  }
 
     return NextResponse.json({ error: "Unsupported entity." }, { status: 400 });
   } catch (error) {

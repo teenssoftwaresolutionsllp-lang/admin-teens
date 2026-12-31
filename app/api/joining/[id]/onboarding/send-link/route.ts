@@ -908,6 +908,51 @@ export async function POST(
       );
     }
 
+    // Record confirmed onboarding link delivery in candidate history.
+    const historyEventType = correctionMode
+      ? "onboarding_correction_link_sent"
+      : resendExpiredMode
+        ? "onboarding_expired_link_resent"
+        : "onboarding_link_sent";
+
+    const historyEventKey =
+      `${historyEventType}:${tokenRecord.id}`;
+
+    const { error: historyError } = await admin
+      .from("recruitment_event_history")
+      .upsert(
+        {
+          candidate_id: candidateId,
+          event_type: historyEventType,
+          event_key: historyEventKey,
+          event_at: nowIso,
+          actor_type: role,
+          actor_user_id: user.id,
+          details: {
+            token_id: tokenRecord.id,
+            submission_id: submission.id,
+            submission_version: submission.version,
+            recipient,
+            resend_mode: correctionMode
+              ? "correction"
+              : resendExpiredMode
+                ? "expired_link"
+                : "initial",
+          },
+        },
+        {
+          onConflict: "candidate_id,event_key",
+          ignoreDuplicates: true,
+        }
+      );
+
+    if (historyError) {
+      console.error(
+        "[Onboarding Link] Candidate history recording failed:",
+        historyError
+      );
+    }
+
     // 16. Release the generation lock after confirmed delivery and audit.
     const { error: finishError } = await rpcAdmin.rpc(
       "finish_candidate_onboarding_link_generation",

@@ -198,6 +198,34 @@ export async function POST(
       );
     }
 
+    // Record the successful handoff in candidate history.
+    const { error: historyError } = await admin
+      .from("recruitment_event_history")
+      .upsert(
+        {
+          candidate_id: movedCandidate.id,
+          event_type: "moved_to_add_employee",
+          event_key: "moved_to_add_employee",
+          event_at: movedCandidate.add_employee_moved_at,
+          actor_type: role,
+          actor_user_id: user.id,
+          details: {
+            source: "move_to_add_employee",
+          },
+        },
+        {
+          onConflict: "candidate_id,event_key",
+          ignoreDuplicates: true,
+        }
+      );
+
+    if (historyError) {
+      console.error(
+        "[Move Candidate] Failed to record history:",
+        historyError
+      );
+    }
+
     console.info("[Move Candidate] Candidate moved to Add Employee.", {
       candidateId,
       actorUserId: user.id,

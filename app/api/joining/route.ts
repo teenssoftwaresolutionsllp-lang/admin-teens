@@ -284,8 +284,16 @@ export async function GET(request: Request) {
     let tokens: { candidate_id: string; action: string; used_at: string | null }[] = [];
     let submissions: { candidate_id: string; created_at: string; status: string }[] = [];
 
+    
+    const eventHistoryByCandidate = new Map<string, unknown[]>();
+
     if (candidateIds.length > 0) {
-      const [documentsResult, tokensResult, submissionsResult] = await Promise.all([
+      const [
+        documentsResult,
+        tokensResult,
+        submissionsResult,
+        eventHistoryResult,
+      ] = await Promise.all([
         auth.admin
           .from("joining_documents")
           .select(
@@ -299,24 +307,41 @@ export async function GET(request: Request) {
             "experience_document",
           ])
           .order("version", { ascending: false }),
+
         auth.admin
           .from("joining_action_tokens")
           .select("candidate_id, action, used_at")
           .in("candidate_id", candidateIds)
           .eq("action", "accept_offer")
           .not("used_at", "is", null),
+
         auth.admin
           .from("joining_onboarding_submissions")
           .select("candidate_id, created_at, status")
           .in("candidate_id", candidateIds)
           .order("created_at", { ascending: false }),
+
+        auth.admin
+          .from("recruitment_event_history")
+          .select("*")
+          .in("candidate_id", candidateIds)
+          .order("event_at", { ascending: true }),
       ]);
 
       if (documentsResult.error) throw documentsResult.error;
+      if (tokensResult.error) throw tokensResult.error;
+      if (submissionsResult.error) throw submissionsResult.error;
+      if (eventHistoryResult.error) throw eventHistoryResult.error;
 
       documents = (documentsResult.data ?? []) as JoiningDocumentRow[];
       tokens = (tokensResult.data ?? []) as typeof tokens;
       submissions = (submissionsResult.data ?? []) as typeof submissions;
+
+      for (const event of eventHistoryResult.data ?? []) {
+        const existing = eventHistoryByCandidate.get(event.candidate_id) ?? [];
+        existing.push(event);
+        eventHistoryByCandidate.set(event.candidate_id, existing);
+      }
     }
 
     const candidatesWithDocuments = (candidates ?? []).map((candidate) => {
@@ -338,6 +363,7 @@ export async function GET(request: Request) {
 
       return {
         ...candidate,
+        event_history: eventHistoryByCandidate.get(candidate.id) ?? [],
         joining_documents: candidateDocs.sort((a, b) => b.version - a.version),
         timeline_history: {
           offer_sent_at: offerDoc?.sent_at || null,
@@ -627,6 +653,34 @@ export async function POST(request: Request) {
       .single();
 
     if (error) throw error;
+    // Record candidate selection in recruitment history.
+    const { error: historyError } = await auth.admin
+      .from("recruitment_event_history")
+      .upsert(
+        {
+          candidate_id: candidate.id,
+          event_type: "candidate_selected",
+          event_key: "candidate_selected",
+          event_at: candidate.created_at,
+          actor_type: "hr",
+          actor_user_id: auth.user.id,
+          details: {
+            status: "selected",
+            source: "joining_candidate_creation",
+          },
+        },
+        {
+          onConflict: "candidate_id,event_key",
+          ignoreDuplicates: true,
+        }
+      );
+
+    if (historyError) {
+      console.error(
+        "[Joining History] Failed to record candidate selection:",
+        historyError
+      );
+    }
 
     return NextResponse.json(
       { candidate },
