@@ -619,6 +619,50 @@ export async function POST(
       );
     }
 
+
+    // 19. Record the successfully sent joining letter in Candidate Reports.
+    // This is non-fatal because email delivery and candidate updates have succeeded.
+    try {
+      const { error: historyError } = await auth.admin
+        .from("recruitment_event_history")
+        .upsert(
+          {
+            candidate_id: candidate.id,
+            event_type: "joining_letter_sent",
+            event_key: `joining_letter_sent:${documentRecord.id}`,
+            event_at: sentAt,
+            actor_type: "hr",
+            actor_user_id: auth.user.id,
+            actor_label: null,
+            details: {
+              source: "joining_letter_delivery",
+              document_id: documentRecord.id,
+              document_version: documentRecord.version,
+              email_provider: "resend",
+              email_provider_id: emailData.id,
+              recipient,
+              joining_date: joiningDate,
+              probation_period_months: probationPeriodMonths,
+            },
+          },
+          {
+            onConflict: "candidate_id,event_key",
+          }
+        );
+
+      if (historyError) {
+        console.error(
+          "[Joining Letter] Candidate report history insert failed:",
+          historyError
+        );
+      }
+    } catch (historyError) {
+      console.error(
+        "[Joining Letter] Candidate report history mirror failed:",
+        historyError
+      );
+    }
+
     return NextResponse.json(
       {
         message: `Joining letter sent to ${recipient}.`,

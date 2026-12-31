@@ -801,6 +801,7 @@ export async function POST(
         p_candidate_id: candidate.id,
         p_document_id: document.id,
         p_email_provider_id: emailData.id,
+        p_actor_user_id: auth.user.id,
       });
 
     const finalized =

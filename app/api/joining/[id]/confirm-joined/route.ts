@@ -1666,6 +1666,8 @@ export async function POST(
       await DataStore.getLeaveBalances(employee.id);
 
       // Link the employee to the original candidate record.
+      const joinedAt = new Date().toISOString();
+
       const { data: completed, error: completeError } = await admin
         .from("joining_candidates")
         .update({
@@ -1673,8 +1675,8 @@ export async function POST(
           employee_id: employee.employee_id,
           conversion_status: "completed",
           status: "joined",
-          joined_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
+          joined_at: joinedAt,
+          updated_at: joinedAt,
         })
         .eq("id", id)
         .eq("conversion_status", "processing")
@@ -1702,6 +1704,48 @@ export async function POST(
           );
         }
       }
+
+      // Record successful joining in candidate event history.
+      // History errors must not affect completed employee conversion.
+      try {
+        const { error: joinedHistoryError } = await admin
+          .from("recruitment_event_history")
+          .upsert(
+            {
+              candidate_id: id,
+              event_type: "joined",
+              event_key: `joined:${employee.id}`,
+              event_at: joinedAt,
+              actor_type: "hr",
+              actor_user_id: auth.user.id,
+              actor_label: null,
+              details: {
+                source: "joining_candidate_conversion",
+                employee_record_id: employee.id,
+                employee_id: employee.employee_id,
+                actual_joining_date: joiningDate,
+                conversion_status: "completed",
+              },
+            },
+            {
+              onConflict: "candidate_id,event_key",
+              ignoreDuplicates: true,
+            }
+          );
+
+        if (joinedHistoryError) {
+          console.error(
+            "Employee joined, but history recording failed:",
+            joinedHistoryError.message
+          );
+        }
+      } catch (historyError) {
+        console.error(
+          "Employee joined, but history recording failed:",
+          historyError
+        );
+      }
+
 
       // Notify the HR user who created the candidate and welcome the employee.
       const candidateName = `${firstName} ${lastName}`.trim();

@@ -24,6 +24,10 @@ export async function POST(
   try {
     const { id: candidateId } = await context.params;
 
+    if (!UUID_PATTERN.test(candidateId)) {
+      return responseError("Invalid candidate ID.", 400);
+    }
+
     const guard = await requireJoiningCandidatePermission(
       candidateId,
       "onboarding.documents",
@@ -68,6 +72,70 @@ export async function POST(
       return responseError(
         "Onboarding verification could not be reopened.",
         409
+      );
+    }
+
+    // Mirror the successful database audit event into candidate report history.
+    // A reporting-history failure must not undo or misreport the successful reopen.
+    try {
+      const { data: auditEvent, error: auditError } = await admin
+        .from("joining_onboarding_events")
+        .select(
+          "id, submission_id, actor_type, actor_user_id, event_type, event_details, created_at"
+        )
+        .eq("candidate_id", candidateId)
+        .eq("event_type", "onboarding_verification_reopened")
+        .eq("actor_user_id", user.id)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (auditError) {
+        console.error(
+          "[Reopen Verification] Audit lookup failed:",
+          auditError
+        );
+      } else if (auditEvent) {
+        const eventKey = `onboarding_verification_reopened:${auditEvent.id}`;
+
+        const { error: historyError } = await admin
+          .from("recruitment_event_history")
+          .upsert(
+            {
+              candidate_id: candidateId,
+              event_type: "onboarding_verification_reopened",
+              event_key: eventKey,
+              event_at: auditEvent.created_at,
+              actor_type: "hr",
+              actor_user_id: auditEvent.actor_user_id ?? user.id,
+              actor_label: null,
+              details: {
+                source: "joining_onboarding_events",
+                audit_event_id: auditEvent.id,
+                submission_id: auditEvent.submission_id,
+                audit_event_details: auditEvent.event_details ?? {},
+              },
+            },
+            {
+              onConflict: "candidate_id,event_key",
+            }
+          );
+
+        if (historyError) {
+          console.error(
+            "[Reopen Verification] Report history insert failed:",
+            historyError
+          );
+        }
+      } else {
+        console.error(
+          "[Reopen Verification] Successful reopen audit event was not found."
+        );
+      }
+    } catch (historyError) {
+      console.error(
+        "[Reopen Verification] Report history mirror failed:",
+        historyError
       );
     }
 

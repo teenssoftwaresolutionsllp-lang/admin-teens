@@ -308,6 +308,19 @@ type JoiningDocument = {
   storage_path?: string;
 };
 
+type CandidateEvent = {
+  id: string;
+  candidate_id: string;
+  event_type: string;
+  event_key: string;
+  event_at: string;
+  actor_type: "hr" | "ceo" | "candidate" | "system" | "unknown";
+  actor_user_id: string | null;
+  actor_label: string | null;
+  details: Record<string, unknown> | null;
+};
+
+
 type Candidate = {
   id: string;
   first_name: string;
@@ -324,6 +337,7 @@ type Candidate = {
   total_experience_months?: number | null;
   probation_period_months?: number | null;
   department?: string | null;
+  event_history?: CandidateEvent[];
   employment_type?: string | null;
   work_location?: string | null;
   pf_eligible?: boolean | null;
@@ -353,6 +367,52 @@ type CandidateReportStatus =
   | "offer_accepted"
   | "offer_declined";
 type CandidateReportFormat = "xlsx" | "pdf";
+
+function formatCandidateEventName(value: string) {
+  return value
+    .replace(/_/g, " ")
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function formatCandidateEventDate(value: string) {
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) return value;
+
+  return date.toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  });
+}
+
+function formatCandidateEventHistory(events?: CandidateEvent[]) {
+  if (!events?.length) return "No event history recorded";
+
+  return events
+    .map((event) => {
+      const actor = event.actor_label || formatCandidateEventName(event.actor_type);
+      const details = event.details ?? {};
+      const reason =
+        details.rejection_reason ??
+        details.reason ??
+        details.note;
+
+      const detailText =
+        typeof reason === "string" && reason.trim()
+          ? ` · Reason: ${reason}`
+          : Object.keys(details).length
+            ? ` · Details: ${JSON.stringify(details)}`
+            : "";
+
+      return `${formatCandidateEventDate(event.event_at)} | ${formatCandidateEventName(event.event_type)} | By: ${actor}${detailText}`;
+    })
+    .join("\n");
+}
 
 function getProfessionalTaxDefaults(annualCtcRupees: string) {
   if (!annualCtcRupees.trim()) {
@@ -494,6 +554,8 @@ export default function JoiningCandidates({
   const [form, setForm] = useState(initialForm);
   const [mobileCountryCode, setMobileCountryCode] = useState("+91");
   const [candidates, setCandidates] = useState<Candidate[]>([]);
+  const [reportCandidates, setReportCandidates] = useState<Candidate[]>([]);
+  const [reportCandidatesLoading, setReportCandidatesLoading] = useState(false);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [departmentsLoading, setDepartmentsLoading] = useState(true);
 
@@ -699,6 +761,35 @@ export default function JoiningCandidates({
     [showToast]
   );
 
+  const loadReportCandidates = useCallback(async () => {
+  setReportCandidatesLoading(true);
+
+  try {
+    // No excludeMoved parameter: include candidates already moved
+    // to Add Employee or converted into employees.
+    const response = await fetch("/api/joining", {
+      cache: "no-store",
+    });
+
+    const result = await response.json();
+
+    if (!response.ok) {
+      throw new Error(result.error || "Unable to load candidate reports.");
+    }
+
+    setReportCandidates(result.candidates ?? []);
+  } catch (err) {
+    showToast(
+      "error",
+      err instanceof Error
+        ? err.message
+        : "Unable to load candidate reports."
+    );
+  } finally {
+    setReportCandidatesLoading(false);
+  }
+  }, [showToast]);
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void loadCandidates(false);
@@ -785,47 +876,59 @@ export default function JoiningCandidates({
     Array<{
       status: Exclude<CandidateReportStatus, "all">;
       label: string;
+      eventKey: string;
       candidates: Candidate[];
     }>
   >(() => {
-    const newestFirst = (a: Candidate, b: Candidate) =>
-      new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-
-    return [
+    const groups = [
       {
-        status: "selected",
+        status: "selected" as const,
         label: "Selected Candidates",
-        candidates: candidates
-          .filter((candidate) => candidate.status === "selected")
-          .sort(newestFirst),
+        eventKey: "candidate_selected",
       },
       {
-        status: "offer_sent",
+        status: "offer_sent" as const,
         label: "Offer Sent Candidates",
-        candidates: candidates
-          .filter((candidate) => candidate.status === "offer_sent")
-          .sort(newestFirst),
+        eventKey: "offer_sent",
       },
       {
-        status: "offer_accepted",
+        status: "offer_accepted" as const,
         label: "Offer Accepted Candidates",
-        candidates: candidates
-          .filter((candidate) =>
-            ["offer_accepted", "joining_letter_sent", "joined"].includes(
-              candidate.status
-            )
-          )
-          .sort(newestFirst),
+        eventKey: "offer_accepted",
       },
       {
-        status: "offer_declined",
+        status: "offer_declined" as const,
         label: "Offer Rejected Candidates",
-        candidates: candidates
-          .filter((candidate) => candidate.status === "offer_declined")
-          .sort(newestFirst),
+        eventKey: "offer_rejected",
       },
     ];
-  }, [candidates]);
+
+    return groups.map((group) => ({
+      ...group,
+      candidates: reportCandidates
+        .filter((candidate) =>
+          (candidate.event_history ?? []).some(
+            (event) =>
+              event.event_key === group.eventKey ||
+              event.event_type === group.eventKey
+          )
+        )
+        .sort((a, b) => {
+          const getEventDate = (candidate: Candidate) =>
+            (candidate.event_history ?? [])
+              .filter(
+                (event) =>
+                  event.event_key === group.eventKey ||
+                  event.event_type === group.eventKey
+              )
+              .map((event) => new Date(event.event_at).getTime())
+              .filter(Number.isFinite)
+              .sort((x, y) => y - x)[0] ?? 0;
+
+          return getEventDate(b) - getEventDate(a);
+        }),
+    }));
+  }, [reportCandidates]);
 
   const filteredCandidateReportGroups = useMemo(() => {
     const dateFormatter = new Intl.DateTimeFormat("en-CA", {
@@ -838,19 +941,32 @@ export default function JoiningCandidates({
     return candidateReportGroups.map((group) => ({
       ...group,
       candidates: group.candidates.filter((candidate) => {
-        if (!reportStartDate && !reportEndDate) return true;
+        const matchingEvents = (candidate.event_history ?? [])
+          .filter(
+            (event) =>
+              event.event_key === group.eventKey ||
+              event.event_type === group.eventKey
+          )
+          .map((event) => new Date(event.event_at))
+          .filter((date) => !Number.isNaN(date.getTime()));
 
-        const createdAt = new Date(candidate.created_at);
-        if (Number.isNaN(createdAt.getTime())) return false;
+        if (matchingEvents.length === 0) return false;
 
-        const createdDate = dateFormatter.format(createdAt);
+        // Use the latest occurrence of this particular status event.
+        const eventDate = matchingEvents.sort(
+          (a, b) => b.getTime() - a.getTime()
+        )[0];
+
+        const date = dateFormatter.format(eventDate);
+
         return (
-          (!reportStartDate || createdDate >= reportStartDate) &&
-          (!reportEndDate || createdDate <= reportEndDate)
+          (!reportStartDate || date >= reportStartDate) &&
+          (!reportEndDate || date <= reportEndDate)
         );
       }),
     }));
   }, [candidateReportGroups, reportStartDate, reportEndDate]);
+
 
   // Pipeline Filtered Candidates
   // Pipeline Filtered Candidates
@@ -1290,6 +1406,7 @@ export default function JoiningCandidates({
             { header: "Status", key: "status", width: 22 },
             { header: "Created Date", key: "createdDate", width: 18 },
             { header: "Rejection Reason", key: "rejectionReason", width: 36 },
+            { header: "Event History", key: "eventHistory", width: 70 },
             { header: "PF Eligible", key: "pfEligible", width: 14 },
             { header: "ESI Eligible", key: "esiEligible", width: 14 },
             { header: "PT Eligible", key: "ptEligible", width: 14 },
@@ -1313,6 +1430,7 @@ export default function JoiningCandidates({
             status: reportStatus,
             createdDate: formatCandidateReportDate(candidate.created_at),
             rejectionReason: candidate.offer_rejection_reason,
+            eventHistory: formatCandidateEventHistory(candidate.event_history),
             pfEligible:
               typeof candidate.pf_eligible === "boolean"
                 ? candidate.pf_eligible
@@ -1365,6 +1483,7 @@ export default function JoiningCandidates({
                   status: group.label.replace(/ Candidates$/, ""),
                   createdDate: formatCandidateReportDate(candidate.created_at),
                   rejectionReason: candidate.offer_rejection_reason || "",
+                  eventHistory: formatCandidateEventHistory(candidate.event_history),
                   pfEligible:
                     typeof candidate.pf_eligible === "boolean"
                       ? candidate.pf_eligible
@@ -2053,7 +2172,10 @@ export default function JoiningCandidates({
         <div className="flex items-center gap-3">
           <button
             type="button"
-            onClick={() => setIsReportsModalOpen(true)}
+            onClick={() => {
+              setIsReportsModalOpen(true);
+              void loadReportCandidates();
+            }}
             className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50"
           >
             <FileText className="h-4 w-4 text-indigo-600" />
@@ -2342,7 +2464,7 @@ export default function JoiningCandidates({
                       htmlFor="candidate-report-start-date"
                       className="mb-1 block text-xs font-semibold text-slate-600"
                     >
-                      Added from
+                      Event date from
                     </label>
                     <input
                       id="candidate-report-start-date"
@@ -2358,7 +2480,7 @@ export default function JoiningCandidates({
                       htmlFor="candidate-report-end-date"
                       className="mb-1 block text-xs font-semibold text-slate-600"
                     >
-                      Added through
+                      Event date through
                     </label>
                     <input
                       id="candidate-report-end-date"
@@ -2389,7 +2511,14 @@ export default function JoiningCandidates({
                     )}
                 </div>
 
-                {filteredCandidateReportGroups.map((group) => (
+                {reportCandidatesLoading ? (
+                  <div className="rounded-xl border border-slate-200 px-4 py-10 text-center">
+                    <p className="text-sm font-medium text-slate-600">
+                      Loading candidate report data...
+                    </p>
+                  </div>
+                ) : (
+                filteredCandidateReportGroups.map((group) => (
                   <section
                     key={group.status}
                     className="overflow-hidden rounded-xl border border-slate-200"
@@ -2409,7 +2538,7 @@ export default function JoiningCandidates({
                       </p>
                     ) : (
                       <div className="overflow-x-auto">
-                        <table className="w-full min-w-[1050px] text-left text-xs">
+                        <table className="w-full min-w-[1400px] text-left text-xs">
                           <thead className="bg-white text-[10px] font-bold uppercase tracking-wider text-slate-500">
                             <tr>
                               <th className="px-4 py-3">Candidate</th>
@@ -2419,6 +2548,7 @@ export default function JoiningCandidates({
                               <th className="px-4 py-3">Experience</th>
                               <th className="px-4 py-3">Joining Date</th>
                               <th className="px-4 py-3">Rejection Reason</th>
+                              <th className="px-4 py-3">Event History</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
@@ -2473,6 +2603,40 @@ export default function JoiningCandidates({
                                 <td className="max-w-[220px] px-4 py-3 text-slate-600">
                                   {candidate.offer_rejection_reason || "—"}
                                 </td>
+
+                                <td className="min-w-[320px] px-4 py-3">
+                                  {candidate.event_history?.length ? (
+                                    <div className="space-y-3">
+                                      {candidate.event_history.map((event) => (
+                                        <div
+                                          key={event.id}
+                                          className="border-l-2 border-indigo-200 pl-3"
+                                        >
+                                          <p className="font-semibold text-slate-800">
+                                            {formatCandidateEventName(event.event_type)}
+                                          </p>
+                                          <p className="mt-0.5 text-[11px] text-slate-500">
+                                            {formatCandidateEventDate(event.event_at)}
+                                          </p>
+                                          <p className="mt-0.5 text-[11px] text-indigo-700">
+                                            By:{" "}
+                                            {event.actor_label ||
+                                              formatCandidateEventName(event.actor_type)}
+                                          </p>
+                                          {event.details &&
+                                            Object.keys(event.details).length > 0 && (
+                                              <p className="mt-1 whitespace-pre-wrap break-words text-[11px] text-slate-600">
+                                                {formatCandidateEventHistory([event]).split(" · ").slice(1).join(" · ") ||
+                                                  JSON.stringify(event.details)}
+                                              </p>
+                                            )}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <span className="text-slate-400">No history recorded</span>
+                                  )}
+                                </td>
                               </tr>
                             ))}
                           </tbody>
@@ -2480,7 +2644,7 @@ export default function JoiningCandidates({
                       </div>
                     )}
                   </section>
-                ))}
+                )))}
               </div>
 
               <div className="flex flex-col gap-3 border-t border-slate-100 bg-white px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
