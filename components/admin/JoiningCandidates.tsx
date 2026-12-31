@@ -3714,7 +3714,7 @@ export default function JoiningCandidates({
                             onClick={() => setConfirmMoveCandidate(candidate)}
                             className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700"
                           >
-                            <span>Move to Add Employee</span>
+                            <span>Move to Onboarding</span>
                             <ArrowRight className="h-3.5 w-3.5" />
                           </button>
                         )}

@@ -207,10 +207,10 @@ export default async function AddEmployeePageServer({
       <div className="mx-auto max-w-7xl space-y-6 pb-12">
         <div>
           <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">
-            Add Employee
+            Onboarding Employee
           </h1>
           <p className="mt-1 text-xs sm:text-sm text-slate-500">
-            Candidates who accepted their offer and were moved to Add Employee. Select a candidate to review onboarding details and finalize employee creation.
+            Candidates who accepted their offer and were moved to Onboarding. Select a candidate to review onboarding details and finalize employee creation.
           </p>
         </div>
 
@@ -220,10 +220,10 @@ export default async function AddEmployeePageServer({
               <UserRound className="h-7 w-7" />
             </div>
             <h2 className="text-lg font-bold text-slate-900">
-              No candidates in the Add Employee queue
+              No candidates in the Onboarding queue
             </h2>
             <p className="mx-auto max-w-md text-xs sm:text-sm text-slate-500 leading-relaxed">
-              Candidates appear here after their offer letter is accepted and they are explicitly moved to Add Employee from the Joining Candidates section.
+              Candidates appear here after their offer letter is accepted and they are explicitly moved to Onboarding from the Joining Candidates section.
             </p>
           </section>
         ) : (
