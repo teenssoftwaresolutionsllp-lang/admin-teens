@@ -426,7 +426,11 @@ function emptyForm(): FormValues {
       employmentHistory: [],
     },
 
-    emergencyContacts: [{ name: "", relation: "", countryCode: "+91", phone: "" }],
+    emergencyContacts: [
+      { name: "", relation: "", countryCode: "+91", phone: "" },
+      { name: "", relation: "", countryCode: "+91", phone: "" },
+      { name: "", relation: "", countryCode: "+91", phone: "" },
+    ],
   };
 }
 
@@ -894,43 +898,50 @@ function validatePersonal(
 }
 
 function validateEmergency(form: FormValues): string | null {
-  const complete = form.emergencyContacts.filter(
-    (c) => c.name.trim() && c.relation.trim() && c.phone.trim()
-  );
-
-  if (complete.length === 0) {
-    return "Please add at least one emergency contact with Name, Relationship and Phone.";
+  if (form.emergencyContacts.length !== 3) {
+    return "Exactly 3 emergency contacts are required.";
   }
 
-  const own = `${form.personalDetails.mobileCountryCode || "+91"}${form.personalDetails.mobileNumber.trim()}`;
+  const own =
+    `${form.personalDetails.mobileCountryCode || "+91"}${form.personalDetails.mobileNumber.trim()}`;
+
   const seen = new Set<string>();
 
-  for (let i = 0; i < form.emergencyContacts.length; i++) {
+  for (let i = 0; i < 3; i++) {
     const c = form.emergencyContacts[i];
     const n = i + 1;
 
-    if (!c.name.trim() && !c.relation.trim() && !c.phone.trim()) continue;
+    if (!c.name.trim()) {
+      return `Please enter the Name for Emergency Contact ${n}.`;
+    }
 
-    if (!c.name.trim() || !c.relation.trim() || !c.phone.trim()) {
-      return `Please complete Name, Relationship and Phone for Emergency Contact ${n}.`;
+    if (!c.relation.trim()) {
+      return `Please select the Relationship for Emergency Contact ${n}.`;
+    }
+
+    if (!c.phone.trim()) {
+      return `Please enter the Phone Number for Emergency Contact ${n}.`;
     }
 
     if (!isValidPersonName(c.name)) {
-      return `Please enter a valid name for Emergency Contact ${n} (letters only, first letter of each word in capitals).`;
+      return `Please enter a valid name for Emergency Contact ${n}.`;
     }
 
-    if (!/^[A-Z][A-Za-z .'\/-]{1,59}$/.test(c.relation.trim())) {
-      return `Please enter a valid relationship for Emergency Contact ${n} (letters only, starting with a capital letter).`;
-    }
+    const phoneError = validatePhone(
+      c.countryCode || "+91",
+      c.phone
+    );
 
-    const phoneError = validatePhone(c.countryCode || "+91", c.phone);
-    if (phoneError) return `Emergency Contact ${n}: the phone number ${phoneError}.`;
+    if (phoneError) {
+      return `Emergency Contact ${n}: the phone number ${phoneError}.`;
+    }
 
     const full = `${c.countryCode || "+91"}${c.phone.trim()}`;
 
     if (full === own) {
       return `Emergency Contact ${n} cannot have the same phone number as your own mobile number.`;
     }
+
     if (seen.has(full)) {
       return "Each emergency contact must have a different phone number.";
     }
@@ -1403,16 +1414,16 @@ function normalizeLegacyResults(education: EducationDetails): EducationDetails {
 }
 
 function readContacts(value: unknown): Contact[] {
-  if (!Array.isArray(value) || value.length === 0) {
-    return [{ name: "", relation: "", countryCode: "+91", phone: "" }];
-  }
+  const saved = Array.isArray(value) ? value.slice(0, 3) : [];
 
-  return value.slice(0, 3).map((item) => {
+  const contacts = saved.map((item) => {
     let digits = readString(item?.phone).replace(/\D/g, "");
 
-    // Older drafts stored free text such as "+91 98765 43210".
-    if (digits.length === 12 && digits.startsWith("91")) digits = digits.slice(2);
-    else if (digits.length === 11 && digits.startsWith("0")) digits = digits.slice(1);
+    if (digits.length === 12 && digits.startsWith("91")) {
+      digits = digits.slice(2);
+    } else if (digits.length === 11 && digits.startsWith("0")) {
+      digits = digits.slice(1);
+    }
 
     return {
       name: readString(item?.name),
@@ -1421,6 +1432,17 @@ function readContacts(value: unknown): Contact[] {
       phone: digits.slice(0, 10),
     };
   });
+
+  while (contacts.length < 3) {
+    contacts.push({
+      name: "",
+      relation: "",
+      countryCode: "+91",
+      phone: "",
+    });
+  }
+
+  return contacts;
 }
 
 function readEmploymentHistory(value: unknown): EmploymentHistoryItem[] {
@@ -3263,7 +3285,7 @@ export default function CandidateOnboardingForm({ token }: { token: string }) {
                           value={contact.name}
                           maxLength={120}
                           onChange={(value) => updateContact(index, "name", value)}
-                          required={index === 0}
+                          required
                         />
 
                         <SelectField
@@ -3271,7 +3293,7 @@ export default function CandidateOnboardingForm({ token }: { token: string }) {
                           value={contact.relation}
                           options={RELATIONSHIPS}
                           onChange={(value) => updateContact(index, "relation", value)}
-                          required={index === 0}
+                          required
                         />
 
                         <PhoneField
@@ -3280,7 +3302,7 @@ export default function CandidateOnboardingForm({ token }: { token: string }) {
                           number={contact.phone}
                           onCountryCodeChange={(value) => updateContact(index, "countryCode", value)}
                           onNumberChange={(value) => updateContact(index, "phone", value)}
-                          required={index === 0}
+                          required
                         />
                       </div>
                     </div>
